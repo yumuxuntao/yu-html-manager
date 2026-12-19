@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.72"
+        android:scaleY="0.72"
+        android:translateY="12">
+        <!-- Main sail -->
+        <path
+            android:fillColor="#000000"
+            android:pathData="M 140 274 C 174 230 194 170 205 113 C 207 106 213 105 219 109 C 266 146 293 206 284 268 C 283 276 282 282 280 286 C 278 291 273 292 267 292 C 226 294 182 290 144 282 C 138 281 136 278 140 274 Z" />
+        <!-- Jib sail -->
+        <path
+            android:fillColor="#000000"
+            android:pathData="M 285 164 C 284 159 289 156 295 159 C 338 183 372 218 383 258 C 384 263 382 266 377 268 C 356 278 333 285 310 288 C 304 289 302 285 304 280 C 315 247 313 206 289 170 C 287 167 286 166 285 164 Z" />
+        <!-- Hull -->
+        <path
+            android:fillColor="#000000"
+            android:pathData="M 116 298 C 172 311 220 316 264 315 C 318 313 362 300 396 281 C 402 278 405 281 402 287 C 377 334 322 371 250 372 C 188 373 139 351 113 310 C 109 303 111 297 116 298 Z" />
+    </group>
+</vector>

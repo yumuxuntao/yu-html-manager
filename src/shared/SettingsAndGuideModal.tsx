@@ -185,7 +185,7 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
             className="rounded-xl border px-3.5 py-3 text-[12px] leading-relaxed"
             style={{ background: 'var(--hv-surface-2)', borderColor: 'var(--hv-border)', color: 'var(--hv-text-muted)' }}
           >
-            在任意 AI 应用、微信或浏览器中查看 HTML 时，点「用其他应用打开」选择 <b>HTML Vault</b> 即可直接浏览并永久保存；绑定对话后下次将自动归入对应分类。
+            在任意 AI 应用、微信或浏览器中查看 HTML 时，点「用其他应用打开」选择 <b>Yu's HTML</b> 即可直接浏览并永久保存；绑定对话后下次将自动归入对应分类。
           </section>
         </div>
       </div>

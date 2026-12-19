@@ -1,10 +1,10 @@
 {
-  "name": "HTML Vault 随身 HTML 管理器",
-  "short_name": "HTML Vault",
+  "name": "Yu's HTML 随身 HTML 管理器",
+  "short_name": "Yu's HTML",
   "description": "接收并永久保存来自各大 AI 应用、浏览器与文件管理器的 HTML，支持 AI 对话自动归类绑定。",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#ffffff",
+  "background_color": "#FAF7F2",
   "theme_color": "#1F5143",
   "icons": [
     {

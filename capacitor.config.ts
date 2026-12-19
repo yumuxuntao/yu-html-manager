@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.htmlvault.app',
-  appName: 'HTML Vault',
+  appName: "Yu's HTML",
   webDir: 'dist',
   server: {
     androidScheme: 'https',

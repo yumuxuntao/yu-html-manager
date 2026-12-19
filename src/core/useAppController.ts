@@ -559,7 +559,7 @@ export function useAppController(): AppController {
           } else if (env.sniffVerdict === 'too-large') {
             showNotice('文件超过大小上限，无法直接保存', 'error');
           } else if (env.sniffVerdict === 'read-error') {
-            showNotice('来源应用未授予文件读取权限，请改用「分享」发送到 HTML Vault', 'warning');
+            showNotice('来源应用未授予文件读取权限，请改用「分享」发送到 Yu\'s HTML', 'warning');
           } else {
             await ingestIncoming(envelopeToPayload(env));
           }

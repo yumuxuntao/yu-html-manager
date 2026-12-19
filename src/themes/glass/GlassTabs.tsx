@@ -85,7 +85,7 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
         style={{ marginTop: 'var(--hv-safe-top)' }}
       >
         <div className="flex items-baseline gap-2">
-          <h1 className="text-[17px] font-semibold tracking-tight">HTML Vault</h1>
+          <h1 className="text-[17px] font-semibold tracking-tight">Yu's HTML</h1>
           <span className="text-xs tabular-nums" style={{ color: 'var(--sg-text-muted)' }}>
             {state.documents.length}
           </span>

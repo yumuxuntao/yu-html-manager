@@ -157,7 +157,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
             {/* 44px minimal header */}
             <div className="flex h-[44px] shrink-0 items-center justify-between px-3">
               <span className="text-[14px] font-semibold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
-                HTML Vault
+                Yu's HTML
               </span>
               <div className="flex items-center gap-0.5">
                 <button

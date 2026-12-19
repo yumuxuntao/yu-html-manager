@@ -90,7 +90,7 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       >
         <div className="mx-auto flex h-[44px] w-full max-w-2xl items-center justify-between gap-2 px-3.5">
           <span className="truncate text-[14.5px] font-semibold tracking-[-0.015em]">
-            HTML Vault
+            Yu's HTML
           </span>
 
           <div className="flex shrink-0 items-center gap-1">

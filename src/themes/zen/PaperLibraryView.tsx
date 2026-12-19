@@ -789,7 +789,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
         {/* 48px clean header */}
         <div className="flex h-[48px] items-center justify-between px-4">
           <h1 className="text-[16px] font-semibold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
-            HTML Vault
+            Yu's HTML
           </h1>
           <div className="flex items-center gap-0.5">
             <button
