@@ -50,6 +50,7 @@ function rememberScroll(key: string, ratio: number): void {
 export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
   ({ docKey, html, title, viewportMode, className = '', onOpenExternalUrl, onSwitchCompatibleMode }) => {
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
+    const findInputRef = useRef<HTMLInputElement | null>(null);
     const [pendingUrl, setPendingUrl] = useState<string | null>(null);
     const [copiedNotice, setCopiedNotice] = useState(false);
     const [forceRenderLarge, setForceRenderLarge] = useState(false);
@@ -99,6 +100,22 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
         if (blobUrl) URL.revokeObjectURL(blobUrl);
       };
     }, [blobUrl]);
+
+    useEffect(() => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+          e.preventDefault();
+          setToolsOpen(true);
+          setFindOpen(true);
+          requestAnimationFrame(() => {
+            findInputRef.current?.focus();
+            findInputRef.current?.select();
+          });
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }, []);
 
     useEffect(() => {
       return () => {
@@ -243,6 +260,7 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
           >
             <Search className="h-3.5 w-3.5 shrink-0 opacity-55" />
             <input
+              ref={findInputRef}
               autoFocus
               value={findQuery}
               onChange={(e) => setFindQuery(e.target.value)}

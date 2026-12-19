@@ -558,6 +558,8 @@ export function useAppController(): AppController {
             showNotice('打开的文件不是有效 HTML，已忽略', 'warning');
           } else if (env.sniffVerdict === 'too-large') {
             showNotice('文件超过大小上限，无法直接保存', 'error');
+          } else if (env.sniffVerdict === 'read-error') {
+            showNotice('来源应用未授予文件读取权限，请改用「分享」发送到 HTML Vault', 'warning');
           } else {
             await ingestIncoming(envelopeToPayload(env));
           }
@@ -924,6 +926,60 @@ export function useAppController(): AppController {
     [activeDocId, closeDocument, invalidatePreviewCacheForDoc, nativeAndroid, showNotice]
   );
 
+  const batchMoveDocuments = useCallback(
+    async (docIds: string[], categoryId: string) => {
+      const uniqueIds = Array.from(new Set(docIds));
+      if (uniqueIds.length === 0) return;
+      const idSet = new Set(uniqueIds);
+      const now = Date.now();
+      await vaultDb.batchUpdateDocumentCategory(uniqueIds, categoryId, now);
+      setDocuments((prev) =>
+        prev.map((item) =>
+          idSet.has(item.id) ? { ...item, categoryId, updatedAt: now } : item
+        )
+      );
+      if (lastAutoSaveEvent && idSet.has(lastAutoSaveEvent.docId)) {
+        undoRef.current = null;
+        setLastAutoSaveEvent(null);
+      }
+      const catName = categoriesRef.current.find((c) => c.id === categoryId)?.name ?? '未分类';
+      showNotice(`已移动 ${uniqueIds.length} 篇文档至「${catName}」`, 'success');
+    },
+    [lastAutoSaveEvent, showNotice]
+  );
+
+  const batchDeleteDocuments = useCallback(
+    async (docIds: string[]) => {
+      const uniqueIds = Array.from(new Set(docIds));
+      if (uniqueIds.length === 0) return;
+      const idSet = new Set(uniqueIds);
+      if (nativeAndroid) {
+        const targets = docsRef.current.filter((d) => idSet.has(d.id) && d.nativeAbsPath);
+        for (const doc of targets) {
+          try {
+            await htmlIntentBridge.deleteVaultFile(doc.nativeAbsPath!);
+          } catch {
+            // Proceed with atomic DB deletion even if native file was already removed
+          }
+        }
+      }
+      await vaultDb.batchDeleteDocuments(uniqueIds);
+      for (const id of uniqueIds) {
+        contentMapRef.current.delete(id);
+        invalidatePreviewCacheForDoc(id);
+      }
+      setDocuments((prev) => prev.filter((item) => !idSet.has(item.id)));
+      if (activeDocId && idSet.has(activeDocId)) closeDocument();
+      if (pendingClassify && idSet.has(pendingClassify.docId)) setPendingClassify(null);
+      if (lastAutoSaveEvent && idSet.has(lastAutoSaveEvent.docId)) {
+        undoRef.current = null;
+        setLastAutoSaveEvent(null);
+      }
+      showNotice(`已删除 ${uniqueIds.length} 篇文档`, 'info');
+    },
+    [activeDocId, closeDocument, invalidatePreviewCacheForDoc, lastAutoSaveEvent, nativeAndroid, pendingClassify, showNotice]
+  );
+
   const exportDocumentHtml = useCallback(
     async (docId: string) => {
       const doc = docsRef.current.find((d) => d.id === docId);
@@ -1272,6 +1328,8 @@ export function useAppController(): AppController {
       toggleStar,
       renameDocument,
       deleteDocument,
+      batchMoveDocuments,
+      batchDeleteDocuments,
       exportDocumentHtml,
       createCategory,
       updateCategory,
@@ -1308,6 +1366,8 @@ export function useAppController(): AppController {
       toggleStar,
       renameDocument,
       deleteDocument,
+      batchMoveDocuments,
+      batchDeleteDocuments,
       exportDocumentHtml,
       createCategory,
       updateCategory,

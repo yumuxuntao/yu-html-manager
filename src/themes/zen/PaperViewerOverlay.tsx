@@ -1,5 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  ChevronDown,
   ChevronLeft,
   Code2,
   Download,
@@ -44,8 +46,49 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [versionMenuOpen, setVersionMenuOpen] = useState(false);
 
   const edgeStartXRef = useRef<number | null>(null);
+
+  const handleSwitchCompatibleMode = useCallback(() => {
+    void actions.setSecurityMode('compatible');
+  }, [actions]);
+
+  const versionChain = useMemo(() => {
+    if (!doc) return [];
+    const byId = new Map(state.documents.map((d) => [d.id, d]));
+    const relatedIds = new Set<string>([doc.id]);
+
+    // Walk up parentDocId chain
+    let cursor = doc.parentDocId;
+    while (cursor && !relatedIds.has(cursor) && byId.has(cursor)) {
+      relatedIds.add(cursor);
+      cursor = byId.get(cursor)?.parentDocId;
+    }
+
+    // Walk down descendants & match same non-empty conversationKey within the same source app
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const candidate of state.documents) {
+        if (relatedIds.has(candidate.id)) continue;
+        const linkedByParent = candidate.parentDocId ? relatedIds.has(candidate.parentDocId) : false;
+        const linkedByConv = Boolean(
+          doc.conversationKey &&
+            candidate.conversationKey === doc.conversationKey &&
+            candidate.sourceAppId === doc.sourceAppId
+        );
+        if (linkedByParent || linkedByConv) {
+          relatedIds.add(candidate.id);
+          changed = true;
+        }
+      }
+    }
+
+    return Array.from(relatedIds)
+      .map((id) => byId.get(id)!)
+      .sort((a, b) => a.version - b.version || a.createdAt - b.createdAt);
+  }, [doc, state.documents]);
 
   useEffect(() => {
     setViewportMode(state.settings.defaultViewport);
@@ -56,6 +99,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
     setBindOpen(false);
     setRenaming(false);
     setConfirmDelete(false);
+    setVersionMenuOpen(false);
   }, [state.activeDocId, state.settings.defaultViewport]);
 
   if (!doc) {
@@ -151,6 +195,89 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             <h2 className="truncate text-[13.5px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
               {doc.title}
             </h2>
+            {versionChain.length >= 2 && (
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  aria-label="切换版本历史"
+                  onClick={() => setVersionMenuOpen((v) => !v)}
+                  className="zp-ghost inline-flex h-[22px] items-center gap-0.5 rounded-[5px] border px-1.5 text-[11px] font-medium tabular-nums"
+                  style={{
+                    borderColor: 'var(--zp-border)',
+                    color: 'var(--zp-ink-secondary)',
+                    backgroundColor: 'var(--zp-sidebar)',
+                  }}
+                >
+                  v{doc.version}
+                  <ChevronDown className="h-3 w-3 opacity-70" />
+                </button>
+                {versionMenuOpen && (
+                  <>
+                    <div className="fixed inset-0 z-[43]" onClick={() => setVersionMenuOpen(false)} />
+                    <div
+                      className="absolute left-0 top-[calc(100%+4px)] z-[44] w-56 rounded-[10px] border p-1 zp-float zp-anim-fade"
+                      style={{
+                        backgroundColor: 'var(--zp-surface-elevated)',
+                        borderColor: 'var(--zp-border)',
+                      }}
+                    >
+                      <div
+                        className="px-2.5 pb-1 pt-1 text-[11px] font-medium"
+                        style={{ color: 'var(--zp-ink-tertiary)' }}
+                      >
+                        版本历史（{versionChain.length}）
+                      </div>
+                      <div className="max-h-56 overflow-y-auto no-scrollbar">
+                        {[...versionChain].reverse().map((ver) => {
+                          const isCurrent = ver.id === doc.id;
+                          return (
+                            <button
+                              key={ver.id}
+                              type="button"
+                              onClick={() => {
+                                setVersionMenuOpen(false);
+                                if (!isCurrent) void actions.openDocument(ver.id);
+                              }}
+                              className="zp-ghost flex min-h-[38px] w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left"
+                              style={{
+                                backgroundColor: isCurrent ? 'var(--zp-surface-subtle)' : 'transparent',
+                              }}
+                            >
+                              <span
+                                className="shrink-0 rounded px-1 py-0.5 text-[10.5px] font-semibold tabular-nums"
+                                style={{
+                                  backgroundColor: isCurrent ? 'var(--zp-accent)' : 'var(--zp-sidebar)',
+                                  color: isCurrent ? 'var(--zp-accent-fg)' : 'var(--zp-ink-secondary)',
+                                }}
+                              >
+                                v{ver.version}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div
+                                  className="truncate text-[12px] font-medium"
+                                  style={{ color: 'var(--zp-ink-primary)' }}
+                                >
+                                  {ver.title}
+                                </div>
+                                <div
+                                  className="text-[10.5px] tabular-nums"
+                                  style={{ color: 'var(--zp-ink-tertiary)' }}
+                                >
+                                  {formatShortTime(ver.createdAt)} · {formatBytes(ver.sizeBytes)}
+                                </div>
+                              </div>
+                              {isCurrent && (
+                                <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--zp-ink-primary)' }} />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
             <span
               className="hidden shrink-0 items-center gap-1.5 text-[12px] sm:inline-flex"
               style={{ color: 'var(--zp-ink-secondary)' }}
@@ -334,7 +461,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             viewportMode={viewportMode}
             onSwitchCompatibleMode={
               state.settings.securityMode === 'strict-offline'
-                ? () => void actions.setSecurityMode('compatible')
+                ? handleSwitchCompatibleMode
                 : undefined
             }
           />

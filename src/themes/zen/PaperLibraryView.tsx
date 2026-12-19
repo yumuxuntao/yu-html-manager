@@ -1,5 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Database,
@@ -25,9 +27,14 @@ import { ZEN_CATEGORY_SWATCHES, formatShortTime, groupDocumentsByTime } from './
 interface PaperLibraryViewProps {
   controller: AppController;
   variant: 'desktop-sidebar' | 'mobile-page';
+  onVisibleDocIdsChange?: (ids: string[]) => void;
 }
 
-export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({ controller, variant }) => {
+export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
+  controller,
+  variant,
+  onVisibleDocIdsChange,
+}) => {
   const { state, actions } = controller;
   const isSidebar = variant === 'desktop-sidebar';
 
@@ -44,6 +51,11 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({ controller, 
   const [renameDoc, setRenameDoc] = useState<HtmlDocument | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [deleteDoc, setDeleteDoc] = useState<HtmlDocument | null>(null);
+
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchMoveOpen, setBatchMoveOpen] = useState(false);
+  const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -81,6 +93,54 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({ controller, 
   const mobileGroups = useMemo(
     () => groupDocumentsByTime(state.filteredDocuments, 'updatedAt'),
     [state.filteredDocuments]
+  );
+
+  // Publish visible ordered document IDs for desktop ↑/↓ keyboard navigation
+  useEffect(() => {
+    if (!isSidebar || !onVisibleDocIdsChange) return;
+    const ordered: string[] = [];
+    for (const cat of sortedCategories) {
+      if (collapsedCatIds.has(cat.id)) continue;
+      const items = docsByCategory.get(cat.id);
+      if (items) {
+        for (const item of items) ordered.push(item.id);
+      }
+    }
+    onVisibleDocIdsChange(ordered);
+  }, [isSidebar, onVisibleDocIdsChange, sortedCategories, docsByCategory, collapsedCatIds]);
+
+  const exitBatchMode = () => {
+    setBatchMode(false);
+    setSelectedIds(new Set());
+  };
+
+  const toggleSelectDoc = (docId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(docId)) next.delete(docId);
+      else next.add(docId);
+      return next;
+    });
+  };
+
+  const renderSelectDot = (checked: boolean) => (
+    <span
+      className="flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-full border transition-colors"
+      style={
+        checked
+          ? {
+              backgroundColor: 'var(--zp-accent)',
+              borderColor: 'var(--zp-accent)',
+              color: 'var(--zp-accent-fg)',
+            }
+          : {
+              backgroundColor: 'transparent',
+              borderColor: 'var(--zp-border-strong)',
+            }
+      }
+    >
+      {checked && <Check className="h-3 w-3" strokeWidth={2.5} />}
+    </span>
   );
 
   const hasFilters = Boolean(
@@ -393,6 +453,64 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({ controller, 
           </div>
         </div>
       )}
+      <CategoryPickerSheet
+        open={batchMoveOpen}
+        title={`移动 ${selectedIds.size} 篇文档`}
+        categories={state.categories}
+        onSelect={async (catId) => {
+          const ids = Array.from(selectedIds);
+          if (ids.length > 0) {
+            await actions.batchMoveDocuments(ids, catId);
+          }
+          exitBatchMode();
+        }}
+        onCreateCategory={(name, color) => actions.createCategory(name, color, 'folder')}
+        onClose={() => setBatchMoveOpen(false)}
+      />
+
+      {batchDeleteConfirm && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-5 zp-anim-fade"
+          style={{ backgroundColor: 'var(--zp-scrim)' }}
+          onClick={() => setBatchDeleteConfirm(false)}
+        >
+          <div
+            className="w-full max-w-xs rounded-[12px] border p-4 zp-float"
+            style={{ backgroundColor: 'var(--zp-surface-elevated)', borderColor: 'var(--zp-border)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-[14px] font-semibold">删除所选 {selectedIds.size} 篇文档？</h3>
+            <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
+              删除后无法恢复，不会影响已绑定的 AI 对话。
+            </p>
+            <div className="mt-3.5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBatchDeleteConfirm(false)}
+                className="h-[32px] rounded-[6px] px-3 text-[12.5px]"
+                style={{ color: 'var(--zp-ink-secondary)' }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ids = Array.from(selectedIds);
+                  setBatchDeleteConfirm(false);
+                  if (ids.length > 0) {
+                    await actions.batchDeleteDocuments(ids);
+                  }
+                  exitBatchMode();
+                }}
+                className="h-[32px] rounded-[6px] px-3.5 text-[12.5px] font-medium text-white"
+                style={{ backgroundColor: 'var(--zp-danger)' }}
+              >
+                删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 
@@ -400,6 +518,21 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({ controller, 
   if (isSidebar) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
+        {state.filteredDocuments.length > 0 && (
+          <div className="flex h-[26px] shrink-0 items-center justify-between px-3.5">
+            <span className="text-[11px] tabular-nums" style={{ color: 'var(--zp-ink-tertiary)' }}>
+              {batchMode ? `已选 ${selectedIds.size} 篇` : `${state.filteredDocuments.length} 篇`}
+            </span>
+            <button
+              type="button"
+              onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
+              className="text-[11.5px] font-medium transition-colors hover:underline"
+              style={{ color: batchMode ? 'var(--zp-ink-primary)' : 'var(--zp-ink-secondary)' }}
+            >
+              {batchMode ? '完成' : '批量整理'}
+            </button>
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto px-2 pb-4 pt-1 no-scrollbar">
           {state.filteredDocuments.length === 0 && hasFilters ? (
             <div className="px-3 py-10 text-center">
@@ -510,51 +643,65 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({ controller, 
                         ) : (
                           items.map((doc) => {
                             const app = getAppDescriptor(doc.sourceAppId);
-                            const active = state.activeDocId === doc.id;
+                            const active = !batchMode && state.activeDocId === doc.id;
+                            const checked = selectedIds.has(doc.id);
                             return (
                               <div
                                 key={doc.id}
+                                data-doc-row-id={doc.id}
                                 className="zp-row group relative flex items-center rounded-[7px]"
                                 style={{
-                                  backgroundColor: active ? 'var(--zp-surface-active)' : 'transparent',
+                                  backgroundColor:
+                                    active || (batchMode && checked)
+                                      ? 'var(--zp-surface-active)'
+                                      : 'transparent',
                                 }}
                               >
                                 <button
                                   type="button"
-                                  onClick={() => void actions.openDocument(doc.id)}
-                                  className="min-w-0 flex-1 py-2 pl-5 pr-1 text-left"
+                                  onClick={() =>
+                                    batchMode
+                                      ? toggleSelectDoc(doc.id)
+                                      : void actions.openDocument(doc.id)
+                                  }
+                                  className={`flex min-w-0 flex-1 items-center gap-2 py-2 pr-1 text-left ${batchMode ? 'pl-2.5' : 'pl-5'}`}
                                 >
-                                  <div
-                                    className="truncate text-[13px] font-medium leading-[18px]"
-                                    style={{ color: 'var(--zp-ink-primary)' }}
-                                  >
-                                    {doc.title}
-                                  </div>
-                                  <div
-                                    className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] tabular-nums"
-                                    style={{ color: 'var(--zp-ink-secondary)' }}
-                                  >
-                                    <span
-                                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                      style={{ backgroundColor: app.brandColor }}
-                                    />
-                                    <span className="truncate">{app.name}</span>
-                                    <span>·</span>
-                                    <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
+                                  {batchMode && renderSelectDot(checked)}
+                                  <div className="min-w-0 flex-1">
+                                    <div
+                                      className="truncate text-[13px] font-medium leading-[18px]"
+                                      style={{ color: 'var(--zp-ink-primary)' }}
+                                    >
+                                      {doc.title}
+                                    </div>
+                                    <div
+                                      className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] tabular-nums"
+                                      style={{ color: 'var(--zp-ink-secondary)' }}
+                                    >
+                                      <span
+                                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                        style={{ backgroundColor: app.brandColor }}
+                                      />
+                                      <span className="truncate">{app.name}</span>
+                                      <span>·</span>
+                                      <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
+                                    </div>
                                   </div>
                                 </button>
-                                <button
-                                  type="button"
-                                  aria-label="文档操作"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setActionDoc(doc);
-                                  }}
-                                  className="zp-ghost mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100"
-                                  style={{ color: 'var(--zp-ink-tertiary)' }}
-                                >
-                                  <MoreHorizontal className="h-3.5 w-3.5" />
-                                </button>
+                                {!batchMode && (
+                                  <button
+                                    type="button"
+                                    aria-label="文档操作"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setActionDoc(doc);
+                                    }}
+                                    className="zp-ghost mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100"
+                                    style={{ color: 'var(--zp-ink-tertiary)' }}
+                                  >
+                                    <MoreHorizontal className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                               </div>
                             );
                           })
@@ -581,6 +728,47 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({ controller, 
             </div>
           )}
         </div>
+
+        {batchMode && (
+          <div
+            className="flex shrink-0 items-center justify-between gap-1.5 border-t px-2.5 py-2 zp-anim-fade"
+            style={{
+              backgroundColor: 'var(--zp-toast-bg)',
+              color: 'var(--zp-toast-fg)',
+              borderColor: 'var(--zp-border)',
+            }}
+          >
+            <span className="truncate text-[12px] font-medium tabular-nums">
+              已选 {selectedIds.size} 篇
+            </span>
+            <div className="flex shrink-0 items-center gap-2 text-[12px]">
+              <button
+                type="button"
+                disabled={selectedIds.size === 0}
+                onClick={() => setBatchMoveOpen(true)}
+                className="font-medium underline-offset-2 hover:underline disabled:opacity-40"
+              >
+                移到分类
+              </button>
+              <button
+                type="button"
+                disabled={selectedIds.size === 0}
+                onClick={() => setBatchDeleteConfirm(true)}
+                className="font-medium underline-offset-2 hover:underline disabled:opacity-40"
+                style={{ color: 'var(--zp-toast-danger)' }}
+              >
+                删除
+              </button>
+              <button
+                type="button"
+                onClick={exitBatchMode}
+                className="opacity-75 hover:opacity-100"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        )}
 
         {renderSharedSheets()}
       </div>
@@ -719,6 +907,18 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({ controller, 
                 type="button"
                 onClick={() => {
                   setMoreOpen(false);
+                  if (batchMode) exitBatchMode();
+                  else setBatchMode(true);
+                }}
+                className="zp-ghost flex min-h-[36px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[13px]"
+              >
+                <CheckSquare className="h-3.5 w-3.5" style={{ color: 'var(--zp-ink-secondary)' }} />
+                {batchMode ? '退出批量整理' : '批量整理'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
                   void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light');
                 }}
                 className="zp-ghost flex min-h-[36px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[13px]"
@@ -825,47 +1025,58 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({ controller, 
                   {group.items.map((doc) => {
                     const app = getAppDescriptor(doc.sourceAppId);
                     const cat = categoryMap.get(doc.categoryId);
+                    const checked = selectedIds.has(doc.id);
                     return (
                       <div
                         key={doc.id}
                         className="zp-row flex items-center border-b"
-                        style={{ borderColor: 'var(--zp-border)' }}
+                        style={{
+                          borderColor: 'var(--zp-border)',
+                          backgroundColor: batchMode && checked ? 'var(--zp-surface-subtle)' : undefined,
+                        }}
                       >
                         <button
                           type="button"
-                          onClick={() => void actions.openDocument(doc.id)}
-                          className="min-w-0 flex-1 py-3 pl-4 pr-2 text-left"
+                          onClick={() =>
+                            batchMode ? toggleSelectDoc(doc.id) : void actions.openDocument(doc.id)
+                          }
+                          className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-2 text-left"
                         >
-                          <div
-                            className="truncate text-[14px] font-medium leading-[20px]"
-                            style={{ color: 'var(--zp-ink-primary)' }}
-                          >
-                            {doc.title}
-                          </div>
-                          <div
-                            className="mt-1 flex items-center gap-1.5 truncate text-[12px] tabular-nums"
-                            style={{ color: 'var(--zp-ink-secondary)' }}
-                          >
-                            <span
-                              className="h-1.5 w-1.5 shrink-0 rounded-full"
-                              style={{ backgroundColor: app.brandColor }}
-                            />
-                            <span className="truncate">{app.name}</span>
-                            <span>·</span>
-                            <span className="truncate">{cat?.name ?? '未分类'}</span>
-                            <span>·</span>
-                            <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
+                          {batchMode && renderSelectDot(checked)}
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className="truncate text-[14px] font-medium leading-[20px]"
+                              style={{ color: 'var(--zp-ink-primary)' }}
+                            >
+                              {doc.title}
+                            </div>
+                            <div
+                              className="mt-1 flex items-center gap-1.5 truncate text-[12px] tabular-nums"
+                              style={{ color: 'var(--zp-ink-secondary)' }}
+                            >
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: app.brandColor }}
+                              />
+                              <span className="truncate">{app.name}</span>
+                              <span>·</span>
+                              <span className="truncate">{cat?.name ?? '未分类'}</span>
+                              <span>·</span>
+                              <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
+                            </div>
                           </div>
                         </button>
-                        <button
-                          type="button"
-                          aria-label="文档菜单"
-                          onClick={() => setActionDoc(doc)}
-                          className="mr-1.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-                          style={{ color: 'var(--zp-ink-tertiary)' }}
-                        >
-                          <MoreHorizontal className="h-4 w-4" />
-                        </button>
+                        {!batchMode && (
+                          <button
+                            type="button"
+                            aria-label="文档菜单"
+                            onClick={() => setActionDoc(doc)}
+                            className="mr-1.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                            style={{ color: 'var(--zp-ink-tertiary)' }}
+                          >
+                            <MoreHorizontal className="h-4 w-4" />
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -875,6 +1086,45 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({ controller, 
           </div>
         )}
       </div>
+
+      {batchMode && (
+        <div
+          className="fixed inset-x-3 z-[35] mx-auto flex max-w-md items-center justify-between gap-2 rounded-full px-4 py-2.5 text-[12.5px] zp-float zp-anim-toast"
+          style={{
+            bottom: 'calc(62px + var(--hv-safe-bottom))',
+            backgroundColor: 'var(--zp-toast-bg)',
+            color: 'var(--zp-toast-fg)',
+          }}
+        >
+          <span className="font-medium tabular-nums">已选 {selectedIds.size} 篇</span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              disabled={selectedIds.size === 0}
+              onClick={() => setBatchMoveOpen(true)}
+              className="font-medium underline-offset-2 hover:underline disabled:opacity-40"
+            >
+              移到分类
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0}
+              onClick={() => setBatchDeleteConfirm(true)}
+              className="font-medium underline-offset-2 hover:underline disabled:opacity-40"
+              style={{ color: 'var(--zp-toast-danger)' }}
+            >
+              删除
+            </button>
+            <button
+              type="button"
+              onClick={exitBatchMode}
+              className="opacity-75 hover:opacity-100"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
 
       {renderSharedSheets()}
     </div>

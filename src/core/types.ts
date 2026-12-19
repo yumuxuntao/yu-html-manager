@@ -4,7 +4,7 @@ export type ViewportMode = 'mobile' | 'desktop';
 export type SecurityMode = 'compatible' | 'strict-offline';
 export type BindingLevel = 'L1' | 'L2' | 'L3';
 export type SourceKind = 'ai' | 'im' | 'browser' | 'files' | 'custom' | 'manual';
-export type SniffVerdict = 'ok' | 'non-html' | 'too-large';
+export type SniffVerdict = 'ok' | 'non-html' | 'too-large' | 'read-error';
 export type ReferrerConfidence = 'high' | 'medium' | 'low';
 export type BindingDisabledReason = 'user_paused' | 'category_deleted' | 'superseded';
 
@@ -277,6 +277,8 @@ export interface AppActions {
   toggleStar: (docId: string) => Promise<void>;
   renameDocument: (docId: string, title: string) => Promise<void>;
   deleteDocument: (docId: string) => Promise<void>;
+  batchMoveDocuments: (docIds: string[], categoryId: string) => Promise<void>;
+  batchDeleteDocuments: (docIds: string[]) => Promise<void>;
   exportDocumentHtml: (docId: string) => Promise<void>;
 
   // Categories CRUD

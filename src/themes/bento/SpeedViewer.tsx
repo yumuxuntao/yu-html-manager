@@ -45,6 +45,10 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
     setViewportMode(state.settings.defaultViewport);
   }, [state.activeDocId, state.settings.defaultViewport]);
 
+  const handleSwitchCompatible = React.useCallback(() => {
+    void actions.setSecurityMode('compatible');
+  }, [actions]);
+
   if (!doc) return null;
 
   const catName = findCategoryName(state.categories, doc.categoryId);
@@ -232,9 +236,7 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
             title={doc.title}
             viewportMode={viewportMode}
             onSwitchCompatibleMode={
-              state.settings.securityMode === 'strict-offline'
-                ? () => void actions.setSecurityMode('compatible')
-                : undefined
+              state.settings.securityMode === 'strict-offline' ? handleSwitchCompatible : undefined
             }
           />
         )}

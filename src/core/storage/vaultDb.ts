@@ -649,6 +649,57 @@ class VaultDatabase {
     await idbTxDone(tx);
   }
 
+  async batchUpdateDocumentCategory(
+    docIds: string[],
+    categoryId: string,
+    updatedAt: number
+  ): Promise<void> {
+    if (docIds.length === 0) return;
+    await this.init();
+    const uniqueIds = Array.from(new Set(docIds));
+    if (this.mem) {
+      for (const docId of uniqueIds) {
+        const doc = this.mem.documents.get(docId);
+        if (doc) this.mem.documents.set(docId, { ...doc, categoryId, updatedAt });
+      }
+      return;
+    }
+    const tx = this.db!.transaction(STORE_DOCUMENTS, 'readwrite');
+    const store = tx.objectStore(STORE_DOCUMENTS);
+    for (const docId of uniqueIds) {
+      const req = store.get(docId);
+      req.onsuccess = () => {
+        const doc = req.result as HtmlDocument | undefined;
+        if (doc) store.put({ ...doc, categoryId, updatedAt });
+      };
+    }
+    await idbTxDone(tx);
+  }
+
+  async batchDeleteDocuments(docIds: string[]): Promise<void> {
+    if (docIds.length === 0) return;
+    await this.init();
+    const uniqueIds = Array.from(new Set(docIds));
+    if (this.mem) {
+      for (const docId of uniqueIds) {
+        this.mem.documents.delete(docId);
+        this.mem.contents.delete(docId);
+        this.mem.searchIndex.delete(docId);
+      }
+      return;
+    }
+    const tx = this.db!.transaction([STORE_DOCUMENTS, STORE_CONTENTS, STORE_SEARCH], 'readwrite');
+    const docStore = tx.objectStore(STORE_DOCUMENTS);
+    const contentStore = tx.objectStore(STORE_CONTENTS);
+    const searchStore = tx.objectStore(STORE_SEARCH);
+    for (const docId of uniqueIds) {
+      docStore.delete(docId);
+      contentStore.delete(docId);
+      searchStore.delete(docId);
+    }
+    await idbTxDone(tx);
+  }
+
   async saveCategory(cat: Category): Promise<void> {
     await this.init();
     if (this.mem) {

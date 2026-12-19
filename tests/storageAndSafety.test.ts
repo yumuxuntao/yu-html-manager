@@ -178,6 +178,27 @@ describe('vaultDb - CRUD & JSON backup/restore', () => {
     expect(searchDocuments(afterReplace.docs, afterReplace.contentMap, '唯一恢复文档').map((d) => d.id)).toEqual(['doc-only']);
     expect(searchDocuments(afterReplace.docs, afterReplace.contentMap, 'alphatoken')).toHaveLength(0);
 
+    // Batch move & batch delete across documents / contents / search_index
+    const b1 = makeDoc({ id: 'doc-batch-1', title: '批处理一', categoryId: INBOX_CATEGORY_ID });
+    const b2 = makeDoc({ id: 'doc-batch-2', title: '批处理二', categoryId: INBOX_CATEGORY_ID });
+    await vaultDb.saveDocument(b1, { docId: b1.id, rawHtml: '<html><body>batch1</body></html>', searchText: '批处理一 batch1' });
+    await vaultDb.saveDocument(b2, { docId: b2.id, rawHtml: '<html><body>batch2</body></html>', searchText: '批处理二 batch2' });
+
+    const movedAt = Date.now() + 500;
+    await vaultDb.batchUpdateDocumentCategory([b1.id, b2.id, b1.id], 'cat-restored', movedAt);
+    const afterBatchMove = await vaultDb.loadAll();
+    expect(afterBatchMove.docs.find((d) => d.id === b1.id)?.categoryId).toBe('cat-restored');
+    expect(afterBatchMove.docs.find((d) => d.id === b2.id)?.categoryId).toBe('cat-restored');
+    expect(afterBatchMove.docs.find((d) => d.id === b1.id)?.updatedAt).toBe(movedAt);
+
+    await vaultDb.batchDeleteDocuments([b1.id, b2.id, b2.id]);
+    const afterBatchDelete = await vaultDb.loadAll();
+    expect(afterBatchDelete.docs.some((d) => d.id === b1.id || d.id === b2.id)).toBe(false);
+    expect(afterBatchDelete.contentMap.has(b1.id)).toBe(false);
+    expect(afterBatchDelete.contentMap.has(b2.id)).toBe(false);
+    expect(await vaultDb.getDocumentRawHtml(b1.id)).toBeNull();
+    expect(await vaultDb.getDocumentRawHtml(b2.id)).toBeNull();
+
     // Delete doc, binding, category
     await vaultDb.deleteDocument('doc-only');
     await vaultDb.deleteCategory('cat-restored');
@@ -460,14 +481,10 @@ describe('SandboxFrame - static and runtime security assertions', () => {
         iframe.dispatchEvent(new Event('load'));
       });
 
-      // Open reader toolbar
+      // Open reader toolbar via Ctrl+F shortcut
       act(() => {
-        (container.querySelector('button[aria-label="阅读辅助工具"]') as HTMLButtonElement).click();
-      });
-
-      // Open in-page find & type query
-      act(() => {
-        (container.querySelector('button[aria-label="页内查找"]') as HTMLButtonElement).click();
+        const keyEvt = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, cancelable: true });
+        window.dispatchEvent(keyEvt);
       });
       const input = container.querySelector('input[placeholder="页内查找…"]') as HTMLInputElement;
       expect(input).not.toBeNull();

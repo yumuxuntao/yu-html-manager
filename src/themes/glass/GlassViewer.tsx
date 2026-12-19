@@ -44,6 +44,10 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
   const [renameVal, setRenameVal] = useState('');
   const edgeStartRef = useRef<{ x: number; y: number } | null>(null);
 
+  const handleSwitchCompatible = React.useCallback(() => {
+    void actions.setSecurityMode('compatible');
+  }, [actions]);
+
   useEffect(() => {
     setViewportMode(state.settings.defaultViewport);
     setMoreOpen(false);
@@ -190,9 +194,7 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
             title={doc.title}
             viewportMode={viewportMode}
             onSwitchCompatibleMode={
-              state.settings.securityMode === 'strict-offline'
-                ? () => void actions.setSecurityMode('compatible')
-                : undefined
+              state.settings.securityMode === 'strict-offline' ? handleSwitchCompatible : undefined
             }
           />
         )}

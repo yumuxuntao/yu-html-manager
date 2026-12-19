@@ -243,8 +243,7 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         val displayName = queryDisplayName(resolver, uri) ?: uri.lastPathSegment?.let { Uri.decode(it) }
         val receivedAt = System.currentTimeMillis()
 
-        // L0: fast MIME & extension blacklist before opening stream
-        if (isBlacklistedByL0(mimeType, displayName ?: uri.path)) {
+        fun emitRejected(verdict: String, byteLength: Long = 0L) {
             enqueueEnvelope(
                 buildEnvelope(
                     captureId = captureId,
@@ -252,7 +251,7 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                     action = action,
                     nativeAbsPath = null,
                     nativeRelPath = null,
-                    byteLength = 0L,
+                    byteLength = byteLength,
                     sha256 = null,
                     mimeType = mimeType,
                     displayName = displayName,
@@ -265,9 +264,14 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                     extraSubject = extraSubject,
                     extraText = extraText,
                     extraHtmlText = extraHtmlText,
-                    sniffVerdict = "non-html"
+                    sniffVerdict = verdict
                 )
             )
+        }
+
+        // L0: fast MIME & extension blacklist before opening stream
+        if (isBlacklistedByL0(mimeType, displayName ?: uri.path)) {
+            emitRejected("non-html")
             return
         }
 
@@ -278,6 +282,7 @@ class HtmlFileVault private constructor(private val appContext: Context) {
             val stream: InputStream? = resolver.openInputStream(uri)
             if (stream == null) {
                 Log.w(TAG, "Null InputStream for URI: $uri")
+                emitRejected("read-error")
                 return
             }
 
@@ -321,29 +326,7 @@ class HtmlFileVault private constructor(private val appContext: Context) {
 
             if (verdict != "ok") {
                 tmpFile.delete()
-                enqueueEnvelope(
-                    buildEnvelope(
-                        captureId = captureId,
-                        receivedAt = receivedAt,
-                        action = action,
-                        nativeAbsPath = null,
-                        nativeRelPath = null,
-                        byteLength = totalBytes,
-                        sha256 = null,
-                        mimeType = mimeType,
-                        displayName = displayName,
-                        originalUri = uri.toString(),
-                        uriAuthority = uri.authority,
-                        uriPath = uri.path,
-                        referrerPkg = referrerPkg,
-                        referrerConf = referrerConf,
-                        extraTitle = extraTitle,
-                        extraSubject = extraSubject,
-                        extraText = extraText,
-                        extraHtmlText = extraHtmlText,
-                        sniffVerdict = verdict
-                    )
-                )
+                emitRejected(verdict, totalBytes)
                 return
             }
 
@@ -379,12 +362,15 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         } catch (e: SecurityException) {
             tmpFile.delete()
             Log.w(TAG, "Permission denied reading URI ($uri): ${e.message}")
+            emitRejected("read-error")
         } catch (e: FileNotFoundException) {
             tmpFile.delete()
             Log.w(TAG, "File not found for URI ($uri): ${e.message}")
+            emitRejected("read-error")
         } catch (e: Exception) {
             tmpFile.delete()
             Log.e(TAG, "Failed capturing URI ($uri): ${e.message}")
+            emitRejected("read-error")
         }
     }
 

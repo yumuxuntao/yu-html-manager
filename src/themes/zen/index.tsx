@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Folder, Link2, List, Plus, Search, Settings, X } from 'lucide-react';
 import type { SchemeViewProps } from '../../core/types';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
@@ -44,6 +44,82 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('library');
   const [toastReassign, setToastReassign] = useState<{ docId: string; currentCategoryId: string } | null>(null);
   const didAutoSelectRef = useRef(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const visibleDocIdsRef = useRef<string[]>([]);
+
+  const handleVisibleDocIdsChange = useCallback((ids: string[]) => {
+    visibleDocIdsRef.current = ids;
+  }, []);
+
+  // Desktop keyboard shortcuts: Cmd/Ctrl+K focuses sidebar search, ↑/↓ navigates documents
+  useEffect(() => {
+    if (!isDesktop) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (
+        sidebarTab !== 'library' ||
+        state.simulatorOpen ||
+        state.backupModalOpen ||
+        state.guideModalOpen ||
+        state.pendingClassify !== null ||
+        toastReassign !== null
+      ) {
+        return;
+      }
+
+      const ids = visibleDocIdsRef.current;
+      if (ids.length === 0) return;
+      e.preventDefault();
+
+      const curIdx = state.activeDocId ? ids.indexOf(state.activeDocId) : -1;
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? curIdx < ids.length - 1
+            ? curIdx + 1
+            : 0
+          : curIdx > 0
+            ? curIdx - 1
+            : ids.length - 1;
+      const nextId = ids[nextIdx];
+      if (!nextId) return;
+      void actions.openDocument(nextId);
+      const row = document.querySelector(`[data-doc-row-id="${nextId}"]`);
+      row?.scrollIntoView({ block: 'nearest' });
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isDesktop,
+    sidebarTab,
+    state.activeDocId,
+    state.simulatorOpen,
+    state.backupModalOpen,
+    state.guideModalOpen,
+    state.pendingClassify,
+    toastReassign,
+    actions,
+  ]);
 
   // On desktop initial load, auto-open the first document once for instant Orca dual-pane preview
   useEffect(() => {
@@ -115,6 +191,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
               >
                 <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--zp-ink-tertiary)' }} />
                 <input
+                  ref={searchInputRef}
                   type="search"
                   value={state.searchQuery}
                   onChange={(e) => actions.setSearchQuery(e.target.value)}
@@ -166,7 +243,11 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
 
             {/* Sidebar content */}
             {sidebarTab === 'library' ? (
-              <PaperLibraryView controller={controller} variant="desktop-sidebar" />
+              <PaperLibraryView
+                controller={controller}
+                variant="desktop-sidebar"
+                onVisibleDocIdsChange={handleVisibleDocIdsChange}
+              />
             ) : (
               <PaperBindingsView controller={controller} variant="desktop-sidebar" />
             )}
