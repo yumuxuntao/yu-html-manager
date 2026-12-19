@@ -1,0 +1,331 @@
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { INBOX_CATEGORY_ID } from '@/core/binding';
+import { DEFAULT_SETTINGS, searchDocuments, vaultDb } from '@/core/storage';
+import type { AiConversationBinding, Category, HtmlDocument } from '@/core/types';
+import { SandboxFrame } from '@/shared/SandboxFrame';
+
+const rawSrcModules = import.meta.glob('../src/**/*.{ts,tsx}', {
+  query: '?raw',
+  eager: true,
+  import: 'default',
+}) as Record<string, string>;
+
+function makeDoc(overrides: Partial<HtmlDocument> & Pick<HtmlDocument, 'id' | 'title'>): HtmlDocument {
+  const ts = 1_766_000_000_000;
+  return {
+    fileName: `${overrides.id}.html`,
+    categoryId: INBOX_CATEGORY_ID,
+    sourceAppId: 'deepseek',
+    sourceAppName: 'DeepSeek',
+    sizeBytes: 120,
+    contentHash: `hash-${overrides.id}`,
+    encoding: 'utf-8',
+    isMhtml: false,
+    isFragment: false,
+    version: 1,
+    starred: false,
+    excerpt: '',
+    cover: {
+      accentColor: '#4D6BFE',
+      bgTone: 'light',
+      heading: overrides.title,
+      summary: '',
+      features: [],
+      layoutHint: 'article',
+    },
+    createdAt: ts,
+    updatedAt: ts,
+    lastOpenedAt: ts,
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('vaultDb - CRUD & JSON backup/restore', () => {
+  it('seeds inbox + starter docs, supports full CRUD, protects inbox, and round-trips merge/replace backup', async () => {
+    const initial = await vaultDb.loadAll();
+    expect(initial.categories.some((c) => c.id === INBOX_CATEGORY_ID && c.isSystem)).toBe(true);
+    expect(initial.docs.length).toBeGreaterThanOrEqual(3);
+
+    // Protect system inbox from deletion
+    await vaultDb.deleteCategory(INBOX_CATEGORY_ID);
+    expect((await vaultDb.loadAll()).categories.some((c) => c.id === INBOX_CATEGORY_ID)).toBe(true);
+
+    // Category CRUD
+    const customCat: Category = {
+      id: 'cat-test-qa',
+      name: '测试分类',
+      icon: 'folder',
+      color: '#0EA5E9',
+      sortOrder: 9,
+      createdAt: Date.now(),
+    };
+    await vaultDb.saveCategory(customCat);
+    expect((await vaultDb.loadAll()).categories.some((c) => c.id === 'cat-test-qa')).toBe(true);
+
+    // Document CRUD
+    const doc = makeDoc({ id: 'doc-qa-1', title: 'QA 沙箱测试报告', categoryId: 'cat-test-qa' });
+    const rawHtml = '<!doctype html><html><head><title>QA 沙箱测试报告</title></head><body>正文关键词 AlphaToken</body></html>';
+    await vaultDb.saveDocument(doc, { docId: doc.id, rawHtml, searchText: 'qa 沙箱测试报告 正文关键词 alphatoken' });
+    expect(await vaultDb.getDocumentRawHtml(doc.id)).toBe(rawHtml);
+
+    await vaultDb.updateDocumentMeta({ ...doc, starred: true, title: 'QA 沙箱测试报告（已星标）' });
+    const afterUpdate = await vaultDb.loadAll();
+    expect(afterUpdate.docs.find((d) => d.id === doc.id)?.starred).toBe(true);
+    expect(afterUpdate.contentMap.get(doc.id)).toContain('alphatoken');
+
+    // Binding CRUD
+    const binding: AiConversationBinding = {
+      id: 'bind-qa-1',
+      appId: 'deepseek',
+      appName: 'DeepSeek',
+      categoryId: 'cat-test-qa',
+      level: 'L1',
+      label: 'QA 会话绑定',
+      conversationKey: 'deepseek:s:qa_conv_123456',
+      isActive: false,
+      enabled: true,
+      hitCount: 2,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await vaultDb.saveBinding(binding);
+    await vaultDb.saveBindingsBatch([{ ...binding, id: 'bind-qa-2', label: '批量规则' }]);
+    expect((await vaultDb.loadAll()).bindings.map((b) => b.id)).toEqual(expect.arrayContaining(['bind-qa-1', 'bind-qa-2']));
+
+    // Settings
+    await vaultDb.saveSettings({ ...DEFAULT_SETTINGS, securityMode: 'strict-offline', scheme: 'bento' });
+    const settingsSnap = await vaultDb.loadAll();
+    expect(settingsSnap.settings.securityMode).toBe('strict-offline');
+    expect(settingsSnap.settings.scheme).toBe('bento');
+
+    // Export backup
+    const backupJson = await vaultDb.exportBackupJson();
+    const parsedBackup = JSON.parse(backupJson) as { format: string; schemaVersion: number; documents: HtmlDocument[] };
+    expect(parsedBackup.format).toBe('html-vault-backup');
+    expect(parsedBackup.schemaVersion).toBe(1);
+    expect(parsedBackup.documents.some((d) => d.id === doc.id)).toBe(true);
+
+    // Reject invalid backup format
+    await expect(
+      vaultDb.importBackupJson(JSON.stringify({ format: 'wrong-format' }), 'merge')
+    ).rejects.toThrow();
+
+    // Merge import adds new doc + auto-generates searchText when omitted, while keeping existing docs
+    const mergePayload = JSON.stringify({
+      format: 'html-vault-backup',
+      schemaVersion: 1,
+      documents: [makeDoc({ id: 'doc-merged', title: '合并导入页面' })],
+      contents: [{ docId: 'doc-merged', rawHtml: '<html><body><p>MergedUniqueBody</p></body></html>' }],
+      categories: [],
+      bindings: [],
+    });
+    const mergeStats = await vaultDb.importBackupJson(mergePayload, 'merge');
+    expect(mergeStats.docs).toBe(1);
+    const afterMerge = await vaultDb.loadAll();
+    expect(afterMerge.docs.some((d) => d.id === doc.id)).toBe(true);
+    expect(afterMerge.docs.some((d) => d.id === 'doc-merged')).toBe(true);
+    expect(afterMerge.contentMap.get('doc-merged')).toContain('mergeduniquebody');
+
+    // Replace import clears old docs and auto-ensures system inbox even when omitted
+    const replacePayload = JSON.stringify({
+      format: 'html-vault-backup',
+      schemaVersion: 1,
+      documents: [makeDoc({ id: 'doc-only', title: '唯一恢复文档' })],
+      contents: [{ docId: 'doc-only', rawHtml: '<html><body>only</body></html>', searchText: '唯一恢复文档 only' }],
+      categories: [{ id: 'cat-restored', name: '恢复分类', icon: 'star', color: '#4D6BFE', sortOrder: 1, createdAt: 1 }],
+      bindings: [],
+    });
+    const replaceStats = await vaultDb.importBackupJson(replacePayload, 'replace');
+    expect(replaceStats).toEqual({ docs: 1, categories: 1, bindings: 0 });
+    const afterReplace = await vaultDb.loadAll();
+    expect(afterReplace.docs.map((d) => d.id)).toEqual(['doc-only']);
+    expect(afterReplace.categories.some((c) => c.id === INBOX_CATEGORY_ID)).toBe(true);
+    expect(afterReplace.categories.some((c) => c.id === 'cat-restored')).toBe(true);
+
+    // Delete doc, binding, category
+    await vaultDb.deleteDocument('doc-only');
+    await vaultDb.deleteCategory('cat-restored');
+    await vaultDb.deleteBinding('bind-qa-1');
+    const finalSnap = await vaultDb.loadAll();
+    expect(finalSnap.docs).toHaveLength(0);
+    expect(finalSnap.categories.some((c) => c.id === 'cat-restored')).toBe(false);
+  });
+});
+
+describe('searchDocuments - weighting & AND semantics', () => {
+  it('ranks title > fileName/convTitle > appName/excerpt > features/body and enforces AND tokens', () => {
+    const docs = [
+      makeDoc({ id: 'd-body', title: '无关标题一', updatedAt: 100 }),
+      makeDoc({ id: 'd-excerpt', title: '无关标题二', excerpt: '这里有 nebula 摘要', updatedAt: 100 }),
+      makeDoc({ id: 'd-conv', title: '无关标题三', conversationTitle: 'nebula 探讨', updatedAt: 100 }),
+      makeDoc({ id: 'd-title', title: 'nebula 完整指南', updatedAt: 50 }),
+    ];
+    const contentMap = new Map<string, string>([
+      ['d-body', '正文包含 nebula 和 rust'],
+      ['d-excerpt', '摘要匹配 nebula'],
+      ['d-conv', '对话标题匹配 nebula'],
+      ['d-title', '标题最高权重 nebula'],
+    ]);
+
+    const ranked = searchDocuments(docs, contentMap, 'nebula');
+    expect(ranked.map((d) => d.id)).toEqual(['d-title', 'd-conv', 'd-excerpt', 'd-body']);
+
+    // Multi-token AND semantics
+    expect(searchDocuments(docs, contentMap, 'nebula rust').map((d) => d.id)).toEqual(['d-body']);
+    expect(searchDocuments(docs, contentMap, 'nebula nonexistent')).toHaveLength(0);
+    expect(searchDocuments(docs, contentMap, '   ')).toBe(docs);
+  });
+});
+
+describe('SandboxFrame - static and runtime security assertions', () => {
+  it('contains only one canonical <iframe> in src/ and forbids allow-same-origin / allow-top-navigation / frame-ancestors', () => {
+    const iframeFiles = Object.entries(rawSrcModules)
+      .filter(([, code]) => /<iframe\b/i.test(code))
+      .map(([path]) => path);
+
+    expect(iframeFiles).toEqual(['../src/shared/SandboxFrame.tsx']);
+
+    const sandboxCode = rawSrcModules['../src/shared/SandboxFrame.tsx'];
+    expect(sandboxCode).toContain('sandbox="allow-scripts allow-forms allow-modals allow-downloads"');
+    expect(sandboxCode).toContain('referrerPolicy="no-referrer"');
+    const sandboxAttrMatch = /sandbox="([^"]+)"/.exec(sandboxCode);
+    expect(sandboxAttrMatch).not.toBeNull();
+    const tokens = sandboxAttrMatch![1].split(/\s+/);
+    expect(tokens).not.toContain('allow-same-origin');
+    expect(tokens).not.toContain('allow-top-navigation');
+    expect(tokens).not.toContain('allow-top-navigation-by-user-activation');
+    expect(tokens).not.toContain('allow-popups');
+
+    const normalizeCode = rawSrcModules['../src/core/html/normalizeHtml.ts'];
+    expect(normalizeCode).not.toMatch(/frame-ancestors/i);
+    expect(normalizeCode).toContain('worker-src blob:');
+  });
+
+  it('renders secure iframe attributes, desktop 1280px mode, and >10MB guardrail via SSR', () => {
+    const mobileMarkup = renderToStaticMarkup(
+      React.createElement(SandboxFrame, {
+        html: '<!doctype html><html><body>ok</body></html>',
+        title: '测试页',
+        viewportMode: 'mobile',
+      })
+    );
+    expect(mobileMarkup).toContain('sandbox="allow-scripts allow-forms allow-modals allow-downloads"');
+    expect(mobileMarkup).toContain('referrerPolicy="no-referrer"');
+    expect(mobileMarkup).toContain('srcDoc=');
+    expect(mobileMarkup).not.toContain('allow-same-origin');
+    expect(mobileMarkup).not.toContain('allow-top-navigation');
+    expect(mobileMarkup).not.toContain('1280px');
+
+    const desktopMarkup = renderToStaticMarkup(
+      React.createElement(SandboxFrame, {
+        html: '<!doctype html><html><body>ok</body></html>',
+        title: '桌面页',
+        viewportMode: 'desktop',
+      })
+    );
+    expect(desktopMarkup).toContain('width:1280px');
+
+    const oversizedHtml = 'a'.repeat(10 * 1024 * 1024 + 10);
+    const guardrailMarkup = renderToStaticMarkup(
+      React.createElement(SandboxFrame, {
+        html: oversizedHtml,
+        title: '超大文件',
+        viewportMode: 'mobile',
+      })
+    );
+    expect(guardrailMarkup).not.toContain('<iframe');
+    expect(guardrailMarkup).toContain('10 MB');
+  });
+
+  it('handles hv:link-click confirmation safely and revokes Blob URLs for >2MB docs', () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const createObjectURL = vi.fn().mockReturnValue('blob:https://localhost/mock-id');
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true, writable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true, writable: true });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onOpenExternalUrl = vi.fn();
+
+    try {
+      // >2MB triggers Blob URL path
+      const largeHtml = 'x'.repeat(2 * 1024 * 1024 + 32);
+      act(() => {
+        root.render(
+          React.createElement(SandboxFrame, {
+            html: largeHtml,
+            title: '大图文档',
+            viewportMode: 'mobile',
+            onOpenExternalUrl,
+          })
+        );
+      });
+
+      const iframe = container.querySelector('iframe');
+      expect(iframe).not.toBeNull();
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(iframe?.getAttribute('src')).toBe('blob:https://localhost/mock-id');
+      expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts allow-forms allow-modals allow-downloads');
+
+      // Ignore spoofed message source
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'hv:link-click', href: 'https://evil.example.com' },
+            source: window,
+          })
+        );
+      });
+      expect(container.textContent).not.toContain('evil.example.com');
+
+      // Ignore javascript: protocol even from iframe.contentWindow
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'hv:link-click', href: 'javascript:alert(1)' },
+            source: iframe!.contentWindow,
+          })
+        );
+      });
+      expect(container.textContent).not.toContain('打开外部链接');
+
+      // Valid https link from iframe.contentWindow prompts confirmation
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'hv:link-click', href: 'https://example.com/docs' },
+            source: iframe!.contentWindow,
+          })
+        );
+      });
+      expect(container.textContent).toContain('打开外部链接');
+      expect(container.textContent).toContain('https://example.com/docs');
+
+      const openBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === '打开');
+      expect(openBtn).toBeDefined();
+      act(() => {
+        openBtn!.click();
+      });
+      expect(onOpenExternalUrl).toHaveBeenCalledWith('https://example.com/docs');
+      expect(container.textContent).not.toContain('打开外部链接');
+
+      // Unmount revokes Blob URL to prevent leaks
+      act(() => {
+        root.unmount();
+      });
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:https://localhost/mock-id');
+    } finally {
+      container.remove();
+    }
+  });
+});

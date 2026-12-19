@@ -1,0 +1,232 @@
+/* Scheme B: 流光 Spatial Glass — Pearl Mist (Light) / Obsidian Frost (Dark)
+ * Strict GPU budget: max 2-3 concurrent backdrop-filter layers (floating controls only).
+ * ZERO backdrop-filter on scrolling cards or filter pills.
+ */
+
+[data-scheme="glass"] {
+  --sg-bg-base: #f4f6fb;
+  --sg-aura-1: rgba(99, 102, 241, 0.13);
+  --sg-aura-2: rgba(56, 189, 248, 0.11);
+  --sg-card-bg: rgba(255, 255, 255, 0.88);
+  --sg-card-bg-strong: rgba(255, 255, 255, 0.96);
+  --sg-card-border: rgba(255, 255, 255, 0.92);
+  --sg-card-ring: rgba(15, 23, 42, 0.06);
+  --sg-glass-float: rgba(255, 255, 255, 0.72);
+  --sg-glass-sheet: rgba(250, 251, 255, 0.90);
+  --sg-glass-toast: rgba(15, 23, 42, 0.86);
+  --sg-glass-toast-fg: #f8fafc;
+  --sg-glass-toast-muted: rgba(248, 250, 252, 0.72);
+  --sg-scrim: rgba(15, 23, 42, 0.24);
+  --sg-text: #0f172a;
+  --sg-text-secondary: #475569;
+  --sg-text-muted: #64748b;
+  --sg-accent: #4f46e5;
+  --sg-accent-soft: rgba(79, 70, 229, 0.12);
+  --sg-accent-fg: #ffffff;
+  --sg-success: #059669;
+  --sg-warning: #d97706;
+  --sg-danger: #e11d48;
+  --sg-hairline: rgba(15, 23, 42, 0.08);
+  --sg-shadow-card: 0 6px 20px -8px rgba(15, 23, 42, 0.10), 0 0 0 1px var(--sg-card-ring);
+  --sg-shadow-float: 0 12px 32px -6px rgba(15, 23, 42, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    0 0 0 1px rgba(15, 23, 42, 0.06);
+
+  /* Override shared modal tokens so src/shared/* seamlessly adopt Spatial Glass */
+  --hv-bg: #eef2f9;
+  --hv-surface: #fafbff;
+  --hv-surface-2: #e9eef8;
+  --hv-border: rgba(15, 23, 42, 0.10);
+  --hv-text: #0f172a;
+  --hv-text-muted: #64748b;
+  --hv-accent: #4f46e5;
+  --hv-accent-fg: #ffffff;
+  --hv-danger: #e11d48;
+  --hv-radius: 20px;
+}
+
+[data-scheme="glass"][data-color-mode="dark"] {
+  --sg-bg-base: #0b0f17;
+  --sg-aura-1: rgba(99, 102, 241, 0.18);
+  --sg-aura-2: rgba(45, 212, 191, 0.11);
+  --sg-card-bg: rgba(24, 30, 44, 0.84);
+  --sg-card-bg-strong: rgba(28, 35, 52, 0.96);
+  --sg-card-border: rgba(255, 255, 255, 0.10);
+  --sg-card-ring: rgba(255, 255, 255, 0.06);
+  --sg-glass-float: rgba(20, 26, 38, 0.72);
+  --sg-glass-sheet: rgba(18, 23, 34, 0.90);
+  --sg-glass-toast: rgba(241, 245, 249, 0.92);
+  --sg-glass-toast-fg: #0f172a;
+  --sg-glass-toast-muted: rgba(15, 23, 42, 0.65);
+  --sg-scrim: rgba(0, 0, 0, 0.56);
+  --sg-text: #f1f5f9;
+  --sg-text-secondary: #94a3b8;
+  --sg-text-muted: #7c8ca5;
+  --sg-accent: #818cf8;
+  --sg-accent-soft: rgba(129, 140, 248, 0.18);
+  --sg-accent-fg: #0b0f17;
+  --sg-success: #34d399;
+  --sg-warning: #fbbf24;
+  --sg-danger: #fb7185;
+  --sg-hairline: rgba(255, 255, 255, 0.10);
+  --sg-shadow-card: 0 8px 24px -10px rgba(0, 0, 0, 0.50), 0 0 0 1px var(--sg-card-ring);
+  --sg-shadow-float: 0 14px 36px -6px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 0 0 1px rgba(255, 255, 255, 0.08);
+
+  --hv-bg: #111622;
+  --hv-surface: #171d2b;
+  --hv-surface-2: #20283a;
+  --hv-border: rgba(255, 255, 255, 0.10);
+  --hv-text: #f1f5f9;
+  --hv-text-muted: #8b9bb4;
+  --hv-accent: #818cf8;
+  --hv-accent-fg: #0b0f17;
+  --hv-danger: #fb7185;
+}
+
+.sg-root {
+  position: relative;
+  min-height: 100dvh;
+  background-color: var(--sg-bg-base);
+  color: var(--sg-text);
+  overflow-x: hidden;
+}
+
+/* L0 static ambient aura layer — zero filter animation */
+.sg-aura {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(62% 42% at 14% 8%, var(--sg-aura-dynamic, var(--sg-aura-1)) 0%, transparent 72%),
+    radial-gradient(55% 40% at 92% 24%, var(--sg-aura-2) 0%, transparent 70%);
+  transition: opacity 280ms ease;
+}
+
+/* L1 content card — strictly NO backdrop-filter for 60/120fps Android scrolling */
+.sg-card {
+  background: var(--sg-card-bg);
+  border: 1px solid var(--sg-card-border);
+  box-shadow: var(--sg-shadow-card);
+  border-radius: 20px;
+  content-visibility: auto;
+  contain-intrinsic-size: 210px;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+
+.sg-card:active {
+  transform: scale(0.98);
+}
+
+.sg-chip {
+  background: var(--sg-card-bg);
+  border: 1px solid var(--sg-hairline);
+  color: var(--sg-text-secondary);
+  border-radius: 9999px;
+  transition: transform 160ms ease, background-color 160ms ease, color 160ms ease;
+}
+
+.sg-chip-active {
+  background: var(--sg-accent);
+  border-color: transparent;
+  color: var(--sg-accent-fg);
+}
+
+/* L2 floating dock & viewer capsule (backdrop-filter layer #1) */
+.sg-glass-float {
+  background: var(--sg-glass-float);
+  box-shadow: var(--sg-shadow-float);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+}
+
+/* L3 bottom sheets (backdrop-filter layer #2) */
+.sg-glass-sheet {
+  background: var(--sg-glass-sheet);
+  border-top: 1px solid var(--sg-card-border);
+  box-shadow: 0 -16px 40px -12px rgba(15, 23, 42, 0.25);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+}
+
+/* L4 high-contrast auto-save capsule (backdrop-filter layer #3) */
+.sg-glass-toast {
+  background: var(--sg-glass-toast);
+  color: var(--sg-glass-toast-fg);
+  box-shadow: 0 12px 28px -8px rgba(15, 23, 42, 0.38);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .sg-glass-float,
+  .sg-glass-sheet,
+  .sg-glass-toast {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .sg-glass-float {
+    background: var(--sg-card-bg-strong);
+  }
+  .sg-glass-sheet {
+    background: var(--sg-card-bg-strong);
+  }
+  .sg-glass-toast {
+    background: var(--sg-text);
+  }
+}
+
+/* 4000ms auto-save progress scaleX bar (GPU transform only) */
+@keyframes sg-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.sg-countdown-bar {
+  transform-origin: left center;
+  animation: sg-countdown 4000ms linear forwards;
+}
+
+.sg-countdown-paused {
+  animation-play-state: paused;
+}
+
+@keyframes sg-sheet-up {
+  from {
+    transform: translateY(100%);
+    opacity: 0.7;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.sg-sheet-enter {
+  animation: sg-sheet-up 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes sg-pop-in {
+  from {
+    transform: translateY(10px) scale(0.96);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+.sg-pop-enter {
+  animation: sg-pop-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sg-feed-bottom-pad {
+  padding-bottom: calc(96px + var(--hv-safe-bottom));
+}

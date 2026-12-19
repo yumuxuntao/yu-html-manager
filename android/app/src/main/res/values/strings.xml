@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HTML Vault</string>
+    <string name="title_activity_main">HTML Vault</string>
+    <string name="fallback_alias_label">HTML Vault（通用）</string>
+</resources>

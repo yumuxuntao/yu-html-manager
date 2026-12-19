@@ -1,0 +1,1194 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { htmlIntentBridge, isNativeAndroid } from '../native/htmlIntentBridge';
+import {
+  INBOX_CATEGORY_ID,
+  SIMULATOR_SCENARIOS,
+  getAppDescriptor,
+  matchBinding,
+  normalizeFilenamePattern,
+  resolveFingerprint,
+  suggestBindingDefaults,
+  upsertActiveSessionBinding,
+} from './binding';
+import { normalizeHtmlForSandbox, sha256Hex, sniffAndDecodeHtml } from './html';
+import { DEFAULT_SETTINGS, searchDocuments, vaultDb } from './storage';
+import type {
+  AiConversationBinding,
+  AppController,
+  AppSettings,
+  AutoSaveEvent,
+  BindingMatchResult,
+  Category,
+  ClassifyAndBindInput,
+  ColorMode,
+  CreateBindingInput,
+  HtmlDocument,
+  IncomingHtmlPayload,
+  NativeIncomingEnvelope,
+  PendingClassifyPrompt,
+  SecurityMode,
+  ThemeScheme,
+  ViewportMode,
+} from './types';
+
+interface NoticeState {
+  id: string;
+  text: string;
+  tone: 'info' | 'success' | 'warning' | 'error';
+}
+
+interface UndoSnapshot {
+  eventId: string;
+  docId: string;
+  prevCategoryId: string;
+  bindingId?: string;
+  prevHitCount: number;
+  prevLastMatchedAt?: number;
+}
+
+const SHARE_CACHE_NAME = 'hv-share-target-v1';
+
+function makeId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function stripExt(name?: string): string | undefined {
+  if (!name) return undefined;
+  const base = name.replace(/^.*[\\/]/, '').replace(/\.(?:x?html?|mhtml?|txt)(?:\.\d+)?$/i, '').trim();
+  return base || undefined;
+}
+
+function ensureHtmlFileName(rawName: string | undefined, fallbackTitle: string): string {
+  const cleaned = (rawName || fallbackTitle || 'document').trim().replace(/[\\/:*?"<>|]+/g, '_');
+  if (/\.(?:x?html?|mhtml?)$/i.test(cleaned)) return cleaned;
+  return `${cleaned.slice(0, 60)}.html`;
+}
+
+function findParentDocForVersion(
+  docs: readonly HtmlDocument[],
+  appId: string,
+  fileName: string,
+  conversationKey?: string
+): HtmlDocument | undefined {
+  const matches = docs.filter((d) => {
+    if (conversationKey && d.conversationKey === conversationKey) return true;
+    if (
+      d.sourceAppId === appId &&
+      fileName &&
+      d.fileName.toLowerCase() === fileName.toLowerCase() &&
+      normalizeFilenamePattern(fileName) !== undefined
+    ) {
+      return true;
+    }
+    return false;
+  });
+  if (matches.length === 0) return undefined;
+  matches.sort((a, b) => b.version - a.version || b.updatedAt - a.updatedAt);
+  return matches[0];
+}
+
+function envelopeToPayload(env: NativeIncomingEnvelope): IncomingHtmlPayload {
+  return {
+    captureId: env.captureId,
+    receivedAt: env.receivedAt,
+    action: env.action,
+    nativeAbsPath: env.nativeAbsPath,
+    nativeRelPath: env.nativeRelPath,
+    byteLength: env.byteLength,
+    // Neon P0 #1: Never let Kotlin's truncated 16KB extraHtmlText preview bypass reading the full native file.
+    rawText: env.nativeAbsPath ? undefined : env.extraHtmlText || undefined,
+    mimeType: env.mimeType,
+    displayName: env.displayName,
+    originalUri: env.originalUri,
+    uriAuthority: env.uriAuthority,
+    uriPath: env.uriPath,
+    referrerPackage: env.referrerPackage,
+    referrerConfidence: env.referrerConfidence,
+    extraTitle: env.extraTitle,
+    extraSubject: env.extraSubject,
+    extraText: env.extraText,
+    extraHtmlText: env.extraHtmlText,
+  };
+}
+
+export function useAppController(): AppController {
+  const nativeAndroid = useMemo(() => isNativeAndroid(), []);
+
+  const [ready, setReady] = useState(false);
+  const [documents, setDocuments] = useState<HtmlDocument[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [bindings, setBindings] = useState<AiConversationBinding[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+
+  const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [activeDocHtml, setActiveDocHtml] = useState<string | null>(null);
+  const [activeDocNormalizedHtml, setActiveDocNormalizedHtml] = useState<string | null>(null);
+  const [activeDocLoading, setActiveDocLoading] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
+  const [onlyStarred, setOnlyStarred] = useState(false);
+
+  const [pendingClassify, setPendingClassify] = useState<PendingClassifyPrompt | null>(null);
+  const [lastAutoSaveEvent, setLastAutoSaveEvent] = useState<AutoSaveEvent | null>(null);
+  const [lastNotice, setLastNotice] = useState<NoticeState | null>(null);
+
+  const [simulatorOpen, setSimulatorOpen] = useState(false);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [guideModalOpen, setGuideModalOpen] = useState(false);
+
+  const docsRef = useRef<HtmlDocument[]>([]);
+  const categoriesRef = useRef<Category[]>([]);
+  const bindingsRef = useRef<AiConversationBinding[]>([]);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  const contentMapRef = useRef<Map<string, string>>(new Map());
+  const undoRef = useRef<UndoSnapshot | null>(null);
+  const openReqRef = useRef(0);
+  const incomingQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  docsRef.current = documents;
+  categoriesRef.current = categories;
+  bindingsRef.current = bindings;
+  settingsRef.current = settings;
+
+  const showNotice = useCallback((text: string, tone: NoticeState['tone'] = 'info') => {
+    setLastNotice({ id: makeId('ntc'), text, tone });
+  }, []);
+
+  // Sync canonical root attributes required by all 3 CSS themes
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.dataset.scheme = settings.scheme;
+    document.documentElement.dataset.colorMode = settings.colorMode;
+  }, [settings.scheme, settings.colorMode]);
+
+  const loadRawHtmlForDoc = useCallback(
+    async (doc: HtmlDocument): Promise<string | null> => {
+      if (nativeAndroid && doc.nativeAbsPath) {
+        try {
+          return await htmlIntentBridge.readVaultFileText(doc.nativeAbsPath);
+        } catch {
+          // Fall through to IDB backup if native read fails
+        }
+      }
+      return vaultDb.getDocumentRawHtml(doc.id);
+    },
+    [nativeAndroid]
+  );
+
+  const openDocument = useCallback(
+    async (docId: string) => {
+      const doc = docsRef.current.find((d) => d.id === docId);
+      if (!doc) return;
+
+      const reqId = ++openReqRef.current;
+      setActiveDocId(docId);
+      setActiveDocLoading(true);
+      setActiveDocHtml(null);
+      setActiveDocNormalizedHtml(null);
+
+      try {
+        const rawHtml = await loadRawHtmlForDoc(doc);
+        if (openReqRef.current !== reqId) return;
+
+        if (rawHtml === null) {
+          showNotice('无法读取该文档正文，文件可能已丢失', 'error');
+          setActiveDocLoading(false);
+          return;
+        }
+
+        const norm = normalizeHtmlForSandbox(rawHtml, {
+          securityMode: settingsRef.current.securityMode,
+          titleFallback: doc.title,
+        });
+        setActiveDocHtml(rawHtml);
+        setActiveDocNormalizedHtml(norm.normalizedHtml);
+
+        const touched: HtmlDocument = { ...doc, lastOpenedAt: Date.now() };
+        setDocuments((prev) => prev.map((item) => (item.id === docId ? touched : item)));
+        void vaultDb.updateDocumentMeta(touched);
+      } catch {
+        if (openReqRef.current === reqId) {
+          showNotice('打开文档失败，请稍后重试', 'error');
+        }
+      } finally {
+        if (openReqRef.current === reqId) {
+          setActiveDocLoading(false);
+        }
+      }
+    },
+    [loadRawHtmlForDoc, showNotice]
+  );
+
+  const closeDocument = useCallback(() => {
+    openReqRef.current += 1;
+    setActiveDocId(null);
+    setActiveDocHtml(null);
+    setActiveDocNormalizedHtml(null);
+    setActiveDocLoading(false);
+    setPendingClassify(null);
+  }, []);
+
+  const ingestIncoming = useCallback(
+    async (
+      payload: IncomingHtmlPayload
+    ): Promise<{ docId: string; autoMatched: boolean; match: BindingMatchResult } | null> => {
+      try {
+        let rawBytes = payload.rawBytes;
+        const rawText = payload.rawText;
+
+        if (!rawBytes && !rawText && nativeAndroid && payload.nativeAbsPath) {
+          rawBytes = await htmlIntentBridge.readIncomingBytes(payload.nativeAbsPath);
+        }
+
+        const decoded = sniffAndDecodeHtml({
+          rawBytes,
+          rawText,
+          fileName: payload.displayName,
+          mimeType: payload.mimeType,
+        });
+
+        if (decoded.verdict === 'too-large') {
+          showNotice(decoded.reason || '文件超过体积上限，暂不支持直接预览', 'error');
+          return null;
+        }
+        if (decoded.verdict === 'non-html') {
+          showNotice(decoded.reason || '未检测到有效 HTML 内容，已安全忽略', 'warning');
+          return null;
+        }
+
+        const contentHash = await sha256Hex(decoded.html);
+        const norm = normalizeHtmlForSandbox(decoded.html, {
+          securityMode: settingsRef.current.securityMode,
+          titleFallback: stripExt(payload.displayName) || payload.extraTitle,
+        });
+        const fp = resolveFingerprint(payload, decoded.html, norm.title);
+        const match = matchBinding(fp, bindingsRef.current, categoriesRef.current);
+
+        // Exact hash dedup: never create junk duplicate, open existing document directly.
+        const existingDup = docsRef.current.find((d) => d.contentHash === contentHash);
+        if (existingDup) {
+          const catName =
+            categoriesRef.current.find((c) => c.id === existingDup.categoryId)?.name ?? '未分类';
+          showNotice(`该 HTML 已保存于「${catName}」，已直接打开`, 'info');
+          await openDocument(existingDup.id);
+          return { docId: existingDup.id, autoMatched: match.matched, match };
+        }
+
+        const now = Date.now();
+        const docId = makeId('doc');
+        const resolvedTitle = norm.title || fp.conversationTitle || stripExt(payload.displayName) || '未命名 HTML';
+        const resolvedFileName = ensureHtmlFileName(payload.displayName, resolvedTitle);
+        const parentDoc = findParentDocForVersion(
+          docsRef.current,
+          fp.appId,
+          resolvedFileName,
+          fp.conversationKey
+        );
+        const version = parentDoc ? parentDoc.version + 1 : 1;
+
+        // Save-first guarantee (Neon Ruling #1): persist content permanently before any UI decision.
+        let nativeAbsPath: string | undefined;
+        let nativeRelPath: string | undefined;
+        let sizeBytes = decoded.byteLength;
+
+        if (nativeAndroid) {
+          const saved = await htmlIntentBridge.saveVaultFileText(docId, decoded.html);
+          nativeAbsPath = saved.nativeAbsPath;
+          nativeRelPath = saved.nativeRelPath;
+          sizeBytes = saved.byteLength;
+        }
+
+        const targetCategoryId =
+          match.matched && match.binding ? match.binding.categoryId : INBOX_CATEGORY_ID;
+
+        const newDoc: HtmlDocument = {
+          id: docId,
+          title: resolvedTitle,
+          fileName: resolvedFileName,
+          categoryId: targetCategoryId,
+          sourceAppId: fp.appId,
+          sourceAppName: fp.appName,
+          relayAppId: fp.relayAppId,
+          conversationKey: fp.conversationKey,
+          conversationTitle: fp.conversationTitle,
+          bindingId: match.matched ? match.binding?.id : undefined,
+          bindingLevel: match.matched ? match.level : undefined,
+          sizeBytes,
+          contentHash,
+          encoding: decoded.encoding,
+          isMhtml: decoded.isMhtml,
+          isFragment: decoded.isFragment || norm.isFragment,
+          version,
+          parentDocId: parentDoc?.id,
+          nativeAbsPath,
+          nativeRelPath,
+          starred: false,
+          excerpt: norm.excerpt,
+          cover: norm.cover,
+          createdAt: now,
+          updatedAt: now,
+          lastOpenedAt: now,
+        };
+
+        await vaultDb.saveDocument(newDoc, {
+          docId,
+          // Neon Simplification #2: on Android native vault is the single content source of truth.
+          rawHtml: nativeAndroid ? undefined : decoded.html,
+          searchText: norm.searchText,
+        });
+
+        contentMapRef.current.set(docId, norm.searchText);
+        setDocuments((prev) => [newDoc, ...prev]);
+
+        // Render immediately without blocking on classification UI.
+        openReqRef.current += 1;
+        setActiveDocId(docId);
+        setActiveDocHtml(decoded.html);
+        setActiveDocNormalizedHtml(norm.normalizedHtml);
+        setActiveDocLoading(false);
+
+        if (match.matched && match.binding && match.level) {
+          const prevBinding = match.binding;
+          const updatedBinding: AiConversationBinding = {
+            ...prevBinding,
+            hitCount: prevBinding.hitCount + 1,
+            lastMatchedAt: now,
+            updatedAt: now,
+          };
+          await vaultDb.saveBinding(updatedBinding);
+          setBindings((prev) =>
+            prev.map((b) => (b.id === updatedBinding.id ? updatedBinding : b))
+          );
+
+          const categoryName =
+            categoriesRef.current.find((c) => c.id === updatedBinding.categoryId)?.name ?? '未分类';
+          const eventId = makeId('evt');
+
+          undoRef.current = {
+            eventId,
+            docId,
+            prevCategoryId: INBOX_CATEGORY_ID,
+            bindingId: prevBinding.id,
+            prevHitCount: prevBinding.hitCount,
+            prevLastMatchedAt: prevBinding.lastMatchedAt,
+          };
+
+          setPendingClassify(null);
+          setLastAutoSaveEvent({
+            eventId,
+            docId,
+            docTitle: resolvedTitle,
+            categoryId: updatedBinding.categoryId,
+            categoryName,
+            appId: fp.appId,
+            appName: fp.appName,
+            bindingId: updatedBinding.id,
+            bindingLevel: match.level,
+            bindingLabel: updatedBinding.label,
+            isVersionUpdate: Boolean(parentDoc),
+            version,
+            createdAt: now,
+          });
+        } else {
+          const suggestion = suggestBindingDefaults(fp);
+          setLastAutoSaveEvent(null);
+          undoRef.current = null;
+          setPendingClassify({
+            docId,
+            fingerprint: fp,
+            suggestedLevel: suggestion.level,
+            suggestedLabel: suggestion.label,
+            isDuplicate: false,
+            isVersionUpdate: Boolean(parentDoc),
+          });
+        }
+
+        return { docId, autoMatched: match.matched, match };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '接收 HTML 时发生错误';
+        showNotice(msg, 'error');
+        return null;
+      }
+    },
+    [nativeAndroid, openDocument, showNotice]
+  );
+
+  // Initial load + Android native cold/hot queue + PWA share-target handoff
+  useEffect(() => {
+    let cancelled = false;
+    let unsubIncoming: (() => void) | null = null;
+
+    const enqueueEnvelope = (env: NativeIncomingEnvelope) => {
+      incomingQueueRef.current = incomingQueueRef.current.then(async () => {
+        try {
+          if (env.sniffVerdict === 'non-html') {
+            showNotice('打开的文件不是有效 HTML，已忽略', 'warning');
+          } else if (env.sniffVerdict === 'too-large') {
+            showNotice('文件超过大小上限，无法直接保存', 'error');
+          } else {
+            await ingestIncoming(envelopeToPayload(env));
+          }
+        } finally {
+          await htmlIntentBridge.ackIncoming([env.captureId]);
+        }
+      });
+    };
+
+    const consumePwaShareTarget = async () => {
+      if (typeof window === 'undefined' || !('caches' in window)) return;
+      const url = new URL(window.location.href);
+      const sharedId = url.searchParams.get('share-received');
+      const shareError = url.searchParams.get('share-error');
+      if (!sharedId && !shareError) return;
+
+      url.searchParams.delete('share-received');
+      url.searchParams.delete('share-error');
+      window.history.replaceState({}, '', url.toString());
+
+      if (shareError) {
+        showNotice('接收分享内容失败，请重试', 'error');
+        return;
+      }
+      if (!sharedId) return;
+
+      try {
+        const cache = await caches.open(SHARE_CACHE_NAME);
+        const metaKey = `/__hv_share_pending__/${sharedId}/meta`;
+        const fileKey = `/__hv_share_pending__/${sharedId}/file`;
+        const metaResp = await cache.match(metaKey);
+        if (!metaResp) return;
+
+        const meta = (await metaResp.json()) as {
+          id: string;
+          receivedAt: number;
+          title?: string;
+          text?: string;
+          url?: string;
+          hasFile?: boolean;
+          fileName?: string;
+          mimeType?: string;
+        };
+
+        let rawBytes: Uint8Array | undefined;
+        if (meta.hasFile) {
+          const fileResp = await cache.match(fileKey);
+          if (fileResp) rawBytes = new Uint8Array(await fileResp.arrayBuffer());
+        }
+
+        await cache.delete(metaKey);
+        await cache.delete(fileKey);
+
+        await ingestIncoming({
+          captureId: meta.id,
+          receivedAt: meta.receivedAt || Date.now(),
+          action: 'SEND',
+          rawBytes,
+          rawText: rawBytes ? undefined : meta.text,
+          displayName: meta.fileName || undefined,
+          mimeType: meta.mimeType || undefined,
+          extraTitle: meta.title || undefined,
+          extraText: [meta.url, meta.text].filter(Boolean).join('\n') || undefined,
+          referrerConfidence: 'low',
+        });
+      } catch {
+        showNotice('读取分享缓存失败', 'error');
+      }
+    };
+
+    const boot = async () => {
+      try {
+        await vaultDb.init();
+        const loaded = await vaultDb.loadAll();
+        if (cancelled) return;
+
+        contentMapRef.current = loaded.contentMap;
+        setDocuments(loaded.docs);
+        setCategories(loaded.categories);
+        setBindings(loaded.bindings);
+        setSettings(loaded.settings);
+        setReady(true);
+
+        if (nativeAndroid) {
+          // Subscribe before drain so no hot intent slips between calls.
+          unsubIncoming = htmlIntentBridge.onIncoming((env) => {
+            if (!cancelled) enqueueEnvelope(env);
+          });
+          const pending = await htmlIntentBridge.markReadyAndDrain();
+          if (!cancelled) {
+            pending.forEach(enqueueEnvelope);
+          }
+        } else {
+          await consumePwaShareTarget();
+        }
+      } catch {
+        if (!cancelled) {
+          setReady(true);
+          showNotice('初始化本地数据库失败，已切换临时内存模式', 'warning');
+        }
+      }
+    };
+
+    void boot();
+
+    return () => {
+      cancelled = true;
+      if (unsubIncoming) unsubIncoming();
+    };
+  }, [ingestIncoming, nativeAndroid, showNotice]);
+
+  const classifyIncomingDoc = useCallback(
+    async (input: ClassifyAndBindInput) => {
+      const doc = docsRef.current.find((d) => d.id === input.docId);
+      if (!doc) return;
+
+      const fp = pendingClassify?.docId === input.docId ? pendingClassify.fingerprint : undefined;
+      const now = Date.now();
+      let createdBinding: AiConversationBinding | undefined;
+
+      if (input.createBinding && fp) {
+        const level = input.bindingLevel ?? suggestBindingDefaults(fp).level;
+        const appDesc = getAppDescriptor(fp.appId);
+        const label =
+          input.bindingLabel?.trim() ||
+          fp.conversationTitle ||
+          fp.filenamePattern ||
+          `${appDesc.name} 对话`;
+
+        createdBinding = {
+          id: makeId('bnd'),
+          appId: fp.appId,
+          appName: appDesc.name,
+          categoryId: input.categoryId,
+          level,
+          label,
+          conversationKey: level === 'L1' ? fp.conversationKey : undefined,
+          titleKeywords:
+            level === 'L2'
+              ? input.titleKeywords?.length
+                ? input.titleKeywords
+                : fp.keywords.slice(0, 3)
+              : undefined,
+          filenamePattern:
+            level === 'L2' ? input.filenamePattern ?? fp.filenamePattern : undefined,
+          isActive: level === 'L3',
+          enabled: true,
+          hitCount: 1,
+          lastMatchedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        const nextBindings = upsertActiveSessionBinding(bindingsRef.current, createdBinding);
+        await vaultDb.saveBindingsBatch(nextBindings);
+        setBindings(nextBindings);
+      }
+
+      const updatedDoc: HtmlDocument = {
+        ...doc,
+        categoryId: input.categoryId,
+        bindingId: createdBinding?.id ?? doc.bindingId,
+        bindingLevel: createdBinding?.level ?? doc.bindingLevel,
+        updatedAt: now,
+      };
+      await vaultDb.updateDocumentMeta(updatedDoc);
+      setDocuments((prev) => prev.map((item) => (item.id === doc.id ? updatedDoc : item)));
+      setPendingClassify(null);
+
+      const catName =
+        categoriesRef.current.find((c) => c.id === input.categoryId)?.name ?? '未分类';
+      showNotice(
+        createdBinding
+          ? `已归入「${catName}」并绑定 ${createdBinding.appName}（下次免选类）`
+          : `已归入「${catName}」`,
+        'success'
+      );
+    },
+    [pendingClassify, showNotice]
+  );
+
+  const dismissPendingClassify = useCallback(() => {
+    setPendingClassify(null);
+  }, []);
+
+  const undoLastAutoSave = useCallback(async () => {
+    const snap = undoRef.current;
+    const evt = lastAutoSaveEvent;
+    if (!snap || !evt || snap.eventId !== evt.eventId) {
+      setLastAutoSaveEvent(null);
+      return;
+    }
+
+    const doc = docsRef.current.find((d) => d.id === snap.docId);
+    if (doc) {
+      const reverted: HtmlDocument = {
+        ...doc,
+        categoryId: snap.prevCategoryId,
+        bindingId: undefined,
+        bindingLevel: undefined,
+        updatedAt: Date.now(),
+      };
+      await vaultDb.updateDocumentMeta(reverted);
+      setDocuments((prev) => prev.map((item) => (item.id === reverted.id ? reverted : item)));
+    }
+
+    if (snap.bindingId) {
+      const binding = bindingsRef.current.find((b) => b.id === snap.bindingId);
+      if (binding) {
+        const revertedBinding: AiConversationBinding = {
+          ...binding,
+          hitCount: snap.prevHitCount,
+          lastMatchedAt: snap.prevLastMatchedAt,
+        };
+        await vaultDb.saveBinding(revertedBinding);
+        setBindings((prev) =>
+          prev.map((b) => (b.id === revertedBinding.id ? revertedBinding : b))
+        );
+      }
+    }
+
+    undoRef.current = null;
+    setLastAutoSaveEvent(null);
+    showNotice('已撤销自动归类，文档已移至「未分类」', 'info');
+  }, [lastAutoSaveEvent, showNotice]);
+
+  const dismissAutoSaveEvent = useCallback(() => {
+    undoRef.current = null;
+    setLastAutoSaveEvent(null);
+  }, []);
+
+  const reassignDocumentCategory = useCallback(
+    async (docId: string, categoryId: string) => {
+      const doc = docsRef.current.find((d) => d.id === docId);
+      if (!doc) return;
+      const updated: HtmlDocument = { ...doc, categoryId, updatedAt: Date.now() };
+      await vaultDb.updateDocumentMeta(updated);
+      setDocuments((prev) => prev.map((item) => (item.id === docId ? updated : item)));
+      if (lastAutoSaveEvent?.docId === docId) {
+        undoRef.current = null;
+        setLastAutoSaveEvent(null);
+      }
+      const catName = categoriesRef.current.find((c) => c.id === categoryId)?.name ?? '未分类';
+      showNotice(`已移至「${catName}」`, 'success');
+    },
+    [lastAutoSaveEvent, showNotice]
+  );
+
+  const importLocalFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files);
+      if (list.length === 0) return;
+
+      let importedCount = 0;
+      for (const file of list) {
+        const buf = await file.arrayBuffer();
+        const res = await ingestIncoming({
+          captureId: makeId('file'),
+          receivedAt: Date.now(),
+          action: 'FILE',
+          rawBytes: new Uint8Array(buf),
+          displayName: file.name,
+          mimeType: file.type || undefined,
+          explicitAppId: 'manual',
+          referrerConfidence: 'low',
+        });
+        if (res) importedCount += 1;
+      }
+      if (list.length > 1) {
+        showNotice(`已导入 ${importedCount} / ${list.length} 份文件`, 'success');
+      }
+    },
+    [ingestIncoming, showNotice]
+  );
+
+  const importRawHtml = useCallback(
+    async (html: string, title?: string, appId?: string) => {
+      await ingestIncoming({
+        captureId: makeId('paste'),
+        receivedAt: Date.now(),
+        action: 'PASTE',
+        rawText: html,
+        displayName: title ? `${title}.html` : undefined,
+        extraTitle: title,
+        explicitConversationTitle: title,
+        explicitAppId: appId || 'manual',
+        referrerConfidence: 'high',
+      });
+    },
+    [ingestIncoming]
+  );
+
+  const toggleStar = useCallback(async (docId: string) => {
+    const doc = docsRef.current.find((d) => d.id === docId);
+    if (!doc) return;
+    const updated: HtmlDocument = { ...doc, starred: !doc.starred, updatedAt: Date.now() };
+    await vaultDb.updateDocumentMeta(updated);
+    setDocuments((prev) => prev.map((item) => (item.id === docId ? updated : item)));
+  }, []);
+
+  const renameDocument = useCallback(async (docId: string, title: string) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    const doc = docsRef.current.find((d) => d.id === docId);
+    if (!doc) return;
+    const updated: HtmlDocument = {
+      ...doc,
+      title: trimmed,
+      cover: { ...doc.cover, heading: trimmed },
+      updatedAt: Date.now(),
+    };
+    await vaultDb.updateDocumentMeta(updated);
+    setDocuments((prev) => prev.map((item) => (item.id === docId ? updated : item)));
+  }, []);
+
+  const deleteDocument = useCallback(
+    async (docId: string) => {
+      const doc = docsRef.current.find((d) => d.id === docId);
+      if (doc?.nativeAbsPath && nativeAndroid) {
+        try {
+          await htmlIntentBridge.deleteVaultFile(doc.nativeAbsPath);
+        } catch {
+          // Proceed with DB deletion even if native file was already removed
+        }
+      }
+      await vaultDb.deleteDocument(docId);
+      contentMapRef.current.delete(docId);
+      setDocuments((prev) => prev.filter((item) => item.id !== docId));
+      if (activeDocId === docId) closeDocument();
+      showNotice('已删除文档', 'info');
+    },
+    [activeDocId, closeDocument, nativeAndroid, showNotice]
+  );
+
+  const exportDocumentHtml = useCallback(
+    async (docId: string) => {
+      const doc = docsRef.current.find((d) => d.id === docId);
+      if (!doc) return;
+      const html = activeDocId === docId && activeDocHtml ? activeDocHtml : await loadRawHtmlForDoc(doc);
+      if (!html && !doc.nativeAbsPath) {
+        showNotice('无法读取文档内容，导出失败', 'error');
+        return;
+      }
+      try {
+        await htmlIntentBridge.shareHtmlFile({
+          nativeAbsPath: doc.nativeAbsPath,
+          title: doc.title,
+          fileName: doc.fileName,
+          html: html ?? undefined,
+        });
+      } catch {
+        showNotice('导出 / 分享失败', 'error');
+      }
+    },
+    [activeDocHtml, activeDocId, loadRawHtmlForDoc, showNotice]
+  );
+
+  const createCategory = useCallback(
+    async (name: string, color: string, icon = 'folder'): Promise<Category> => {
+      const nextSort =
+        categoriesRef.current.reduce((max, c) => Math.max(max, c.sortOrder), 0) + 1;
+      const category: Category = {
+        id: makeId('cat'),
+        name: name.trim() || '新分类',
+        icon,
+        color,
+        sortOrder: nextSort,
+        createdAt: Date.now(),
+      };
+      await vaultDb.saveCategory(category);
+      setCategories((prev) => [...prev, category]);
+      return category;
+    },
+    []
+  );
+
+  const updateCategory = useCallback(
+    async (id: string, patch: Partial<Pick<Category, 'name' | 'color' | 'icon'>>) => {
+      const existing = categoriesRef.current.find((c) => c.id === id);
+      if (!existing) return;
+      const updated: Category = { ...existing, ...patch, isSystem: existing.isSystem };
+      await vaultDb.saveCategory(updated);
+      setCategories((prev) => prev.map((c) => (c.id === id ? updated : c)));
+    },
+    []
+  );
+
+  const deleteCategory = useCallback(
+    async (id: string) => {
+      if (id === INBOX_CATEGORY_ID) {
+        showNotice('系统「未分类」不可删除', 'warning');
+        return;
+      }
+      const now = Date.now();
+      const affectedDocs = docsRef.current.filter((d) => d.categoryId === id);
+      for (const doc of affectedDocs) {
+        await vaultDb.updateDocumentMeta({ ...doc, categoryId: INBOX_CATEGORY_ID, updatedAt: now });
+      }
+      if (affectedDocs.length > 0) {
+        setDocuments((prev) =>
+          prev.map((d) =>
+            d.categoryId === id ? { ...d, categoryId: INBOX_CATEGORY_ID, updatedAt: now } : d
+          )
+        );
+      }
+
+      const affectedBindings = bindingsRef.current
+        .filter((b) => b.categoryId === id)
+        .map<AiConversationBinding>((b) => ({
+          ...b,
+          enabled: false,
+          isActive: false,
+          disabledReason: 'category_deleted',
+          updatedAt: now,
+        }));
+      if (affectedBindings.length > 0) {
+        await vaultDb.saveBindingsBatch(affectedBindings);
+        const byId = new Map(affectedBindings.map((b) => [b.id, b]));
+        setBindings((prev) => prev.map((b) => byId.get(b.id) ?? b));
+      }
+
+      await vaultDb.deleteCategory(id);
+      setCategories((prev) => prev.filter((c) => c.id !== id));
+      if (selectedCategoryId === id) setSelectedCategoryId(null);
+      showNotice('已删除分类，原文档已移至「未分类」', 'info');
+    },
+    [selectedCategoryId, showNotice]
+  );
+
+  const createBinding = useCallback(async (input: CreateBindingInput): Promise<AiConversationBinding> => {
+    const now = Date.now();
+    const appDesc = getAppDescriptor(input.appId);
+    const binding: AiConversationBinding = {
+      id: makeId('bnd'),
+      appId: input.appId,
+      appName: appDesc.name,
+      categoryId: input.categoryId,
+      level: input.level,
+      label: input.label.trim() || `${appDesc.name} 规则`,
+      conversationKey: input.level === 'L1' ? input.conversationKey : undefined,
+      titleKeywords: input.level === 'L2' ? input.titleKeywords : undefined,
+      filenamePattern: input.level === 'L2' ? input.filenamePattern : undefined,
+      urlContains: input.level === 'L2' ? input.urlContains : undefined,
+      isActive: input.level === 'L3',
+      enabled: true,
+      hitCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const nextBindings = upsertActiveSessionBinding(bindingsRef.current, binding);
+    await vaultDb.saveBindingsBatch(nextBindings);
+    setBindings(nextBindings);
+    return binding;
+  }, []);
+
+  const updateBinding = useCallback(async (id: string, patch: Partial<AiConversationBinding>) => {
+    const existing = bindingsRef.current.find((b) => b.id === id);
+    if (!existing) return;
+    const merged: AiConversationBinding = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      updatedAt: Date.now(),
+    };
+    const nextBindings = upsertActiveSessionBinding(bindingsRef.current, merged);
+    await vaultDb.saveBindingsBatch(nextBindings);
+    setBindings(nextBindings);
+  }, []);
+
+  const toggleBindingEnabled = useCallback(async (id: string) => {
+    const existing = bindingsRef.current.find((b) => b.id === id);
+    if (!existing) return;
+    const nextEnabled = !existing.enabled;
+    const updated: AiConversationBinding = {
+      ...existing,
+      enabled: nextEnabled,
+      isActive: existing.level === 'L3' ? nextEnabled : existing.isActive,
+      disabledReason: nextEnabled ? undefined : 'user_paused',
+      updatedAt: Date.now(),
+    };
+    const nextBindings = upsertActiveSessionBinding(bindingsRef.current, updated);
+    await vaultDb.saveBindingsBatch(nextBindings);
+    setBindings(nextBindings);
+  }, []);
+
+  const deleteBinding = useCallback(async (id: string) => {
+    await vaultDb.deleteBinding(id);
+    setBindings((prev) => prev.filter((b) => b.id !== id));
+  }, []);
+
+  const setActiveSessionBinding = useCallback(
+    async (appId: string, categoryId: string | null, label?: string) => {
+      const now = Date.now();
+      if (categoryId === null) {
+        const paused = bindingsRef.current
+          .filter((b) => b.level === 'L3' && b.appId === appId && b.isActive)
+          .map<AiConversationBinding>((b) => ({
+            ...b,
+            isActive: false,
+            enabled: false,
+            disabledReason: 'user_paused',
+            updatedAt: now,
+          }));
+        if (paused.length === 0) return;
+        await vaultDb.saveBindingsBatch(paused);
+        const byId = new Map(paused.map((b) => [b.id, b]));
+        setBindings((prev) => prev.map((b) => byId.get(b.id) ?? b));
+        return;
+      }
+
+      const appDesc = getAppDescriptor(appId);
+      const existing = bindingsRef.current.find(
+        (b) => b.level === 'L3' && b.appId === appId && b.categoryId === categoryId
+      );
+      const target: AiConversationBinding = existing
+        ? {
+            ...existing,
+            label: label?.trim() || existing.label,
+            isActive: true,
+            enabled: true,
+            disabledReason: undefined,
+            updatedAt: now,
+          }
+        : {
+            id: makeId('bnd'),
+            appId,
+            appName: appDesc.name,
+            categoryId,
+            level: 'L3',
+            label: label?.trim() || `${appDesc.name} 置顶对话`,
+            isActive: true,
+            enabled: true,
+            hitCount: 0,
+            createdAt: now,
+            updatedAt: now,
+          };
+
+      const nextBindings = upsertActiveSessionBinding(bindingsRef.current, target);
+      await vaultDb.saveBindingsBatch(nextBindings);
+      setBindings(nextBindings);
+    },
+    []
+  );
+
+  const patchSettings = useCallback(async (patch: Partial<AppSettings>) => {
+    const next: AppSettings = { ...settingsRef.current, ...patch };
+    setSettings(next);
+    await vaultDb.saveSettings(next);
+    return next;
+  }, []);
+
+  const setScheme = useCallback(
+    async (scheme: ThemeScheme) => {
+      await patchSettings({ scheme });
+    },
+    [patchSettings]
+  );
+
+  const setColorMode = useCallback(
+    async (colorMode: ColorMode) => {
+      await patchSettings({ colorMode });
+    },
+    [patchSettings]
+  );
+
+  const setSecurityMode = useCallback(
+    async (securityMode: SecurityMode) => {
+      await patchSettings({ securityMode });
+      if (activeDocHtml) {
+        const doc = docsRef.current.find((d) => d.id === activeDocId);
+        const norm = normalizeHtmlForSandbox(activeDocHtml, {
+          securityMode,
+          titleFallback: doc?.title,
+        });
+        setActiveDocNormalizedHtml(norm.normalizedHtml);
+      }
+    },
+    [activeDocHtml, activeDocId, patchSettings]
+  );
+
+  const setDefaultViewport = useCallback(
+    async (defaultViewport: ViewportMode) => {
+      await patchSettings({ defaultViewport });
+    },
+    [patchSettings]
+  );
+
+  const setFallbackAliasEnabled = useCallback(
+    async (fallbackAliasEnabled: boolean) => {
+      await patchSettings({ fallbackAliasEnabled });
+      try {
+        await htmlIntentBridge.setFallbackAliasEnabled(fallbackAliasEnabled);
+      } catch {
+        showNotice('切换系统兜底入口失败', 'warning');
+      }
+    },
+    [patchSettings, showNotice]
+  );
+
+  const runSimulatorScenario = useCallback(
+    async (scenarioId: string): Promise<BindingMatchResult | null> => {
+      const scenario = SIMULATOR_SCENARIOS.find((s) => s.id === scenarioId);
+      if (!scenario) return null;
+      const result = await ingestIncoming({
+        ...scenario.payload,
+        captureId: makeId('sim'),
+        receivedAt: Date.now(),
+      });
+      return result?.match ?? null;
+    },
+    [ingestIncoming]
+  );
+
+  const exportLibraryJson = useCallback(async () => {
+    // Neon P0 #6: On Android IDB omits rawHtml, so resolve full content from native vault during backup.
+    return vaultDb.exportBackupJson({
+      resolveRawHtml: (doc) => loadRawHtmlForDoc(doc),
+    });
+  }, [loadRawHtmlForDoc]);
+
+  const importLibraryJson = useCallback(
+    async (jsonText: string, mode: 'merge' | 'replace') => {
+      const counts = await vaultDb.importBackupJson(jsonText, mode);
+      const loaded = await vaultDb.loadAll();
+      contentMapRef.current = loaded.contentMap;
+      setDocuments(loaded.docs);
+      setCategories(loaded.categories);
+      setBindings(loaded.bindings);
+      setSettings(loaded.settings);
+      showNotice(
+        `已恢复 ${counts.docs} 篇文档、${counts.categories} 个分类、${counts.bindings} 条绑定`,
+        'success'
+      );
+      return counts;
+    },
+    [showNotice]
+  );
+
+  const dismissNotice = useCallback(() => {
+    setLastNotice(null);
+  }, []);
+
+  const filteredDocuments = useMemo(() => {
+    const base = documents.filter((doc) => {
+      if (selectedCategoryId && doc.categoryId !== selectedCategoryId) return false;
+      if (selectedAppId && doc.sourceAppId !== selectedAppId) return false;
+      if (onlyStarred && !doc.starred) return false;
+      return true;
+    });
+    const searched = searchDocuments(base, contentMapRef.current, searchQuery);
+    return searchQuery.trim()
+      ? searched
+      : [...searched].sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [documents, selectedCategoryId, selectedAppId, onlyStarred, searchQuery]);
+
+  const actions = useMemo(
+    () => ({
+      openDocument,
+      closeDocument,
+      setSearchQuery,
+      setSelectedCategoryId,
+      setSelectedAppId,
+      setOnlyStarred,
+      ingestIncoming,
+      classifyIncomingDoc,
+      dismissPendingClassify,
+      undoLastAutoSave,
+      dismissAutoSaveEvent,
+      reassignDocumentCategory,
+      importLocalFiles,
+      importRawHtml,
+      toggleStar,
+      renameDocument,
+      deleteDocument,
+      exportDocumentHtml,
+      createCategory,
+      updateCategory,
+      deleteCategory,
+      createBinding,
+      updateBinding,
+      toggleBindingEnabled,
+      deleteBinding,
+      setActiveSessionBinding,
+      setScheme,
+      setColorMode,
+      setSecurityMode,
+      setDefaultViewport,
+      setFallbackAliasEnabled,
+      setSimulatorOpen,
+      setBackupModalOpen,
+      setGuideModalOpen,
+      runSimulatorScenario,
+      exportLibraryJson,
+      importLibraryJson,
+      dismissNotice,
+    }),
+    [
+      openDocument,
+      closeDocument,
+      ingestIncoming,
+      classifyIncomingDoc,
+      dismissPendingClassify,
+      undoLastAutoSave,
+      dismissAutoSaveEvent,
+      reassignDocumentCategory,
+      importLocalFiles,
+      importRawHtml,
+      toggleStar,
+      renameDocument,
+      deleteDocument,
+      exportDocumentHtml,
+      createCategory,
+      updateCategory,
+      deleteCategory,
+      createBinding,
+      updateBinding,
+      toggleBindingEnabled,
+      deleteBinding,
+      setActiveSessionBinding,
+      setScheme,
+      setColorMode,
+      setSecurityMode,
+      setDefaultViewport,
+      setFallbackAliasEnabled,
+      runSimulatorScenario,
+      exportLibraryJson,
+      importLibraryJson,
+      dismissNotice,
+    ]
+  );
+
+  const scenarios = useMemo(() => [...SIMULATOR_SCENARIOS], []);
+
+  return {
+    state: {
+      ready,
+      isNativeAndroid: nativeAndroid,
+      documents,
+      categories,
+      bindings,
+      settings,
+      activeDocId,
+      activeDocHtml,
+      activeDocNormalizedHtml,
+      activeDocLoading,
+      searchQuery,
+      selectedCategoryId,
+      selectedAppId,
+      onlyStarred,
+      filteredDocuments,
+      pendingClassify,
+      lastAutoSaveEvent,
+      lastNotice,
+      simulatorOpen,
+      backupModalOpen,
+      guideModalOpen,
+    },
+    actions,
+    scenarios,
+  };
+}

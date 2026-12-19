@@ -1,0 +1,175 @@
+/* Scheme A: 「素笺 Zen Paper」 — strictly scoped to [data-scheme="zen"] */
+
+[data-scheme="zen"] {
+  --zp-bg: #f7f5f0;
+  --zp-surface: #ffffff;
+  --zp-surface-subtle: #efece5;
+  --zp-surface-elevated: #fcfaf6;
+  --zp-ink-primary: #1f1d1a;
+  --zp-ink-secondary: #5c574f;
+  --zp-ink-tertiary: #767067;
+  --zp-border: #e5e0d6;
+  --zp-border-strong: #d1c9ba;
+  --zp-accent: #2a4858;
+  --zp-accent-fg: #ffffff;
+  --zp-accent-soft: #e9eff2;
+  --zp-seal: #a63d2f;
+  --zp-seal-soft: #f9ece9;
+  --zp-moss: #2c5e4a;
+  --zp-moss-soft: #e9f1ed;
+  --zp-scrim: rgba(31, 29, 26, 0.28);
+  --zp-shadow-float: 0 4px 16px rgba(31, 29, 26, 0.08), 0 1px 3px rgba(31, 29, 26, 0.04);
+  --zp-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Align shared components (SandboxFrame / SourceDrawer / Modals) */
+  --hv-bg: var(--zp-bg);
+  --hv-surface: var(--zp-surface-elevated);
+  --hv-surface-2: var(--zp-surface-subtle);
+  --hv-border: var(--zp-border);
+  --hv-text: var(--zp-ink-primary);
+  --hv-text-muted: var(--zp-ink-secondary);
+  --hv-accent: var(--zp-accent);
+  --hv-accent-fg: var(--zp-accent-fg);
+  --hv-danger: var(--zp-seal);
+  --hv-radius: 12px;
+}
+
+[data-scheme="zen"][data-color-mode="dark"] {
+  --zp-bg: #151412;
+  --zp-surface: #1d1b18;
+  --zp-surface-subtle: #26231f;
+  --zp-surface-elevated: #22201c;
+  --zp-ink-primary: #ede8df;
+  --zp-ink-secondary: #b4aca0;
+  --zp-ink-tertiary: #8f887d;
+  --zp-border: #2e2b26;
+  --zp-border-strong: #433e36;
+  --zp-accent: #8eb4c7;
+  --zp-accent-fg: #121c21;
+  --zp-accent-soft: #202c32;
+  --zp-seal: #df7b6b;
+  --zp-seal-soft: #31211e;
+  --zp-moss: #7ab89c;
+  --zp-moss-soft: #1c2a24;
+  --zp-scrim: rgba(0, 0, 0, 0.56);
+  --zp-shadow-float: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+.zp-root {
+  background-color: var(--zp-bg);
+  color: var(--zp-ink-primary);
+  min-height: 100dvh;
+}
+
+.zp-serif {
+  font-family: ui-serif, "Songti SC", "Source Han Serif SC", "Noto Serif SC", Georgia, serif;
+}
+
+.zp-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 92px;
+  transition: transform 90ms var(--zp-ease), background-color 120ms ease;
+}
+
+.zp-card:active {
+  transform: scale(0.99);
+}
+
+.zp-float {
+  box-shadow: var(--zp-shadow-float);
+}
+
+@keyframes zp-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes zp-viewer-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes zp-sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes zp-toast-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes zp-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.zp-anim-fade {
+  animation: zp-fade-in 160ms var(--zp-ease) both;
+}
+
+.zp-anim-viewer {
+  animation: zp-viewer-in 200ms var(--zp-ease) both;
+}
+
+.zp-anim-sheet {
+  animation: zp-sheet-up 240ms var(--zp-ease) both;
+}
+
+.zp-anim-toast {
+  animation: zp-toast-up 200ms var(--zp-ease) both;
+}
+
+.zp-toast-bar {
+  transform-origin: left center;
+  animation: zp-countdown 4000ms linear forwards;
+}
+
+.zp-toast-bar[data-paused="true"] {
+  animation-play-state: paused;
+}
+
+/* Tactile minimum tap area helper */
+.zp-tap {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zp-anim-fade,
+  .zp-anim-viewer,
+  .zp-anim-sheet,
+  .zp-anim-toast {
+    animation-duration: 1ms !important;
+  }
+  .zp-toast-bar {
+    animation: none !important;
+    transform: scaleX(0);
+  }
+}

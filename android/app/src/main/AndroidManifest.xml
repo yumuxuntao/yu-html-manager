@@ -1,0 +1,209 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Optional network access only when user enables 'compatible' HTML security mode (CDN assets) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Android 11+ (API 30) package visibility for provenance labels & open-with fallback -->
+    <queries>
+        <!-- All 11 AI apps (synced with src/core/binding/aiRegistry.ts) -->
+        <package android:name="com.deepseek.chat" />
+        <package android:name="com.openai.chatgpt" />
+        <package android:name="com.anthropic.claude" />
+        <package android:name="com.google.android.apps.bard" />
+        <package android:name="com.larus.nova" />
+        <package android:name="com.moonshot.kimichat" />
+        <package android:name="com.aliyun.tongyi" />
+        <package android:name="com.tencent.hunyuan.app.chat" />
+        <package android:name="com.baidu.newapp" />
+        <package android:name="com.poe.android" />
+        <package android:name="ai.perplexity.app.android" />
+
+        <!-- Relay apps, browsers & file managers -->
+        <package android:name="com.tencent.mm" />
+        <package android:name="com.tencent.mobileqq" />
+        <package android:name="com.tencent.tim" />
+        <package android:name="com.android.chrome" />
+        <package android:name="com.microsoft.emmx" />
+        <package android:name="com.quark.browser" />
+        <package android:name="mark.via" />
+        <package android:name="mark.via.gp" />
+        <package android:name="com.UCMobile" />
+        <package android:name="org.mozilla.firefox" />
+        <package android:name="com.heytap.browser" />
+        <package android:name="com.huawei.browser" />
+        <package android:name="com.vivo.browser" />
+        <package android:name="com.google.android.documentsui" />
+        <package android:name="com.android.documentsui" />
+        <package android:name="com.android.fileexplorer" />
+        <package android:name="com.huawei.filemanager" />
+        <package android:name="com.coloros.filemanager" />
+        <package android:name="com.vivo.filemanager" />
+        <package android:name="bin.mt.plus" />
+
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" android:mimeType="*/*" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:label="@string/app_name"
+        android:roundIcon="@android:drawable/sym_def_app_icon"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:exported="true"
+            android:label="@string/title_activity_main"
+            android:launchMode="singleTask"
+            android:theme="@style/AppTheme.NoActionBarLaunch">
+
+            <!-- Launcher -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- F1: High-confidence HTML/MHTML MIME types (works for extensionless content:// URIs) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="text/html" />
+                <data android:mimeType="application/xhtml+xml" />
+                <data android:mimeType="multipart/related" />
+                <data android:mimeType="message/rfc822" />
+            </intent-filter>
+
+            <!-- F2: Any MIME with explicit HTML/MHTML file extension (API 31+ pathSuffix + API 24-30 pathPattern) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathSuffix=".html" tools:targetApi="31" />
+                <data android:pathSuffix=".htm" tools:targetApi="31" />
+                <data android:pathSuffix=".xhtml" tools:targetApi="31" />
+                <data android:pathSuffix=".mhtml" tools:targetApi="31" />
+                <data android:pathSuffix=".mht" tools:targetApi="31" />
+                <data android:pathSuffix=".HTML" tools:targetApi="31" />
+                <data android:pathSuffix=".HTM" tools:targetApi="31" />
+                <data android:pathSuffix=".XHTML" tools:targetApi="31" />
+                <data android:pathSuffix=".MHTML" tools:targetApi="31" />
+                <data android:pathSuffix=".MHT" tools:targetApi="31" />
+                <data android:pathPattern=".*\\.html" />
+                <data android:pathPattern=".*\\..*\\.html" />
+                <data android:pathPattern=".*\\..*\\..*\\.html" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.html" />
+                <data android:pathPattern=".*\\.htm" />
+                <data android:pathPattern=".*\\..*\\.htm" />
+                <data android:pathPattern=".*\\.xhtml" />
+                <data android:pathPattern=".*\\.mhtml" />
+                <data android:pathPattern=".*\\.mht" />
+                <data android:pathPattern=".*\\.HTML" />
+                <data android:pathPattern=".*\\.HTM" />
+                <data android:pathPattern=".*\\.html\\.[0-9]" />
+                <data android:pathPattern=".*\\.htm\\.[0-9]" />
+            </intent-filter>
+
+            <!-- F3: Null MIME with explicit HTML/MHTML extension (separate filter required by Android) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathSuffix=".html" tools:targetApi="31" />
+                <data android:pathSuffix=".htm" tools:targetApi="31" />
+                <data android:pathSuffix=".xhtml" tools:targetApi="31" />
+                <data android:pathSuffix=".mhtml" tools:targetApi="31" />
+                <data android:pathSuffix=".mht" tools:targetApi="31" />
+                <data android:pathSuffix=".HTML" tools:targetApi="31" />
+                <data android:pathSuffix=".HTM" tools:targetApi="31" />
+                <data android:pathPattern=".*\\.html" />
+                <data android:pathPattern=".*\\..*\\.html" />
+                <data android:pathPattern=".*\\..*\\..*\\.html" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.html" />
+                <data android:pathPattern=".*\\.htm" />
+                <data android:pathPattern=".*\\..*\\.htm" />
+                <data android:pathPattern=".*\\.xhtml" />
+                <data android:pathPattern=".*\\.mhtml" />
+                <data android:pathPattern=".*\\.mht" />
+                <data android:pathPattern=".*\\.HTML" />
+                <data android:pathPattern=".*\\.HTM" />
+                <data android:pathPattern=".*\\.html\\.[0-9]" />
+                <data android:pathPattern=".*\\.htm\\.[0-9]" />
+            </intent-filter>
+
+            <!-- F4: ACTION_SEND — strictly NO */* and NO application/octet-stream (prevents polluting share sheet) -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/html" />
+                <data android:mimeType="application/xhtml+xml" />
+                <data android:mimeType="multipart/related" />
+                <data android:mimeType="message/rfc822" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+
+            <!-- F4b: ACTION_SEND_MULTIPLE — HTML/MHTML batches only -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/html" />
+                <data android:mimeType="application/xhtml+xml" />
+                <data android:mimeType="multipart/related" />
+                <data android:mimeType="message/rfc822" />
+            </intent-filter>
+        </activity>
+
+        <!-- F5: Toggleable fallback alias for extensionless octet-stream / text/plain (WeChat / QQ) -->
+        <activity-alias
+            android:name=".HtmlFallbackOpenAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/fallback_alias_label"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Independent FileProvider authority to avoid collision with Capacitor's built-in FileProvider -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.vault.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/vault_file_paths" />
+        </provider>
+    </application>
+</manifest>

@@ -1,0 +1,747 @@
+package com.htmlvault.app
+
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Log
+import androidx.core.content.IntentCompat
+import com.getcapacitor.JSArray
+import com.getcapacitor.JSObject
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.Executors
+
+/**
+ * Thread-safe persistent vault for incoming Android intents & saved HTML blobs.
+ *
+ * Neon review constraints:
+ * - Single queueLock serializes ALL pending_queue.json & isJsReady reads/writes.
+ * - Zero encoding or MHTML/HTML text sniffing in Kotlin (single TS pipeline in src/core/html/).
+ * - Only L0 (MIME/extension blacklist) and L1 (first 8KB binary magic/NUL check) run natively.
+ */
+class HtmlFileVault private constructor(private val appContext: Context) {
+
+    private val vaultRoot = File(appContext.filesDir, "html_vault")
+    private val inboxDir = File(vaultRoot, "inbox")
+    private val docsDir = File(vaultRoot, "docs")
+    private val queueFile = File(vaultRoot, "pending_queue.json")
+
+    private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "hv-vault-io").apply { isDaemon = true }
+    }
+
+    private val queueLock = Any()
+    private var isJsReady = false
+    private var liveListener: ((JSObject) -> Unit)? = null
+
+    init {
+        inboxDir.mkdirs()
+        docsDir.mkdirs()
+    }
+
+    fun setLiveListener(listener: ((JSObject) -> Unit)?) {
+        synchronized(queueLock) {
+            liveListener = listener
+            if (listener == null) {
+                isJsReady = false
+            }
+        }
+    }
+
+    fun markReadyAndDrain(): JSArray {
+        synchronized(queueLock) {
+            isJsReady = true
+            val arr = readQueueLocked()
+            val out = JSArray()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                out.put(jsonToJsObject(item))
+            }
+            return out
+        }
+    }
+
+    fun ackIncoming(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val inboxPathsToDelete = ArrayList<String>()
+        synchronized(queueLock) {
+            val current = readQueueLocked()
+            val kept = JSONArray()
+            for (i in 0 until current.length()) {
+                val item = current.optJSONObject(i) ?: continue
+                val id = item.optString("captureId")
+                if (ids.contains(id)) {
+                    val relPath = item.optString("nativeRelPath")
+                    if (relPath.startsWith("inbox/") && !relPath.contains("..")) {
+                        inboxPathsToDelete.add(relPath)
+                    } else if (id.isNotBlank() && !id.contains('/') && !id.contains('\\') && !id.contains("..")) {
+                        inboxPathsToDelete.add("inbox/$id.raw")
+                    }
+                } else {
+                    kept.put(item)
+                }
+            }
+            writeQueueLocked(kept)
+        }
+        for (relPath in inboxPathsToDelete) {
+            deleteVaultPath(relPath)
+            deleteVaultPath("$relPath.tmp")
+        }
+    }
+
+    fun captureIntentAsync(
+        intent: Intent,
+        activityReferrer: String?,
+        isNewIntent: Boolean
+    ) {
+        val actionRaw = intent.action ?: return
+        val normalizedAction = when (actionRaw) {
+            Intent.ACTION_VIEW -> "VIEW"
+            Intent.ACTION_SEND -> "SEND"
+            Intent.ACTION_SEND_MULTIPLE -> "SEND_MULTIPLE"
+            else -> return
+        }
+
+        val mimeType = intent.type?.lowercase()
+        val extraReferrerUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_REFERRER, Uri::class.java)
+        val extraReferrerName = intent.getStringExtra(Intent.EXTRA_REFERRER_NAME)
+        val (referrerPkg, referrerConf) = resolveReferrer(
+            extraReferrerUri,
+            extraReferrerName,
+            activityReferrer,
+            isNewIntent
+        )
+
+        val extraTitle = intent.getStringExtra(Intent.EXTRA_TITLE)
+        val extraSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+        val extraTextRaw = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        val extraHtmlRaw = intent.getStringExtra(Intent.EXTRA_HTML_TEXT)
+        val clipLabel = intent.clipData?.description?.label?.toString()
+
+        val uris = collectUniqueUris(intent)
+        val resolver = appContext.contentResolver
+
+        // Best-effort persistable read permission for cloud/DocumentsProvider URIs
+        if ((intent.flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
+            for (uri in uris) {
+                try {
+                    resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: SecurityException) {
+                    // Transient grant only — immediate IO copy below handles it.
+                }
+            }
+        }
+
+        val resolvedTitle = extraTitle ?: extraSubject ?: clipLabel
+
+        ioExecutor.execute {
+            if (uris.isNotEmpty()) {
+                for (uri in uris) {
+                    captureStreamUri(
+                        resolver = resolver,
+                        uri = uri,
+                        action = normalizedAction,
+                        mimeType = mimeType ?: safeGetMimeType(resolver, uri),
+                        referrerPkg = referrerPkg,
+                        referrerConf = referrerConf,
+                        extraTitle = resolvedTitle,
+                        extraSubject = extraSubject,
+                        extraText = truncateText(extraTextRaw, MAX_PREVIEW_CHARS),
+                        extraHtmlText = truncateText(extraHtmlRaw, MAX_PREVIEW_CHARS)
+                    )
+                }
+            } else if (!extraTextRaw.isNullOrBlank() || !extraHtmlRaw.isNullOrBlank()) {
+                val fullText = if (!extraTextRaw.isNullOrBlank()) extraTextRaw else extraHtmlRaw!!
+                captureTextPayload(
+                    action = normalizedAction,
+                    mimeType = mimeType ?: "text/plain",
+                    fullText = fullText,
+                    referrerPkg = referrerPkg,
+                    referrerConf = referrerConf,
+                    extraTitle = resolvedTitle,
+                    extraSubject = extraSubject,
+                    extraText = truncateText(extraTextRaw, MAX_PREVIEW_CHARS),
+                    extraHtmlText = truncateText(extraHtmlRaw, MAX_PREVIEW_CHARS)
+                )
+            }
+        }
+    }
+
+    private fun captureStreamUri(
+        resolver: ContentResolver,
+        uri: Uri,
+        action: String,
+        mimeType: String?,
+        referrerPkg: String?,
+        referrerConf: String,
+        extraTitle: String?,
+        extraSubject: String?,
+        extraText: String?,
+        extraHtmlText: String?
+    ) {
+        val captureId = UUID.randomUUID().toString()
+        val displayName = queryDisplayName(resolver, uri) ?: uri.lastPathSegment?.let { Uri.decode(it) }
+        val receivedAt = System.currentTimeMillis()
+
+        // L0: fast MIME & extension blacklist before opening stream
+        if (isBlacklistedByL0(mimeType, displayName ?: uri.path)) {
+            enqueueEnvelope(
+                buildEnvelope(
+                    captureId = captureId,
+                    receivedAt = receivedAt,
+                    action = action,
+                    nativeAbsPath = null,
+                    nativeRelPath = null,
+                    byteLength = 0L,
+                    sha256 = null,
+                    mimeType = mimeType,
+                    displayName = displayName,
+                    originalUri = uri.toString(),
+                    uriAuthority = uri.authority,
+                    uriPath = uri.path,
+                    referrerPkg = referrerPkg,
+                    referrerConf = referrerConf,
+                    extraTitle = extraTitle,
+                    extraSubject = extraSubject,
+                    extraText = extraText,
+                    extraHtmlText = extraHtmlText,
+                    sniffVerdict = "non-html"
+                )
+            )
+            return
+        }
+
+        val tmpFile = File(inboxDir, "$captureId.raw.tmp")
+        val targetFile = File(inboxDir, "$captureId.raw")
+
+        try {
+            val stream: InputStream? = resolver.openInputStream(uri)
+            if (stream == null) {
+                Log.w(TAG, "Null InputStream for URI: $uri")
+                return
+            }
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            val headBuf = ByteArrayOutputStream(SNIFF_HEAD_BYTES)
+            var totalBytes = 0L
+            var verdict = "ok"
+
+            stream.use { input ->
+                FileOutputStream(tmpFile).use { output ->
+                    val buf = ByteArray(COPY_BUFFER_BYTES)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+
+                        totalBytes += read
+                        if (totalBytes > MAX_FILE_BYTES) {
+                            verdict = "too-large"
+                            break
+                        }
+
+                        if (headBuf.size() < SNIFF_HEAD_BYTES) {
+                            val need = SNIFF_HEAD_BYTES - headBuf.size()
+                            headBuf.write(buf, 0, minOf(read, need))
+                            if (headBuf.size() >= SNIFF_HEAD_BYTES && isBinaryByL1(headBuf.toByteArray())) {
+                                verdict = "non-html"
+                                break
+                            }
+                        }
+
+                        digest.update(buf, 0, read)
+                        output.write(buf, 0, read)
+                    }
+                    output.fd.sync()
+                }
+            }
+
+            if (verdict == "ok" && headBuf.size() > 0 && isBinaryByL1(headBuf.toByteArray())) {
+                verdict = "non-html"
+            }
+
+            if (verdict != "ok") {
+                tmpFile.delete()
+                enqueueEnvelope(
+                    buildEnvelope(
+                        captureId = captureId,
+                        receivedAt = receivedAt,
+                        action = action,
+                        nativeAbsPath = null,
+                        nativeRelPath = null,
+                        byteLength = totalBytes,
+                        sha256 = null,
+                        mimeType = mimeType,
+                        displayName = displayName,
+                        originalUri = uri.toString(),
+                        uriAuthority = uri.authority,
+                        uriPath = uri.path,
+                        referrerPkg = referrerPkg,
+                        referrerConf = referrerConf,
+                        extraTitle = extraTitle,
+                        extraSubject = extraSubject,
+                        extraText = extraText,
+                        extraHtmlText = extraHtmlText,
+                        sniffVerdict = verdict
+                    )
+                )
+                return
+            }
+
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+
+            val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
+            enqueueEnvelope(
+                buildEnvelope(
+                    captureId = captureId,
+                    receivedAt = receivedAt,
+                    action = action,
+                    nativeAbsPath = targetFile.absolutePath,
+                    nativeRelPath = "inbox/$captureId.raw",
+                    byteLength = totalBytes,
+                    sha256 = shaHex,
+                    mimeType = mimeType,
+                    displayName = displayName,
+                    originalUri = uri.toString(),
+                    uriAuthority = uri.authority,
+                    uriPath = uri.path,
+                    referrerPkg = referrerPkg,
+                    referrerConf = referrerConf,
+                    extraTitle = extraTitle,
+                    extraSubject = extraSubject,
+                    extraText = extraText,
+                    extraHtmlText = extraHtmlText,
+                    sniffVerdict = "ok"
+                )
+            )
+        } catch (e: SecurityException) {
+            tmpFile.delete()
+            Log.w(TAG, "Permission denied reading URI ($uri): ${e.message}")
+        } catch (e: FileNotFoundException) {
+            tmpFile.delete()
+            Log.w(TAG, "File not found for URI ($uri): ${e.message}")
+        } catch (e: Exception) {
+            tmpFile.delete()
+            Log.e(TAG, "Failed capturing URI ($uri): ${e.message}")
+        }
+    }
+
+    private fun captureTextPayload(
+        action: String,
+        mimeType: String,
+        fullText: String,
+        referrerPkg: String?,
+        referrerConf: String,
+        extraTitle: String?,
+        extraSubject: String?,
+        extraText: String?,
+        extraHtmlText: String?
+    ) {
+        val captureId = UUID.randomUUID().toString()
+        val receivedAt = System.currentTimeMillis()
+        val bytes = fullText.toByteArray(Charsets.UTF_8)
+
+        if (bytes.size.toLong() > MAX_FILE_BYTES) {
+            enqueueEnvelope(
+                buildEnvelope(
+                    captureId = captureId,
+                    receivedAt = receivedAt,
+                    action = action,
+                    nativeAbsPath = null,
+                    nativeRelPath = null,
+                    byteLength = bytes.size.toLong(),
+                    sha256 = null,
+                    mimeType = mimeType,
+                    displayName = extraTitle,
+                    originalUri = null,
+                    uriAuthority = null,
+                    uriPath = null,
+                    referrerPkg = referrerPkg,
+                    referrerConf = referrerConf,
+                    extraTitle = extraTitle,
+                    extraSubject = extraSubject,
+                    extraText = extraText,
+                    extraHtmlText = extraHtmlText,
+                    sniffVerdict = "too-large"
+                )
+            )
+            return
+        }
+
+        val tmpFile = File(inboxDir, "$captureId.raw.tmp")
+        val targetFile = File(inboxDir, "$captureId.raw")
+        try {
+            FileOutputStream(tmpFile).use { out ->
+                out.write(bytes)
+                out.fd.sync()
+            }
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+            val shaHex = MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+
+            enqueueEnvelope(
+                buildEnvelope(
+                    captureId = captureId,
+                    receivedAt = receivedAt,
+                    action = action,
+                    nativeAbsPath = targetFile.absolutePath,
+                    nativeRelPath = "inbox/$captureId.raw",
+                    byteLength = bytes.size.toLong(),
+                    sha256 = shaHex,
+                    mimeType = mimeType,
+                    displayName = extraTitle,
+                    originalUri = null,
+                    uriAuthority = null,
+                    uriPath = null,
+                    referrerPkg = referrerPkg,
+                    referrerConf = referrerConf,
+                    extraTitle = extraTitle,
+                    extraSubject = extraSubject,
+                    extraText = extraText,
+                    extraHtmlText = extraHtmlText,
+                    sniffVerdict = "ok"
+                )
+            )
+        } catch (e: Exception) {
+            tmpFile.delete()
+            Log.e(TAG, "Failed capturing shared text: ${e.message}")
+        }
+    }
+
+    fun saveDocRawText(docId: String, content: String): JSObject {
+        val safeDocId = docId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { UUID.randomUUID().toString() }
+        val docFolder = File(docsDir, safeDocId).apply { mkdirs() }
+        val tmpFile = File(docFolder, "raw.bin.tmp")
+        val targetFile = File(docFolder, "raw.bin")
+        val bytes = content.toByteArray(Charsets.UTF_8)
+
+        FileOutputStream(tmpFile).use { out ->
+            out.write(bytes)
+            out.fd.sync()
+        }
+        if (!tmpFile.renameTo(targetFile)) {
+            tmpFile.copyTo(targetFile, overwrite = true)
+            tmpFile.delete()
+        }
+
+        return JSObject().apply {
+            put("nativeAbsPath", targetFile.absolutePath)
+            put("nativeRelPath", "docs/$safeDocId/raw.bin")
+            put("byteLength", bytes.size)
+        }
+    }
+
+    fun deleteVaultPath(path: String) {
+        val target = resolveInsideVault(path) ?: return
+        if (target.isDirectory) {
+            target.deleteRecursively()
+        } else if (target.exists()) {
+            val parent = target.parentFile
+            target.delete()
+            if (parent != null && parent.parentFile == docsDir && parent.list().isNullOrEmpty()) {
+                parent.delete()
+            }
+        }
+    }
+
+    fun resolveInsideVault(path: String): File? {
+        if (path.isBlank()) return null
+        val candidate = if (File(path).isAbsolute) File(path) else File(vaultRoot, path)
+        val rootCanonical = vaultRoot.canonicalPath + File.separator
+        val targetCanonical = try {
+            candidate.canonicalPath
+        } catch (_: Exception) {
+            return null
+        }
+        return if (targetCanonical.startsWith(rootCanonical)) candidate else null
+    }
+
+    private fun enqueueEnvelope(envelope: JSONObject) {
+        val liveCallback: ((JSObject) -> Unit)?
+        val jsPayload = jsonToJsObject(envelope)
+        synchronized(queueLock) {
+            val queue = readQueueLocked()
+            queue.put(envelope)
+            writeQueueLocked(queue)
+            liveCallback = if (isJsReady) liveListener else null
+        }
+        liveCallback?.invoke(jsPayload)
+    }
+
+    private fun readQueueLocked(): JSONArray {
+        if (!queueFile.exists()) return JSONArray()
+        return try {
+            JSONArray(queueFile.readText(Charsets.UTF_8))
+        } catch (_: Exception) {
+            JSONArray()
+        }
+    }
+
+    private fun writeQueueLocked(array: JSONArray) {
+        val tmp = File(vaultRoot, "pending_queue.json.tmp")
+        FileOutputStream(tmp).use { out ->
+            out.write(array.toString().toByteArray(Charsets.UTF_8))
+            out.fd.sync()
+        }
+        if (!tmp.renameTo(queueFile)) {
+            tmp.copyTo(queueFile, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    private fun buildEnvelope(
+        captureId: String,
+        receivedAt: Long,
+        action: String,
+        nativeAbsPath: String?,
+        nativeRelPath: String?,
+        byteLength: Long,
+        sha256: String?,
+        mimeType: String?,
+        displayName: String?,
+        originalUri: String?,
+        uriAuthority: String?,
+        uriPath: String?,
+        referrerPkg: String?,
+        referrerConf: String,
+        extraTitle: String?,
+        extraSubject: String?,
+        extraText: String?,
+        extraHtmlText: String?,
+        sniffVerdict: String
+    ): JSONObject = JSONObject().apply {
+        put("captureId", captureId)
+        put("receivedAt", receivedAt)
+        put("action", action)
+        nativeAbsPath?.let { put("nativeAbsPath", it) }
+        nativeRelPath?.let { put("nativeRelPath", it) }
+        put("byteLength", byteLength)
+        sha256?.let { put("sha256", it) }
+        mimeType?.let { put("mimeType", it) }
+        displayName?.let { put("displayName", it) }
+        originalUri?.let { put("originalUri", it) }
+        uriAuthority?.let { put("uriAuthority", it) }
+        uriPath?.let { put("uriPath", it) }
+        referrerPkg?.let { put("referrerPackage", it) }
+        put("referrerConfidence", referrerConf)
+        extraTitle?.let { put("extraTitle", it) }
+        extraSubject?.let { put("extraSubject", it) }
+        extraText?.let { put("extraText", it) }
+        extraHtmlText?.let { put("extraHtmlText", it) }
+        put("sniffVerdict", sniffVerdict)
+    }
+
+    private fun jsonToJsObject(obj: JSONObject): JSObject {
+        val out = JSObject()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out.put(k, obj.opt(k))
+        }
+        return out
+    }
+
+    private fun resolveReferrer(
+        extraReferrerUri: Uri?,
+        extraReferrerName: String?,
+        activityReferrer: String?,
+        isNewIntent: Boolean
+    ): Pair<String?, String> {
+        val fromExtraUri = extractPackageFromReferrer(extraReferrerUri?.toString())
+        if (fromExtraUri != null) return fromExtraUri to "high"
+
+        val fromExtraName = extractPackageFromReferrer(extraReferrerName)
+        if (fromExtraName != null) return fromExtraName to "high"
+
+        // In singleTask mode, Activity.getReferrer() remains stale on onNewIntent().
+        // Only trust it during cold onCreate; warm launches without EXTRA_REFERRER must fall back to uriAuthority.
+        if (!isNewIntent) {
+            val fromActivity = extractPackageFromReferrer(activityReferrer)
+            if (fromActivity != null) return fromActivity to "high"
+        }
+
+        return null to "low"
+    }
+
+    private fun extractPackageFromReferrer(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return if (raw.startsWith("android-app://")) {
+            Uri.parse(raw).host?.takeIf { it.isNotBlank() }
+        } else if (raw.contains('.') && !raw.contains("://")) {
+            raw.trim()
+        } else {
+            null
+        }
+    }
+
+    private fun collectUniqueUris(intent: Intent): List<Uri> {
+        val seen = LinkedHashSet<Uri>()
+        intent.data?.let { seen.add(it) }
+        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let {
+            seen.add(it)
+        }
+        IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            ?.filterNotNull()
+            ?.let { seen.addAll(it) }
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { seen.add(it) }
+            }
+        }
+        return seen.toList()
+    }
+
+    private fun safeGetMimeType(resolver: ContentResolver, uri: Uri): String? = try {
+        resolver.getType(uri)?.lowercase()
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
+        return try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isBlacklistedByL0(mimeType: String?, pathOrName: String?): Boolean {
+        val m = mimeType?.lowercase()?.trim()
+        if (m != null) {
+            if (m.startsWith("image/") || m.startsWith("video/") || m.startsWith("audio/")) {
+                return true
+            }
+            if (m in BLOCKED_MIMES) return true
+        }
+        if (!pathOrName.isNullOrBlank()) {
+            // Strip WeChat/QQ duplicate numeric suffixes such as ".html.1" or ".pdf.2"
+            val normalized = pathOrName.lowercase().replace(Regex("\\.\\d+$"), "")
+            if (BLOCKED_EXTENSIONS.any { normalized.endsWith(it) }) return true
+        }
+        return false
+    }
+
+    /**
+     * L1 binary check only (first 8KB): rejects known binary magic headers and NUL bytes
+     * (except UTF-16/UTF-32 BOM). Encoding & HTML text sniffing happen exclusively in TS.
+     */
+    private fun isBinaryByL1(head: ByteArray): Boolean {
+        if (head.isEmpty()) return false
+
+        val hasUtf16Or32Bom =
+            (head.size >= 2 && head[0] == 0xFF.toByte() && head[1] == 0xFE.toByte()) ||
+                (head.size >= 2 && head[0] == 0xFE.toByte() && head[1] == 0xFF.toByte()) ||
+                (head.size >= 4 && head[0] == 0x00.toByte() && head[1] == 0x00.toByte() &&
+                    head[2] == 0xFE.toByte() && head[3] == 0xFF.toByte())
+
+        if (startsWith(head, MAGIC_PDF) ||
+            startsWith(head, MAGIC_PNG) ||
+            startsWith(head, MAGIC_JPEG) ||
+            startsWith(head, MAGIC_GIF) ||
+            startsWith(head, MAGIC_ZIP) ||
+            startsWith(head, MAGIC_GZIP) ||
+            startsWith(head, MAGIC_RAR) ||
+            startsWith(head, MAGIC_SQLITE) ||
+            startsWith(head, MAGIC_ELF) ||
+            isWebp(head)
+        ) {
+            return true
+        }
+
+        if (!hasUtf16Or32Bom && head.any { it == 0x00.toByte() }) {
+            return true
+        }
+        return false
+    }
+
+    private fun startsWith(data: ByteArray, prefix: ByteArray): Boolean {
+        if (data.size < prefix.size) return false
+        for (i in prefix.indices) {
+            if (data[i] != prefix[i]) return false
+        }
+        return true
+    }
+
+    private fun isWebp(data: ByteArray): Boolean {
+        if (data.size < 12) return false
+        return data[0] == 'R'.code.toByte() && data[1] == 'I'.code.toByte() &&
+            data[2] == 'F'.code.toByte() && data[3] == 'F'.code.toByte() &&
+            data[8] == 'W'.code.toByte() && data[9] == 'E'.code.toByte() &&
+            data[10] == 'B'.code.toByte() && data[11] == 'P'.code.toByte()
+    }
+
+    private fun truncateText(value: String?, maxChars: Int): String? {
+        if (value == null) return null
+        return if (value.length <= maxChars) value else value.substring(0, maxChars)
+    }
+
+    companion object {
+        private const val TAG = "HtmlFileVault"
+        private const val COPY_BUFFER_BYTES = 64 * 1024
+        private const val SNIFF_HEAD_BYTES = 8 * 1024
+        private const val MAX_PREVIEW_CHARS = 16 * 1024
+        private const val MAX_FILE_BYTES = 100L * 1024 * 1024
+
+        private val BLOCKED_MIMES = setOf(
+            "application/pdf",
+            "application/zip",
+            "application/x-rar-compressed",
+            "application/x-7z-compressed",
+            "application/gzip",
+            "application/vnd.android.package-archive",
+            "application/x-msdownload",
+            "application/msword",
+            "application/vnd.ms-excel",
+            "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        )
+
+        private val BLOCKED_EXTENSIONS = listOf(
+            ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
+            ".zip", ".rar", ".7z", ".gz", ".tar", ".apk", ".exe", ".dmg",
+            ".mp4", ".mkv", ".mov", ".mp3", ".wav", ".flac",
+            ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"
+        )
+
+        private val MAGIC_PDF = "%PDF".toByteArray(Charsets.US_ASCII)
+        private val MAGIC_PNG = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        private val MAGIC_JPEG = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
+        private val MAGIC_GIF = "GIF8".toByteArray(Charsets.US_ASCII)
+        private val MAGIC_ZIP = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+        private val MAGIC_GZIP = byteArrayOf(0x1F, 0x8B.toByte())
+        private val MAGIC_RAR = byteArrayOf(0x52, 0x61, 0x72, 0x21)
+        private val MAGIC_SQLITE = "SQLite format 3".toByteArray(Charsets.US_ASCII)
+        private val MAGIC_ELF = byteArrayOf(0x7F, 0x45, 0x4C, 0x46)
+
+        @Volatile
+        private var instance: HtmlFileVault? = null
+
+        fun getInstance(context: Context): HtmlFileVault {
+            return instance ?: synchronized(this) {
+                instance ?: HtmlFileVault(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+}

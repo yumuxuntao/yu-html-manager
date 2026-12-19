@@ -1,0 +1,172 @@
+package com.htmlvault.app
+
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.core.content.FileProvider
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+import java.io.File
+import java.io.FileOutputStream
+
+@CapacitorPlugin(name = "HtmlIntentBridge")
+class HtmlIntentBridgePlugin : Plugin() {
+
+    private val vault: HtmlFileVault by lazy {
+        HtmlFileVault.getInstance(context.applicationContext)
+    }
+
+    override fun load() {
+        vault.setLiveListener { payload ->
+            notifyListeners("incomingHtml", payload)
+        }
+    }
+
+    override fun handleOnDestroy() {
+        vault.setLiveListener(null)
+    }
+
+    @PluginMethod
+    fun markReadyAndDrain(call: PluginCall) {
+        val items = vault.markReadyAndDrain()
+        call.resolve(JSObject().put("items", items))
+    }
+
+    @PluginMethod
+    fun ackIncoming(call: PluginCall) {
+        val rawIds = call.getArray("ids")
+        val ids = HashSet<String>()
+        if (rawIds != null) {
+            for (i in 0 until rawIds.length()) {
+                val id = rawIds.optString(i)
+                if (!id.isNullOrBlank()) ids.add(id)
+            }
+        }
+        vault.ackIncoming(ids)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun saveVaultFileText(call: PluginCall) {
+        val docId = call.getString("docId")
+        val content = call.getString("content")
+        if (docId.isNullOrBlank() || content == null) {
+            call.reject("Missing docId or content")
+            return
+        }
+        try {
+            val saved = vault.saveDocRawText(docId, content)
+            call.resolve(saved)
+        } catch (e: Exception) {
+            call.reject("Failed saving vault file: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun deleteVaultFile(call: PluginCall) {
+        val path = call.getString("path") ?: ""
+        try {
+            vault.deleteVaultPath(path)
+            call.resolve()
+        } catch (e: Exception) {
+            call.reject("Failed deleting vault file: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun setFallbackAliasEnabled(call: PluginCall) {
+        val enabled = call.getBoolean("enabled", true) ?: true
+        val alias = ComponentName(context.packageName, "${context.packageName}.HtmlFallbackOpenAlias")
+        val state = if (enabled) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        }
+        context.packageManager.setComponentEnabledSetting(
+            alias,
+            state,
+            PackageManager.DONT_KILL_APP
+        )
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun shareHtmlFile(call: PluginCall) {
+        val title = call.getString("title") ?: "HTML 文档"
+        val rawFileName = call.getString("fileName") ?: "document.html"
+        val nativeAbsPath = call.getString("nativeAbsPath")
+        val htmlContent = call.getString("html")
+
+        try {
+            val shareDir = File(context.cacheDir, "share").apply { mkdirs() }
+            val safeName = rawFileName
+                .replace(Regex("[^a-zA-Z0-9\\u4e00-\\u9fa5._-]"), "_")
+                .ifBlank { "document.html" }
+                .let { if (it.contains('.')) it else "$it.html" }
+            val outFile = File(shareDir, safeName)
+
+            val sourceFile = nativeAbsPath?.let { vault.resolveInsideVault(it) }
+            if (sourceFile != null && sourceFile.exists() && sourceFile.isFile) {
+                sourceFile.copyTo(outFile, overwrite = true)
+            } else if (htmlContent != null) {
+                FileOutputStream(outFile).use { it.write(htmlContent.toByteArray(Charsets.UTF_8)) }
+            } else {
+                call.reject("Nothing to share")
+                return
+            }
+
+            val authority = "${context.packageName}.vault.fileprovider"
+            val contentUri = FileProvider.getUriForFile(context, authority, outFile)
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/html"
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TITLE, title)
+                putExtra(Intent.EXTRA_STREAM, contentUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(sendIntent, title).apply {
+                putExtra(
+                    Intent.EXTRA_EXCLUDE_COMPONENTS,
+                    arrayOf(
+                        ComponentName(context.packageName, "${context.packageName}.MainActivity"),
+                        ComponentName(context.packageName, "${context.packageName}.HtmlFallbackOpenAlias")
+                    )
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            call.resolve()
+        } catch (e: Exception) {
+            call.reject("Failed sharing HTML file: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun openExternalUrl(call: PluginCall) {
+        val rawUrl = call.getString("url")?.trim() ?: ""
+        val uri = try {
+            Uri.parse(rawUrl)
+        } catch (_: Exception) {
+            call.reject("Invalid URL")
+            return
+        }
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https" && scheme != "mailto") {
+            call.reject("Unsupported URL scheme")
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            call.resolve()
+        } catch (e: Exception) {
+            call.reject("Cannot open URL: ${e.message}")
+        }
+    }
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="vault_inbox" path="html_vault/inbox/" />
+    <files-path name="vault_docs" path="html_vault/docs/" />
+    <cache-path name="vault_share" path="share/" />
+</paths>
