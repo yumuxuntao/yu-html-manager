@@ -16,16 +16,31 @@ import type { ViewportMode } from '../core/types';
 import { htmlIntentBridge } from '../native/htmlIntentBridge';
 
 interface SandboxFrameProps {
+  docKey?: string;
   html: string;
   title: string;
   viewportMode: ViewportMode;
   className?: string;
   onOpenExternalUrl?: (url: string) => void;
+  onSwitchCompatibleMode?: () => void;
 }
 
 const SRCDOC_MAX_CHARS = 1_500_000;
 const SOFT_LIMIT_CHARS = 40_000_000;
 const ZOOM_STEPS = [85, 100, 115, 130] as const;
+const MAX_SCROLL_MEMORY = 60;
+const scrollMemory = new Map<string, number>();
+
+function rememberScroll(key: string, ratio: number): void {
+  if (!key || !Number.isFinite(ratio)) return;
+  const clamped = Math.max(0, Math.min(1, ratio));
+  if (scrollMemory.has(key)) scrollMemory.delete(key);
+  scrollMemory.set(key, clamped);
+  if (scrollMemory.size > MAX_SCROLL_MEMORY) {
+    const oldest = scrollMemory.keys().next().value;
+    if (oldest !== undefined) scrollMemory.delete(oldest);
+  }
+}
 
 /**
  * Single canonical HTML Sandbox viewer shared by all 3 UI themes.
@@ -33,7 +48,7 @@ const ZOOM_STEPS = [85, 100, 115, 130] as const;
  * Strictly forbids `allow-same-origin` and `allow-top-navigation`.
  */
 export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
-  ({ html, title, viewportMode, className = '', onOpenExternalUrl }) => {
+  ({ docKey, html, title, viewportMode, className = '', onOpenExternalUrl, onSwitchCompatibleMode }) => {
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const [pendingUrl, setPendingUrl] = useState<string | null>(null);
     const [copiedNotice, setCopiedNotice] = useState(false);
@@ -90,6 +105,15 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
         if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       };
     }, []);
+
+    // Restore last reading scroll position for this document once loaded
+    useEffect(() => {
+      if (!loaded || !docKey) return;
+      const savedRatio = scrollMemory.get(docKey);
+      if (savedRatio && savedRatio > 0.01) {
+        postToIframe({ type: 'hv:restore-scroll', ratio: savedRatio });
+      }
+    }, [loaded, docKey, postToIframe]);
 
     // Sync zoom & night filter once iframe loads or when toggled
     useEffect(() => {
@@ -153,11 +177,16 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
 
         if (data.type === 'hv:csp-blocked' && typeof data.count === 'number') {
           setBlockedCount(data.count);
+          return;
+        }
+
+        if (data.type === 'hv:scroll' && typeof data.ratio === 'number' && docKey) {
+          rememberScroll(docKey, data.ratio);
         }
       };
       window.addEventListener('message', handleMessage);
       return () => window.removeEventListener('message', handleMessage);
-    }, []);
+    }, [docKey]);
 
     const stepZoom = (delta: number) => {
       const idx = ZOOM_STEPS.indexOf(zoomPct as (typeof ZOOM_STEPS)[number]);
@@ -368,6 +397,16 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
             }}
           >
             <span>已拦截 {blockedCount} 项离线外链资源</span>
+            {onSwitchCompatibleMode && (
+              <button
+                type="button"
+                onClick={onSwitchCompatibleMode}
+                className="font-medium underline underline-offset-2"
+                style={{ color: 'var(--hv-text)' }}
+              >
+                允许加载
+              </button>
+            )}
             <button
               type="button"
               aria-label="关闭提示"

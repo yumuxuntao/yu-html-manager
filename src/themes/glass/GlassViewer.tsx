@@ -185,9 +185,15 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
           </div>
         ) : (
           <SandboxFrame
+            docKey={doc.id}
             html={state.activeDocNormalizedHtml ?? ''}
             title={doc.title}
             viewportMode={viewportMode}
+            onSwitchCompatibleMode={
+              state.settings.securityMode === 'strict-offline'
+                ? () => void actions.setSecurityMode('compatible')
+                : undefined
+            }
           />
         )}
       </div>

@@ -227,9 +227,15 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
           </div>
         ) : (
           <SandboxFrame
+            docKey={doc.id}
             html={state.activeDocNormalizedHtml}
             title={doc.title}
             viewportMode={viewportMode}
+            onSwitchCompatibleMode={
+              state.settings.securityMode === 'strict-offline'
+                ? () => void actions.setSecurityMode('compatible')
+                : undefined
+            }
           />
         )}
       </main>

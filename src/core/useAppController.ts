@@ -53,6 +53,16 @@ interface PreviewCacheEntry {
   sizeChars: number;
 }
 
+interface LaunchParamsLike {
+  files?: Array<{ getFile: () => Promise<File> }>;
+}
+
+interface WindowWithLaunchQueue extends Window {
+  launchQueue?: {
+    setConsumer: (consumer: (params: LaunchParamsLike) => void | Promise<void>) => void;
+  };
+}
+
 const SHARE_CACHE_NAME = 'hv-share-target-v1';
 const PREVIEW_LRU_MAX_ENTRIES = 8;
 const PREVIEW_LRU_MAX_CHARS = 12 * 1024 * 1024;
@@ -271,7 +281,7 @@ export function useAppController(): AppController {
 
       const reqId = ++openReqRef.current;
       const securityMode = settingsRef.current.securityMode;
-      const cacheKey = `${doc.id}:${securityMode}:${doc.updatedAt}`;
+      const cacheKey = `${doc.id}:${securityMode}`;
       const cached = getCachedPreview(cacheKey);
       const now = Date.now();
 
@@ -302,7 +312,6 @@ export function useAppController(): AppController {
         }
 
         const normalizedHtml = prepareHtmlForViewing(rawHtml, securityMode);
-        invalidatePreviewCacheForDoc(doc.id);
         setCachedPreview(cacheKey, {
           docId: doc.id,
           rawHtml,
@@ -328,7 +337,6 @@ export function useAppController(): AppController {
     },
     [
       getCachedPreview,
-      invalidatePreviewCacheForDoc,
       loadRawHtmlForDoc,
       scheduleLastOpenedUpdate,
       setCachedPreview,
@@ -457,8 +465,8 @@ export function useAppController(): AppController {
         contentMapRef.current.set(docId, norm.searchText);
         setDocuments((prev) => [newDoc, ...prev]);
 
-        // Seed LRU preview cache so switching away and back is 0ms instant.
-        setCachedPreview(`${docId}:${settingsRef.current.securityMode}:${now}`, {
+        // Seed LRU preview cache keyed by docId + securityMode so metadata edits don't evict it.
+        setCachedPreview(`${docId}:${settingsRef.current.securityMode}`, {
           docId,
           rawHtml: decoded.html,
           normalizedHtml: norm.normalizedHtml,
@@ -644,6 +652,36 @@ export function useAppController(): AppController {
           }
         } else {
           await consumePwaShareTarget();
+          // Wire PWA File Handling API so OS "Open with -> HTML Vault" enters the same capture pipeline.
+          if (typeof window !== 'undefined') {
+            (window as WindowWithLaunchQueue).launchQueue?.setConsumer(async (params) => {
+              if (cancelled || !params?.files?.length) return;
+              let importedCount = 0;
+              for (const handle of params.files) {
+                if (cancelled) return;
+                try {
+                  const file = await handle.getFile();
+                  const buf = await file.arrayBuffer();
+                  const res = await ingestIncoming({
+                    captureId: makeId('launch'),
+                    receivedAt: Date.now(),
+                    action: 'FILE',
+                    rawBytes: new Uint8Array(buf),
+                    displayName: file.name,
+                    mimeType: file.type || undefined,
+                    explicitAppId: 'manual',
+                    referrerConfidence: 'low',
+                  });
+                  if (res) importedCount += 1;
+                } catch {
+                  // Skip unreadable file handle cleanly
+                }
+              }
+              if (params.files.length > 1 && !cancelled) {
+                showNotice(`已打开 ${importedCount} / ${params.files.length} 份文件`, 'success');
+              }
+            });
+          }
         }
       } catch {
         if (!cancelled) {
@@ -1124,15 +1162,12 @@ export function useAppController(): AppController {
       if (activeDocHtml) {
         const normalizedHtml = prepareHtmlForViewing(activeDocHtml, securityMode);
         if (activeDocId) {
-          const doc = docsRef.current.find((d) => d.id === activeDocId);
-          if (doc) {
-            setCachedPreview(`${doc.id}:${securityMode}:${doc.updatedAt}`, {
-              docId: doc.id,
-              rawHtml: activeDocHtml,
-              normalizedHtml,
-              sizeChars: activeDocHtml.length + normalizedHtml.length,
-            });
-          }
+          setCachedPreview(`${activeDocId}:${securityMode}`, {
+            docId: activeDocId,
+            rawHtml: activeDocHtml,
+            normalizedHtml,
+            sizeChars: activeDocHtml.length + normalizedHtml.length,
+          });
         }
         setActiveDocNormalizedHtml(normalizedHtml);
       }

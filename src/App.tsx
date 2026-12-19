@@ -119,14 +119,6 @@ export const App: React.FC = () => {
           onDragOver={(e) => {
             e.preventDefault();
           }}
-          onDrop={(e) => {
-            e.preventDefault();
-            dragCounterRef.current = 0;
-            setDraggingFile(false);
-            if (e.dataTransfer.files?.length) {
-              void controller.actions.importLocalFiles(e.dataTransfer.files);
-            }
-          }}
         >
           <div
             className="pointer-events-none flex flex-col items-center gap-2 rounded-2xl border border-dashed px-10 py-8 text-center shadow-2xl"

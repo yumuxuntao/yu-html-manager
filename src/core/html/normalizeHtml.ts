@@ -236,8 +236,28 @@ const SANDBOX_SHIM_SCRIPT = `<script data-hv-shim>
         }
       }
       try{window.parent.postMessage({type:'hv:find-result',index:findIdx>=0?findIdx+1:0,total:findMarks.length},'*');}catch(_){}
+      return;
+    }
+    if(d.type==='hv:restore-scroll'&&typeof d.ratio==='number'&&isFinite(d.ratio)){
+      var r=Math.max(0,Math.min(1,d.ratio));
+      requestAnimationFrame(function(){
+        var h=Math.max((document.documentElement&&document.documentElement.scrollHeight)||0,(document.body&&document.body.scrollHeight)||0);
+        var max=Math.max(0,h-window.innerHeight);
+        window.scrollTo(0,Math.round(r*max));
+      });
     }
   });
+  var scrollTimer=null;
+  window.addEventListener('scroll',function(){
+    if(scrollTimer)return;
+    scrollTimer=setTimeout(function(){
+      scrollTimer=null;
+      var h=Math.max((document.documentElement&&document.documentElement.scrollHeight)||0,(document.body&&document.body.scrollHeight)||0);
+      var max=Math.max(1,h-window.innerHeight);
+      var ratio=Math.max(0,Math.min(1,window.scrollY/max));
+      try{window.parent.postMessage({type:'hv:scroll',ratio:ratio},'*');}catch(_){}
+    },200);
+  },{passive:true});
 })();
 </script>`;
 

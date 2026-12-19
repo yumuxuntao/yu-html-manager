@@ -46,6 +46,57 @@ class HtmlFileVault private constructor(private val appContext: Context) {
     init {
         inboxDir.mkdirs()
         docsDir.mkdirs()
+        pruneStaleTempFilesAsync()
+    }
+
+    private fun pruneStaleTempFilesAsync() {
+        ioExecutor.execute {
+            val cutoff = System.currentTimeMillis() - STALE_TEMP_AGE_MS
+            try {
+                // 1. Prune expired share copies in cacheDir/share/
+                val shareDir = File(appContext.cacheDir, "share")
+                if (shareDir.isDirectory) {
+                    shareDir.listFiles()?.forEach { file ->
+                        if (file.isFile && file.lastModified() in 1L until cutoff) {
+                            file.delete()
+                        }
+                    }
+                }
+
+                // 2. Snapshot active inbox references under queueLock, then delete orphaned stale files outside lock
+                val activeNames = HashSet<String>()
+                synchronized(queueLock) {
+                    val queue = readQueueLocked()
+                    for (i in 0 until queue.length()) {
+                        val item = queue.optJSONObject(i) ?: continue
+                        val id = item.optString("captureId")
+                        if (id.isNotBlank()) {
+                            activeNames.add("$id.raw")
+                            activeNames.add("$id.raw.tmp")
+                        }
+                        val relPath = item.optString("nativeRelPath")
+                        if (relPath.startsWith("inbox/")) {
+                            val name = File(relPath).name
+                            if (name.isNotBlank()) {
+                                activeNames.add(name)
+                                activeNames.add("$name.tmp")
+                            }
+                        }
+                    }
+                }
+
+                inboxDir.listFiles()?.forEach { file ->
+                    if (!file.isFile) return@forEach
+                    val name = file.name
+                    val isInboxArtifact = name.endsWith(".raw") || name.endsWith(".raw.tmp")
+                    if (isInboxArtifact && !activeNames.contains(name) && file.lastModified() in 1L until cutoff) {
+                        file.delete()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed pruning stale temp files: ${e.message}")
+            }
+        }
     }
 
     fun setLiveListener(listener: ((JSObject) -> Unit)?) {
@@ -701,6 +752,7 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         private const val SNIFF_HEAD_BYTES = 8 * 1024
         private const val MAX_PREVIEW_CHARS = 16 * 1024
         private const val MAX_FILE_BYTES = 100L * 1024 * 1024
+        private const val STALE_TEMP_AGE_MS = 24L * 60 * 60 * 1000
 
         private val BLOCKED_MIMES = setOf(
             "application/pdf",
