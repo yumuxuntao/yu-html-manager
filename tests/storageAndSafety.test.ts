@@ -165,12 +165,27 @@ describe('vaultDb - CRUD & JSON backup/restore', () => {
     expect(afterReplace.categories.some((c) => c.id === INBOX_CATEGORY_ID)).toBe(true);
     expect(afterReplace.categories.some((c) => c.id === 'cat-restored')).toBe(true);
 
+    // Verify search_index separation in vaultDb source and runtime consistency after replace & delete
+    const vaultDbCode = rawSrcModules['../src/core/storage/vaultDb.ts'];
+    expect(vaultDbCode).toContain('DB_VERSION = 2');
+    expect(vaultDbCode).toContain("STORE_SEARCH = 'search_index'");
+    const loadAllBody = vaultDbCode
+      .slice(vaultDbCode.indexOf('async loadAll()'), vaultDbCode.indexOf('async saveDocument('))
+      .replace(/\/\/.*$/gm, '');
+    expect(loadAllBody).toContain('objectStore(STORE_SEARCH).getAll()');
+    expect(loadAllBody).not.toContain('STORE_CONTENTS');
+
+    expect(searchDocuments(afterReplace.docs, afterReplace.contentMap, '唯一恢复文档').map((d) => d.id)).toEqual(['doc-only']);
+    expect(searchDocuments(afterReplace.docs, afterReplace.contentMap, 'alphatoken')).toHaveLength(0);
+
     // Delete doc, binding, category
     await vaultDb.deleteDocument('doc-only');
     await vaultDb.deleteCategory('cat-restored');
     await vaultDb.deleteBinding('bind-qa-1');
     const finalSnap = await vaultDb.loadAll();
     expect(finalSnap.docs).toHaveLength(0);
+    expect(finalSnap.contentMap.has('doc-only')).toBe(false);
+    expect(await vaultDb.getDocumentRawHtml('doc-only')).toBeNull();
     expect(finalSnap.categories.some((c) => c.id === 'cat-restored')).toBe(false);
   });
 });
@@ -415,6 +430,107 @@ describe('SandboxFrame - static and runtime security assertions', () => {
         root.unmount();
       });
       expect(revokeObjectURL).toHaveBeenCalledWith('blob:https://localhost/mock-40mb');
+    } finally {
+      container.remove();
+    }
+  });
+
+  it('exposes reader toolbar (find, zoom, night filter) and surfaces hv:csp-blocked notices', () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      act(() => {
+        root.render(
+          React.createElement(SandboxFrame, {
+            html: '<!doctype html><html><body><p>alpha beta alpha</p></body></html>',
+            title: '阅读工具测试',
+            viewportMode: 'mobile',
+          })
+        );
+      });
+
+      const iframe = container.querySelector('iframe')!;
+      const postSpy = vi.spyOn(iframe.contentWindow!, 'postMessage');
+
+      act(() => {
+        iframe.dispatchEvent(new Event('load'));
+      });
+
+      // Open reader toolbar
+      act(() => {
+        (container.querySelector('button[aria-label="阅读辅助工具"]') as HTMLButtonElement).click();
+      });
+
+      // Open in-page find & type query
+      act(() => {
+        (container.querySelector('button[aria-label="页内查找"]') as HTMLButtonElement).click();
+      });
+      const input = container.querySelector('input[placeholder="页内查找…"]') as HTMLInputElement;
+      expect(input).not.toBeNull();
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(input, 'alpha');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(postSpy).toHaveBeenCalledWith({ type: 'hv:find', query: 'alpha', step: 0 }, '*');
+
+      // Receive find-result from iframe.contentWindow
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'hv:find-result', index: 2, total: 5 },
+            source: iframe.contentWindow,
+          })
+        );
+      });
+      expect(container.textContent).toContain('2/5');
+
+      // Zoom in -> 115%
+      act(() => {
+        (container.querySelector('button[aria-label="放大页面"]') as HTMLButtonElement).click();
+      });
+      expect(postSpy).toHaveBeenCalledWith({ type: 'hv:set-zoom', zoom: 1.15 }, '*');
+      expect(container.textContent).toContain('115%');
+
+      // Toggle night reading filter
+      act(() => {
+        (container.querySelector('button[aria-label="暗夜阅读滤镜"]') as HTMLButtonElement).click();
+      });
+      expect(postSpy).toHaveBeenCalledWith({ type: 'hv:set-night-filter', enabled: true }, '*');
+
+      // CSP blocked notice ignores spoofed source, displays for iframe source, and dismisses cleanly
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'hv:csp-blocked', count: 99 },
+            source: window,
+          })
+        );
+      });
+      expect(container.textContent).not.toContain('99');
+
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'hv:csp-blocked', count: 3 },
+            source: iframe.contentWindow,
+          })
+        );
+      });
+      expect(container.textContent).toContain('已拦截 3 项离线外链资源');
+
+      act(() => {
+        (container.querySelector('button[aria-label="关闭提示"]') as HTMLButtonElement).click();
+      });
+      expect(container.textContent).not.toContain('已拦截 3 项离线外链资源');
+
+      act(() => {
+        root.unmount();
+      });
     } finally {
       container.remove();
     }

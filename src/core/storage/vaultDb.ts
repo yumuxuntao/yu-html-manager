@@ -9,13 +9,19 @@ import type {
 } from '../types';
 
 const DB_NAME = 'html_vault_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORE_META = 'meta';
 const STORE_CATEGORIES = 'categories';
 const STORE_BINDINGS = 'bindings';
 const STORE_DOCUMENTS = 'documents';
 const STORE_CONTENTS = 'contents';
+const STORE_SEARCH = 'search_index';
+
+interface SearchIndexEntry {
+  docId: string;
+  searchText: string;
+}
 
 export const DEFAULT_SETTINGS: AppSettings = {
   scheme: 'zen',
@@ -395,6 +401,7 @@ class MemoryVaultFallback {
   bindings = new Map<string, AiConversationBinding>();
   documents = new Map<string, HtmlDocument>();
   contents = new Map<string, HtmlContentRecord>();
+  searchIndex = new Map<string, string>();
 }
 
 class VaultDatabase {
@@ -415,7 +422,7 @@ class VaultDatabase {
         }
         this.db = await new Promise<IDBDatabase>((resolve, reject) => {
           const req = indexedDB.open(DB_NAME, DB_VERSION);
-          req.onupgradeneeded = () => {
+          req.onupgradeneeded = (event) => {
             const db = req.result;
             if (!db.objectStoreNames.contains(STORE_META)) {
               db.createObjectStore(STORE_META, { keyPath: 'key' });
@@ -431,6 +438,34 @@ class VaultDatabase {
             }
             if (!db.objectStoreNames.contains(STORE_CONTENTS)) {
               db.createObjectStore(STORE_CONTENTS, { keyPath: 'docId' });
+            }
+            if (!db.objectStoreNames.contains(STORE_SEARCH)) {
+              db.createObjectStore(STORE_SEARCH, { keyPath: 'docId' });
+            }
+
+            // v1 -> v2 migration: populate lightweight search_index from existing contents without losing data.
+            const upgradeTx = req.transaction;
+            if (
+              event.oldVersion > 0 &&
+              event.oldVersion < 2 &&
+              upgradeTx &&
+              db.objectStoreNames.contains(STORE_CONTENTS)
+            ) {
+              const contentStore = upgradeTx.objectStore(STORE_CONTENTS);
+              const searchStore = upgradeTx.objectStore(STORE_SEARCH);
+              const cursorReq = contentStore.openCursor();
+              cursorReq.onsuccess = () => {
+                const cursor = cursorReq.result;
+                if (!cursor) return;
+                const val = cursor.value as HtmlContentRecord;
+                if (val && typeof val.docId === 'string') {
+                  searchStore.put({
+                    docId: val.docId,
+                    searchText: typeof val.searchText === 'string' ? val.searchText : '',
+                  } satisfies SearchIndexEntry);
+                }
+                cursor.continue();
+              };
             }
           };
           req.onsuccess = () => resolve(req.result);
@@ -479,22 +514,29 @@ class VaultDatabase {
       if (this.mem) {
         seed.categories.forEach((c) => this.mem!.categories.set(c.id, c));
         seed.docs.forEach((d) => this.mem!.documents.set(d.id, d));
-        seed.contents.forEach((c) => this.mem!.contents.set(c.docId, c));
+        seed.contents.forEach((c) => {
+          this.mem!.contents.set(c.docId, c);
+          this.mem!.searchIndex.set(c.docId, c.searchText);
+        });
         this.mem.meta.set('settings', DEFAULT_SETTINGS);
         this.mem.meta.set('seeded', true);
         return;
       }
       const tx = this.db!.transaction(
-        [STORE_CATEGORIES, STORE_DOCUMENTS, STORE_CONTENTS, STORE_BINDINGS, STORE_META],
+        [STORE_CATEGORIES, STORE_DOCUMENTS, STORE_CONTENTS, STORE_SEARCH, STORE_BINDINGS, STORE_META],
         'readwrite'
       );
       const catStore = tx.objectStore(STORE_CATEGORIES);
       const docStore = tx.objectStore(STORE_DOCUMENTS);
       const contentStore = tx.objectStore(STORE_CONTENTS);
+      const searchStore = tx.objectStore(STORE_SEARCH);
       const metaStore = tx.objectStore(STORE_META);
       seed.categories.forEach((c) => catStore.put(c));
       seed.docs.forEach((d) => docStore.put(d));
-      seed.contents.forEach((c) => contentStore.put(c));
+      seed.contents.forEach((c) => {
+        contentStore.put(c);
+        searchStore.put({ docId: c.docId, searchText: c.searchText } satisfies SearchIndexEntry);
+      });
       metaStore.put({ key: 'settings', value: DEFAULT_SETTINGS });
       metaStore.put({ key: 'seeded', value: true });
       await idbTxDone(tx);
@@ -510,41 +552,39 @@ class VaultDatabase {
     let categories: Category[];
     let bindings: AiConversationBinding[];
     let rawSettings: Partial<AppSettings> | undefined;
-    let contents: HtmlContentRecord[];
+    const contentMap = new Map<string, string>();
 
     if (this.mem) {
       docs = Array.from(this.mem.documents.values());
       categories = Array.from(this.mem.categories.values());
       bindings = Array.from(this.mem.bindings.values());
       rawSettings = this.mem.meta.get('settings') as Partial<AppSettings> | undefined;
-      contents = Array.from(this.mem.contents.values());
+      this.mem.searchIndex.forEach((text, docId) => contentMap.set(docId, text));
     } else {
+      // Cold start reads only lightweight search_index, never STORE_CONTENTS.getAll().
       const tx = this.db!.transaction(
-        [STORE_DOCUMENTS, STORE_CATEGORIES, STORE_BINDINGS, STORE_CONTENTS, STORE_META],
+        [STORE_DOCUMENTS, STORE_CATEGORIES, STORE_BINDINGS, STORE_SEARCH, STORE_META],
         'readonly'
       );
-      const [d, c, b, ct, s] = await Promise.all([
+      const [d, c, b, searchEntries, s] = await Promise.all([
         idbRequest<HtmlDocument[]>(tx.objectStore(STORE_DOCUMENTS).getAll()),
         idbRequest<Category[]>(tx.objectStore(STORE_CATEGORIES).getAll()),
         idbRequest<AiConversationBinding[]>(tx.objectStore(STORE_BINDINGS).getAll()),
-        idbRequest<HtmlContentRecord[]>(tx.objectStore(STORE_CONTENTS).getAll()),
+        idbRequest<SearchIndexEntry[]>(tx.objectStore(STORE_SEARCH).getAll()),
         idbRequest<MetaEntry<Partial<AppSettings>> | undefined>(tx.objectStore(STORE_META).get('settings')),
       ]);
       docs = d;
       categories = c;
       bindings = b;
-      contents = ct;
       rawSettings = s?.value;
+      for (let i = 0; i < searchEntries.length; i++) {
+        contentMap.set(searchEntries[i].docId, searchEntries[i].searchText);
+      }
     }
 
     const ensuredCategories = ensureInboxCategory(categories).sort((a, b) => a.sortOrder - b.sortOrder);
     docs.sort((a, b) => b.updatedAt - a.updatedAt);
     bindings.sort((a, b) => b.updatedAt - a.updatedAt);
-
-    const contentMap = new Map<string, string>();
-    for (const item of contents) {
-      contentMap.set(item.docId, item.searchText);
-    }
 
     return {
       docs,
@@ -560,11 +600,16 @@ class VaultDatabase {
     if (this.mem) {
       this.mem.documents.set(doc.id, doc);
       this.mem.contents.set(content.docId, content);
+      this.mem.searchIndex.set(content.docId, content.searchText);
       return;
     }
-    const tx = this.db!.transaction([STORE_DOCUMENTS, STORE_CONTENTS], 'readwrite');
+    const tx = this.db!.transaction([STORE_DOCUMENTS, STORE_CONTENTS, STORE_SEARCH], 'readwrite');
     tx.objectStore(STORE_DOCUMENTS).put(doc);
     tx.objectStore(STORE_CONTENTS).put(content);
+    tx.objectStore(STORE_SEARCH).put({
+      docId: content.docId,
+      searchText: content.searchText,
+    } satisfies SearchIndexEntry);
     await idbTxDone(tx);
   }
 
@@ -594,11 +639,13 @@ class VaultDatabase {
     if (this.mem) {
       this.mem.documents.delete(docId);
       this.mem.contents.delete(docId);
+      this.mem.searchIndex.delete(docId);
       return;
     }
-    const tx = this.db!.transaction([STORE_DOCUMENTS, STORE_CONTENTS], 'readwrite');
+    const tx = this.db!.transaction([STORE_DOCUMENTS, STORE_CONTENTS, STORE_SEARCH], 'readwrite');
     tx.objectStore(STORE_DOCUMENTS).delete(docId);
     tx.objectStore(STORE_CONTENTS).delete(docId);
+    tx.objectStore(STORE_SEARCH).delete(docId);
     await idbTxDone(tx);
   }
 
@@ -766,24 +813,29 @@ class VaultDatabase {
         this.mem.bindings.clear();
         this.mem.documents.clear();
         this.mem.contents.clear();
+        this.mem.searchIndex.clear();
       }
       catsToWrite.forEach((c) => this.mem!.categories.set(c.id, c));
       validBindings.forEach((b) => this.mem!.bindings.set(b.id, b));
       validDocs.forEach((d) => this.mem!.documents.set(d.id, d));
-      contentById.forEach((ct) => this.mem!.contents.set(ct.docId, ct));
+      contentById.forEach((ct) => {
+        this.mem!.contents.set(ct.docId, ct);
+        this.mem!.searchIndex.set(ct.docId, ct.searchText);
+      });
       if (nextSettings) {
         this.mem.meta.set('settings', nextSettings);
       }
       this.mem.meta.set('seeded', true);
     } else {
       const tx = this.db!.transaction(
-        [STORE_CATEGORIES, STORE_BINDINGS, STORE_DOCUMENTS, STORE_CONTENTS, STORE_META],
+        [STORE_CATEGORIES, STORE_BINDINGS, STORE_DOCUMENTS, STORE_CONTENTS, STORE_SEARCH, STORE_META],
         'readwrite'
       );
       const catStore = tx.objectStore(STORE_CATEGORIES);
       const bindStore = tx.objectStore(STORE_BINDINGS);
       const docStore = tx.objectStore(STORE_DOCUMENTS);
       const contentStore = tx.objectStore(STORE_CONTENTS);
+      const searchStore = tx.objectStore(STORE_SEARCH);
       const metaStore = tx.objectStore(STORE_META);
 
       if (mode === 'replace') {
@@ -791,11 +843,15 @@ class VaultDatabase {
         bindStore.clear();
         docStore.clear();
         contentStore.clear();
+        searchStore.clear();
       }
       catsToWrite.forEach((c) => catStore.put(c));
       validBindings.forEach((b) => bindStore.put(b));
       validDocs.forEach((d) => docStore.put(d));
-      contentById.forEach((ct) => contentStore.put(ct));
+      contentById.forEach((ct) => {
+        contentStore.put(ct);
+        searchStore.put({ docId: ct.docId, searchText: ct.searchText } satisfies SearchIndexEntry);
+      });
       if (nextSettings) {
         metaStore.put({ key: 'settings', value: nextSettings });
       }

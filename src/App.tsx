@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useEffect } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { FileUp } from 'lucide-react';
 import { useAppController } from './core/useAppController';
 
 const ZenThemeShell = lazy(() =>
@@ -32,6 +33,8 @@ const ShellFallback: React.FC = () => (
 export const App: React.FC = () => {
   const controller = useAppController();
   const { scheme, colorMode } = controller.state.settings;
+  const [draggingFile, setDraggingFile] = useState(false);
+  const dragCounterRef = useRef(0);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -42,6 +45,55 @@ export const App: React.FC = () => {
       metaTheme.setAttribute('content', colorMode === 'dark' ? '#0e0e10' : '#ffffff');
     }
   }, [scheme, colorMode]);
+
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) =>
+      Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragCounterRef.current += 1;
+      setDraggingFile(true);
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+      if (dragCounterRef.current === 0) setDraggingFile(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      dragCounterRef.current = 0;
+      setDraggingFile(false);
+      const files = e.dataTransfer?.files;
+      if (!files || files.length === 0) return;
+      e.preventDefault();
+      void controller.actions.importLocalFiles(files);
+    };
+
+    const resetDrag = () => {
+      dragCounterRef.current = 0;
+      setDraggingFile(false);
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    window.addEventListener('dragend', resetDrag);
+    window.addEventListener('blur', resetDrag);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+      window.removeEventListener('dragend', resetDrag);
+      window.removeEventListener('blur', resetDrag);
+    };
+  }, [controller.actions]);
 
   return (
     <div
@@ -60,6 +112,38 @@ export const App: React.FC = () => {
         {controller.state.backupModalOpen && <BackupModal controller={controller} />}
         {controller.state.guideModalOpen && <SettingsAndGuideModal controller={controller} />}
       </Suspense>
+
+      {draggingFile && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/35 p-6"
+          onDragOver={(e) => {
+            e.preventDefault();
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            dragCounterRef.current = 0;
+            setDraggingFile(false);
+            if (e.dataTransfer.files?.length) {
+              void controller.actions.importLocalFiles(e.dataTransfer.files);
+            }
+          }}
+        >
+          <div
+            className="pointer-events-none flex flex-col items-center gap-2 rounded-2xl border border-dashed px-10 py-8 text-center shadow-2xl"
+            style={{
+              backgroundColor: 'var(--hv-surface)',
+              borderColor: 'var(--hv-border)',
+              color: 'var(--hv-text)',
+            }}
+          >
+            <FileUp className="h-7 w-7 opacity-70" />
+            <div className="text-sm font-semibold">松开即可保存并打开 HTML</div>
+            <div className="text-xs" style={{ color: 'var(--hv-text-muted)' }}>
+              支持 .html / .htm / .mhtml / .svg（自动识别编码）
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -476,17 +476,23 @@ describe('normalizeHtmlForSandbox - safety, shims, tags & cover metadata', () =>
 
     expect(csp).not.toMatch(/frame-ancestors/i);
     expect(csp).toContain('worker-src blob:');
+    expect(csp).toContain("worker-src blob: 'self'");
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).toContain("style-src 'unsafe-inline' data: blob: 'self'");
+    expect(csp).toContain("img-src 'self' data: blob:");
+    expect(csp).toContain("font-src 'self' data: blob:");
+    expect(csp).toContain("media-src 'self' data: blob:");
     expect(csp).toContain("'wasm-unsafe-eval'");
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("connect-src 'none'");
-    expect(csp).toContain("style-src 'unsafe-inline' data: blob:");
     expect(csp).toContain("form-action 'none'");
     expect(csp).toContain("base-uri 'none'");
 
     const compat = normalizeHtmlForSandbox(raw, { securityMode: 'compatible' });
     const compatCsp = /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i.exec(compat.normalizedHtml)![1];
     expect(compatCsp).not.toMatch(/frame-ancestors/i);
-    expect(compatCsp).toContain('worker-src blob:');
+    expect(compatCsp).toContain("worker-src blob: 'self'");
+    expect(compatCsp).toContain("script-src 'self'");
     expect(compatCsp).toContain("'wasm-unsafe-eval'");
     expect(compatCsp).toContain('frame-src');
     expect(compatCsp).toContain('child-src');
@@ -494,7 +500,27 @@ describe('normalizeHtmlForSandbox - safety, shims, tags & cover metadata', () =>
     expect(compatCsp).toContain("base-uri https: http: 'self'");
   });
 
-  it('injects full sandbox runtime shim (storage, cookie, history, window.open, clipboard copy) and hv:link-click', () => {
+  it('strips residual CSP and refresh meta tags from real <head> while preserving them inside <script> strings', () => {
+    const raw = `<!doctype html><html><head>
+      <title>SavedPage</title>
+      <meta http-equiv="Content-Security-Policy" content="script-src 'nonce-xyz'">
+      <meta http-equiv="refresh" content="0;url=https://evil.test">
+      <script>
+        var sampleCsp = '<meta http-equiv="Content-Security-Policy" content="script-src \\'nonce-xyz\\'">';
+        var sampleRefresh = '<meta http-equiv="refresh" content="0;url=https://evil.test">';
+      </script>
+    </head><body><p>ok</p></body></html>`;
+
+    const res = normalizeHtmlForSandbox(raw, { securityMode: 'compatible' });
+    expect(res.normalizedHtml.match(/http-equiv="Content-Security-Policy"/gi)?.length).toBe(2); // 1 injected + 1 inside <script>
+    expect(res.normalizedHtml).toContain("var sampleCsp = '<meta http-equiv=\"Content-Security-Policy\" content=\"script-src \\'nonce-xyz\\'\">';");
+    expect(res.normalizedHtml).toContain("var sampleRefresh = '<meta http-equiv=\"refresh\" content=\"0;url=https://evil.test\">';");
+    // Only the script occurrence of refresh remains; the head meta tag was stripped
+    expect(res.normalizedHtml.match(/http-equiv="refresh"/gi)?.length).toBe(1);
+    expect(res.normalizedHtml.match(/nonce-xyz/gi)?.length).toBe(1);
+  });
+
+  it('injects full sandbox runtime shim (storage, cookie, history, window.open, clipboard, reader bridges)', () => {
     const raw = '<div>fragment content</div>';
     const res = normalizeHtmlForSandbox(raw, { securityMode: 'strict-offline', titleFallback: '片段' });
 
@@ -511,6 +537,14 @@ describe('normalizeHtmlForSandbox - safety, shims, tags & cover metadata', () =>
     expect(res.normalizedHtml).toContain("type:'hv:link-click'");
     expect(res.normalizedHtml).toContain("type:'hv:copy-text'");
     expect(res.normalizedHtml).toContain("execCommand('copy')");
+    expect(res.normalizedHtml).toContain('hv:find');
+    expect(res.normalizedHtml).toContain('hv:find-result');
+    expect(res.normalizedHtml).toContain('hv:set-zoom');
+    expect(res.normalizedHtml).toContain('hv:set-night-filter');
+    expect(res.normalizedHtml).toContain('data-hv-night');
+    expect(res.normalizedHtml).toContain('securitypolicyviolation');
+    expect(res.normalizedHtml).toContain('hv:csp-blocked');
+    expect(res.normalizedHtml).toContain('ev.source!==window.parent');
     expect(res.normalizedHtml).toContain('window.parent.postMessage');
   });
 
