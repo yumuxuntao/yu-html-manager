@@ -1,0 +1,34 @@
+{
+  "name": "HTML Vault 随身 HTML 管理器",
+  "short_name": "HTML Vault",
+  "description": "接收并永久保存来自各大 AI 应用、浏览器与文件管理器的 HTML，支持 AI 对话自动归类绑定。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0f172a",
+  "file_handlers": [
+    {
+      "action": "/",
+      "accept": {
+        "text/html": [".html", ".htm", ".xhtml"],
+        "multipart/related": [".mhtml", ".mht"]
+      }
+    }
+  ],
+  "share_target": {
+    "action": "/?share-target=1",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [
+        {
+          "name": "html",
+          "accept": ["text/html", ".html", ".htm", "text/plain", "multipart/related", ".mhtml"]
+        }
+      ]
+    }
+  }
+}
