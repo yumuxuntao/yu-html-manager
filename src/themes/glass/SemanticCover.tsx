@@ -1,68 +1,56 @@
 import React from 'react';
 import { Star } from 'lucide-react';
 import type { HtmlDocument, SemanticCoverMeta } from '../../core/types';
-import { hexToRgba } from './format';
 
 interface SemanticCoverProps {
   cover: SemanticCoverMeta;
   title: string;
-  aspect?: 'hero' | 'card' | 'mini';
+  aspect?: 'card' | 'mini';
   starred?: boolean;
-  className?: string;
 }
 
 /**
- * Pure CSS semantic cover derived from HtmlDocument metadata.
- * ZERO live iframes, ZERO cross-origin screenshots — locked 120fps on Android WebView.
+ * Calm monochrome miniature HTML preview rendered with pure CSS.
+ * Zero live iframes, zero cross-origin screenshots, restrained Orca palette.
  */
 export const SemanticCover: React.FC<SemanticCoverProps> = ({
   cover,
   title,
   aspect = 'card',
   starred = false,
-  className = '',
 }) => {
-  const accent = cover.accentColor || '#4F46E5';
-  const isDark = cover.bgTone === 'dark';
-  const isTinted = cover.bgTone === 'tinted';
+  const isDarkDoc = cover.bgTone === 'dark';
+  const heading = (cover.heading || title).slice(0, 22);
 
-  const bgStyle: React.CSSProperties = isDark
+  const canvasStyle: React.CSSProperties = isDarkDoc
     ? {
-        background: `linear-gradient(145deg, #131b2e 0%, #0f172a 55%, ${hexToRgba(accent, 0.34)} 100%)`,
-        color: '#f1f5f9',
+        background: '#18181b',
+        color: '#f4f4f6',
+        borderColor: '#27272c',
       }
-    : isTinted
-      ? {
-          background: `linear-gradient(145deg, ${hexToRgba(accent, 0.16)} 0%, ${hexToRgba(accent, 0.06)} 60%, #f8fafc 100%)`,
-          color: '#0f172a',
-        }
-      : {
-          background: `linear-gradient(150deg, #ffffff 0%, ${hexToRgba(accent, 0.09)} 100%)`,
-          color: '#0f172a',
-        };
+    : {
+        background: 'var(--sg-bg-subtle)',
+        color: 'var(--sg-text)',
+        borderColor: 'var(--sg-border)',
+      };
 
-  const blockBg = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.05)';
-  const lineBg = isDark ? 'rgba(255,255,255,0.18)' : 'rgba(15,23,42,0.12)';
-  const lineMuted = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.07)';
-  const primaryFeature = cover.features[0];
-  const heading = (cover.heading || title).slice(0, aspect === 'hero' ? 28 : 18);
+  const blockBg = isDarkDoc ? 'rgba(255,255,255,0.07)' : 'var(--sg-surface)';
+  const lineStrong = isDarkDoc ? 'rgba(255,255,255,0.22)' : 'rgba(17,17,19,0.16)';
+  const lineSoft = isDarkDoc ? 'rgba(255,255,255,0.10)' : 'rgba(17,17,19,0.08)';
+  const barStrong = isDarkDoc ? 'rgba(244,244,246,0.72)' : 'rgba(24,24,27,0.68)';
+  const barMid = isDarkDoc ? 'rgba(244,244,246,0.34)' : 'rgba(24,24,27,0.26)';
+  const barLight = isDarkDoc ? 'rgba(244,244,246,0.16)' : 'rgba(24,24,27,0.12)';
 
   if (aspect === 'mini') {
     return (
       <div
-        className={`relative flex h-full w-full flex-col justify-between overflow-hidden rounded-[10px] p-1.5 ${className}`}
-        style={{
-          ...bgStyle,
-          border: `1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)'}`,
-        }}
+        className="flex h-full w-full flex-col justify-between overflow-hidden rounded-[6px] border p-1.5"
+        style={canvasStyle}
       >
-        <div
-          className="h-1.5 w-8 rounded-full"
-          style={{ background: hexToRgba(accent, 0.72) }}
-        />
+        <div className="h-1 w-6 rounded-full" style={{ background: barStrong }} />
         <div className="space-y-1">
-          <div className="h-1 w-full rounded-full" style={{ background: lineBg }} />
-          <div className="h-1 w-3/4 rounded-full" style={{ background: lineMuted }} />
+          <div className="h-1 w-full rounded-full" style={{ background: lineStrong }} />
+          <div className="h-1 w-2/3 rounded-full" style={{ background: lineSoft }} />
         </div>
       </div>
     );
@@ -70,192 +58,125 @@ export const SemanticCover: React.FC<SemanticCoverProps> = ({
 
   return (
     <div
-      className={`relative flex w-full flex-col justify-between overflow-hidden rounded-[14px] ${
-        aspect === 'hero' ? 'aspect-[16/9] p-3.5' : 'aspect-[4/3] p-2.5'
-      } ${className}`}
-      style={{
-        ...bgStyle,
-        border: `1px solid ${isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.06)'}`,
-      }}
+      className="relative flex aspect-[16/10] w-full flex-col justify-between overflow-hidden rounded-[8px] border p-2.5"
+      style={canvasStyle}
     >
-      {/* Top micro chrome */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1">
-          <span className="h-1.5 w-1.5 rounded-full" style={{ background: hexToRgba(accent, 0.85) }} />
-          <span className="h-1.5 w-1.5 rounded-full" style={{ background: lineBg }} />
-          <span className="h-1.5 w-1.5 rounded-full" style={{ background: lineMuted }} />
-        </div>
-        <div className="flex items-center gap-1">
-          {starred && (
-            <span
-              className="flex h-4 w-4 items-center justify-center rounded-full"
-              style={{ background: 'rgba(245, 158, 11, 0.18)', color: '#f59e0b' }}
-            >
-              <Star className="h-2.5 w-2.5 fill-current" />
-            </span>
-          )}
-          {primaryFeature && (
-            <span
-              className="rounded-[7px] px-1.5 py-0.5 text-[9px] font-semibold tracking-tight"
-              style={{
-                background: isDark ? hexToRgba(accent, 0.28) : hexToRgba(accent, 0.14),
-                color: isDark ? '#e0e7ff' : accent,
-              }}
-            >
-              {primaryFeature}
-            </span>
-          )}
-        </div>
+        <span className="truncate text-[10.5px] font-medium opacity-75">{heading}</span>
+        {starred && <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />}
       </div>
 
-      {/* Layout skeleton driven by cover.layoutHint */}
-      <div className="my-auto flex flex-col gap-1.5 py-1.5">
-        <div
-          className={`truncate font-semibold tracking-tight ${
-            aspect === 'hero' ? 'text-[15px]' : 'text-[11px]'
-          }`}
-        >
-          {heading}
-        </div>
-
+      <div className="mt-2 flex-1">
         {cover.layoutHint === 'dashboard' && (
-          <div className={`grid grid-cols-3 gap-1.5 ${aspect === 'hero' ? 'mt-1' : ''}`}>
+          <div className="grid h-full grid-cols-3 gap-1.5">
             <div
-              className="col-span-2 flex items-end gap-1 rounded-lg p-1.5"
-              style={{ background: blockBg, height: aspect === 'hero' ? 56 : 36 }}
+              className="col-span-2 flex items-end gap-1 rounded-[5px] border p-1.5"
+              style={{ background: blockBg, borderColor: lineSoft }}
             >
-              {[38, 66, 52, 86, 62, 94].map((h, i) => (
+              {[34, 58, 44, 78, 56, 92].map((h, i) => (
                 <span
                   key={i}
-                  className="flex-1 rounded-t-[3px]"
+                  className="flex-1 rounded-t-[2px]"
                   style={{
                     height: `${h}%`,
-                    background:
-                      i === 5
-                        ? accent
-                        : i >= 3
-                          ? hexToRgba(accent, 0.6)
-                          : hexToRgba(accent, 0.28),
+                    background: i === 5 ? barStrong : i >= 3 ? barMid : barLight,
                   }}
                 />
               ))}
             </div>
-            <div className="flex flex-col justify-between gap-1">
+            <div className="flex flex-col gap-1.5">
               <div
-                className="flex-1 rounded-lg"
-                style={{ background: hexToRgba(accent, isDark ? 0.25 : 0.15) }}
+                className="flex-1 rounded-[5px] border"
+                style={{ background: blockBg, borderColor: lineSoft }}
               />
-              <div className="flex-1 rounded-lg" style={{ background: blockBg }} />
+              <div
+                className="flex-1 rounded-[5px] border"
+                style={{ background: blockBg, borderColor: lineSoft }}
+              />
             </div>
           </div>
         )}
 
         {cover.layoutHint === 'app' && (
-          <div className="space-y-1.5">
+          <div className="flex h-full flex-col justify-center gap-1.5">
             <div
-              className={`rounded-lg px-2 py-1 ${aspect === 'hero' ? 'h-8' : 'h-5'}`}
-              style={{ background: blockBg }}
+              className="h-5 rounded-[5px] border"
+              style={{ background: blockBg, borderColor: lineSoft }}
             />
             <div className="flex gap-1.5">
               <div
-                className={`flex-1 rounded-lg ${aspect === 'hero' ? 'h-9' : 'h-6'}`}
-                style={{ background: hexToRgba(accent, isDark ? 0.35 : 0.20) }}
+                className="h-6 flex-1 rounded-[5px] border"
+                style={{ background: blockBg, borderColor: lineSoft }}
               />
-              <div
-                className={`w-1/3 rounded-lg ${aspect === 'hero' ? 'h-9' : 'h-6'}`}
-                style={{ background: accent }}
-              />
+              <div className="h-6 w-1/3 rounded-[5px]" style={{ background: barStrong }} />
             </div>
           </div>
         )}
 
         {cover.layoutHint === 'slides' && (
           <div
-            className={`flex flex-col items-center justify-center gap-1 rounded-xl ${
-              aspect === 'hero' ? 'h-16' : 'h-10'
-            }`}
-            style={{ background: hexToRgba(accent, isDark ? 0.22 : 0.11) }}
+            className="flex h-full flex-col items-center justify-center gap-1.5 rounded-[5px] border"
+            style={{ background: blockBg, borderColor: lineSoft }}
           >
-            <div className="h-1.5 w-2/3 rounded-full" style={{ background: hexToRgba(accent, 0.7) }} />
-            <div className="h-1 w-1/2 rounded-full" style={{ background: lineBg }} />
+            <div className="h-1.5 w-3/5 rounded-full" style={{ background: barStrong }} />
+            <div className="h-1 w-2/5 rounded-full" style={{ background: lineSoft }} />
           </div>
         )}
 
         {cover.layoutHint === 'snippet' && (
           <div
-            className={`flex flex-col justify-center gap-1 rounded-lg p-1.5 font-mono ${
-              aspect === 'hero' ? 'h-16' : 'h-10'
-            }`}
-            style={{ background: isDark ? 'rgba(0,0,0,0.28)' : 'rgba(15,23,42,0.06)' }}
+            className="flex h-full flex-col justify-center gap-1.5 rounded-[5px] border p-2"
+            style={{ background: blockBg, borderColor: lineSoft }}
           >
-            <div className="h-1 w-4/5 rounded-full" style={{ background: hexToRgba(accent, 0.75) }} />
-            <div className="h-1 w-3/5 rounded-full" style={{ background: lineBg }} />
-            <div className="h-1 w-2/3 rounded-full" style={{ background: lineMuted }} />
+            <div className="h-1 w-4/5 rounded-full" style={{ background: barMid }} />
+            <div className="h-1 w-3/5 rounded-full" style={{ background: lineStrong }} />
+            <div className="h-1 w-2/3 rounded-full" style={{ background: lineSoft }} />
           </div>
         )}
 
         {cover.layoutHint === 'article' && (
-          <div className="space-y-1.5">
-            {aspect === 'hero' && cover.summary && (
-              <p className="line-clamp-2 text-[11px] leading-snug opacity-70">{cover.summary}</p>
-            )}
-            <div className="h-1.5 w-full rounded-full" style={{ background: lineBg }} />
-            <div className="h-1.5 w-11/12 rounded-full" style={{ background: lineMuted }} />
-            <div className="h-1.5 w-2/3 rounded-full" style={{ background: lineMuted }} />
+          <div className="flex h-full flex-col justify-center gap-1.5">
+            <div className="h-1.5 w-4/5 rounded-full" style={{ background: lineStrong }} />
+            <div className="h-1.5 w-full rounded-full" style={{ background: lineSoft }} />
+            <div className="h-1.5 w-11/12 rounded-full" style={{ background: lineSoft }} />
+            <div className="h-1.5 w-3/5 rounded-full" style={{ background: lineSoft }} />
           </div>
         )}
-      </div>
-
-      {/* Bottom feature dot strip */}
-      <div className="flex items-center gap-1 overflow-hidden">
-        {cover.features.slice(0, aspect === 'hero' ? 4 : 2).map((feat) => (
-          <span
-            key={feat}
-            className="truncate rounded-full px-1.5 py-0.5 text-[8.5px] font-medium"
-            style={{ background: blockBg, opacity: 0.85 }}
-          >
-            {feat}
-          </span>
-        ))}
       </div>
     </div>
   );
 };
 
-interface StackedFanPreviewProps {
+interface StackedPreviewProps {
   docs: HtmlDocument[];
-  color: string;
 }
 
-/** 3-card layered fan thumbnail preview for the Spaces (Categories) tab. */
-export const StackedFanPreview: React.FC<StackedFanPreviewProps> = ({ docs, color }) => {
+export const StackedPreview: React.FC<StackedPreviewProps> = ({ docs }) => {
   if (docs.length === 0) {
     return (
       <div
-        className="flex h-16 w-full items-center justify-center rounded-xl border border-dashed text-[10px]"
-        style={{ borderColor: hexToRgba(color, 0.35), color: 'var(--sg-text-muted)' }}
+        className="flex h-16 w-full items-center justify-center rounded-[8px] border border-dashed text-[11px]"
+        style={{ borderColor: 'var(--sg-border)', color: 'var(--sg-text-muted)' }}
       >
         暂无文档
       </div>
     );
   }
 
-  const slots = docs.slice(0, 3);
   return (
-    <div className="relative h-16 w-full">
-      {slots[2] && (
-        <div className="absolute right-0 bottom-0 h-12 w-3/5 origin-bottom-right rotate-6 opacity-75">
-          <SemanticCover cover={slots[2].cover} title={slots[2].title} aspect="mini" />
-        </div>
-      )}
-      {slots[1] && (
-        <div className="absolute bottom-0 left-0 h-12 w-3/5 origin-bottom-left -rotate-6 opacity-85">
-          <SemanticCover cover={slots[1].cover} title={slots[1].title} aspect="mini" />
-        </div>
-      )}
-      <div className="absolute inset-x-0 bottom-0 mx-auto h-14 w-3/4 shadow-md">
-        <SemanticCover cover={slots[0].cover} title={slots[0].title} aspect="mini" />
-      </div>
+    <div className="grid h-16 w-full grid-cols-3 gap-1.5">
+      {[0, 1, 2].map((idx) => {
+        const doc = docs[idx];
+        return doc ? (
+          <SemanticCover key={doc.id} cover={doc.cover} title={doc.title} aspect="mini" />
+        ) : (
+          <div
+            key={idx}
+            className="rounded-[6px] border"
+            style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
+          />
+        );
+      })}
     </div>
   );
 };

@@ -4,36 +4,34 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Document Sheet -->
+    <!-- Minimalist crisp white sheet -->
     <path
-        android:fillColor="#F7F5F0"
+        android:fillColor="#FAFAFA"
         android:pathData="M34,25 H62 L75,38 V78 C75,81.3 72.3,84 69,84 H34 C30.7,84 28,81.3 28,78 V31 C28,27.7 30.7,25 34,25 Z" />
-    <!-- Folded Corner -->
+    <!-- Folded corner -->
     <path
-        android:fillColor="#C5DDD5"
+        android:fillColor="#D4D4D8"
         android:pathData="M62,25 V35 C62,36.7 63.3,38 65,38 H75 Z" />
-    <!-- Bookmark Ribbon -->
+    <!-- Active green dot -->
     <path
-        android:fillColor="#2F7D66"
-        android:pathData="M37,25 H46 V38 L41.5,34.5 L37,38 Z" />
-    <!-- Left Angle Bracket < -->
+        android:fillColor="#10B981"
+        android:pathData="M39,34 m-3.2,0 a3.2,3.2 0 1,0 6.4,0 a3.2,3.2 0 1,0 -6.4,0" />
+    <!-- Crisp </> mark -->
     <path
         android:pathData="M45,52 L37,59 L45,66"
-        android:strokeColor="#1E4D40"
-        android:strokeWidth="4.2"
+        android:strokeColor="#141416"
+        android:strokeWidth="4.4"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
-    <!-- Right Angle Bracket > -->
     <path
-        android:pathData="M60,52 L68,59 L60,66"
-        android:strokeColor="#1E4D40"
-        android:strokeWidth="4.2"
+        android:pathData="M59,52 L67,59 L59,66"
+        android:strokeColor="#141416"
+        android:strokeWidth="4.4"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
-    <!-- Slash / -->
     <path
-        android:pathData="M55,49 L50,69"
-        android:strokeColor="#357F6B"
-        android:strokeWidth="3.8"
+        android:pathData="M54,49 L50,69"
+        android:strokeColor="#52525B"
+        android:strokeWidth="3.6"
         android:strokeLineCap="round" />
 </vector>

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Check, Info, Shield, X } from 'lucide-react';
+import { AlertCircle, Check, Info, X } from 'lucide-react';
 import { INBOX_CATEGORY_ID, getAppDescriptor } from '../../core/binding/aiRegistry';
 import type { AppController, BindingLevel, HtmlDocument } from '../../core/types';
 import { AiBadge } from './components/AiBadge';
@@ -32,13 +32,14 @@ export const IncomingClassifySheet: React.FC<IncomingClassifySheetProps> = ({ co
     const defaultCat =
       doc && doc.categoryId !== INBOX_CATEGORY_ID ? doc.categoryId : firstUserCat;
     const isRelayed = Boolean(prompt.fingerprint.relayAppId);
-    const isUnknown = prompt.fingerprint.appId === 'unknown' || prompt.fingerprint.appId === 'manual';
+    const isUnknown =
+      prompt.fingerprint.appId === 'unknown' || prompt.fingerprint.appId === 'manual';
 
     setCategoryId(defaultCat);
     setLabel(prompt.suggestedLabel || prompt.fingerprint.conversationTitle || '');
     setKeywordsText(prompt.fingerprint.keywords.slice(0, 3).join(', '));
 
-    // Safety guard (Neon P0): never default-bind L3 for relayed or low-confidence sources.
+    // Never default-bind L3 for relayed or low-confidence sources.
     if (isRelayed || isUnknown) {
       setCreateBinding(Boolean(prompt.fingerprint.conversationKey));
       setLevel(prompt.fingerprint.conversationKey ? 'L1' : 'L2');
@@ -46,7 +47,7 @@ export const IncomingClassifySheet: React.FC<IncomingClassifySheetProps> = ({ co
       setCreateBinding(prompt.fingerprint.confidence !== 'low');
       setLevel(prompt.suggestedLevel);
     }
-    // Intentionally depend only on prompt.docId so creating a category inline won't reset selection.
+    // Intentionally depend only on prompt.docId so inline category creation won't reset selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prompt?.docId]);
 
@@ -90,47 +91,44 @@ export const IncomingClassifySheet: React.FC<IncomingClassifySheetProps> = ({ co
       onClick={actions.dismissPendingClassify}
     >
       <div
-        className="bento-sheet-in flex max-h-[82dvh] w-full max-w-lg flex-col rounded-t-[12px] border-t"
+        className="bento-sheet-in flex max-h-[82dvh] w-full max-w-lg flex-col rounded-t-[14px] border-t"
         style={{
           backgroundColor: 'var(--bento-surface)',
-          borderColor: 'var(--bento-border-strong)',
+          borderColor: 'var(--bento-border)',
           boxShadow: 'var(--bento-shadow-sheet)',
           color: 'var(--bento-text)',
-          paddingBottom: 'calc(14px + var(--hv-safe-bottom))',
+          paddingBottom: 'calc(16px + var(--hv-safe-bottom))',
         }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div
-          className="flex items-center justify-between border-b px-3.5 py-2.5"
+          className="flex items-start justify-between gap-2 border-b px-4 py-3"
           style={{ borderColor: 'var(--bento-border)' }}
         >
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{ backgroundColor: 'var(--bento-live)' }}
-              />
-              <span className="truncate text-[13px] font-semibold">
-                已永久保存至未分类 · 选择归类
+            <div className="truncate text-[14px] font-semibold">
+              {doc ? doc.title : '选择保存分类'}
+            </div>
+            <div
+              className="mt-0.5 flex items-center gap-1.5 text-[12px]"
+              style={{ color: 'var(--bento-text-muted)' }}
+            >
+              <AiBadge appId={fp.appId} size="xs" />
+              <span className="truncate">
+                来自 {app.name}
+                {relayApp ? `（经 ${relayApp.name} 转发）` : ''}
+                {doc ? ` · ${formatBytes(doc.sizeBytes)}` : ''}
+                {prompt.isVersionUpdate && doc ? ` · 更新为第 ${doc.version} 版` : ''}
+                {prompt.isDuplicate ? ' · 已有相同内容' : ''}
               </span>
             </div>
-            {doc && (
-              <div
-                className="bento-mono mt-0.5 truncate text-[10.5px]"
-                style={{ color: 'var(--bento-text-muted)' }}
-              >
-                {doc.title} · {doc.encoding.toUpperCase()} · {formatBytes(doc.sizeBytes)}
-                {prompt.isVersionUpdate ? ` · v${doc.version} 更新` : ''}
-                {prompt.isDuplicate ? ' · 内容已存在' : ''}
-              </div>
-            )}
           </div>
           <button
             type="button"
-            aria-label="暂存未分类并关闭"
+            aria-label="暂存未分类"
             onClick={actions.dismissPendingClassify}
-            className="rounded-[6px] p-1.5"
+            className="rounded-[6px] p-1"
             style={{ color: 'var(--bento-text-muted)' }}
           >
             <X className="h-4 w-4" />
@@ -138,58 +136,10 @@ export const IncomingClassifySheet: React.FC<IncomingClassifySheetProps> = ({ co
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-3 overflow-y-auto px-3.5 py-3">
-          {/* Detected signal tags */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span
-              className="bento-mono inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[10.5px] font-medium"
-              style={{
-                backgroundColor: 'var(--bento-surface-2)',
-                borderColor: 'var(--bento-border)',
-              }}
-            >
-              <AiBadge appId={fp.appId} size="xs" />
-              {app.name}
-            </span>
-            {relayApp && (
-              <span
-                className="bento-mono rounded-[5px] border px-1.5 py-0.5 text-[10.5px] font-medium"
-                style={{
-                  backgroundColor: 'var(--bento-warn-soft)',
-                  borderColor: 'color-mix(in srgb, var(--bento-warn) 40%, transparent)',
-                  color: 'var(--bento-warn)',
-                }}
-              >
-                经 {relayApp.name} 转发
-              </span>
-            )}
-            <span
-              className="bento-mono rounded-[5px] border px-1.5 py-0.5 text-[10.5px]"
-              style={{
-                borderColor: 'var(--bento-border)',
-                color: 'var(--bento-text-muted)',
-              }}
-            >
-              置信度 {fp.confidence}
-            </span>
-            {hasConversationKey && (
-              <span
-                className="bento-mono max-w-[160px] truncate rounded-[5px] border px-1.5 py-0.5 text-[10.5px]"
-                style={{
-                  backgroundColor: 'var(--bento-accent-soft)',
-                  borderColor: 'color-mix(in srgb, var(--bento-accent) 40%, transparent)',
-                  color: 'var(--bento-accent)',
-                }}
-              >
-                ID: {fp.conversationKey}
-              </span>
-            )}
-          </div>
-
-          {/* 2-col category grid */}
+        <div className="flex-1 space-y-3.5 overflow-y-auto px-4 py-3.5">
           <div>
-            <div className="mb-1.5 text-[11.5px] font-semibold" style={{ color: 'var(--bento-text-muted)' }}>
-              归入分类（关闭浮层将保留在「未分类」）
+            <div className="mb-2 text-[12px]" style={{ color: 'var(--bento-text-muted)' }}>
+              已先保存到未分类，请选择要归入的分类：
             </div>
             <CategoryPicker
               compact
@@ -200,15 +150,12 @@ export const IncomingClassifySheet: React.FC<IncomingClassifySheetProps> = ({ co
             />
           </div>
 
-          {/* Auto-bind toggle block */}
           {categoryId !== INBOX_CATEGORY_ID && (
             <div
-              className="space-y-2 rounded-[9px] border p-2.5"
+              className="space-y-2.5 rounded-[10px] border p-3"
               style={{
-                backgroundColor: createBinding ? 'var(--bento-accent-soft)' : 'var(--bento-surface-2)',
-                borderColor: createBinding
-                  ? 'color-mix(in srgb, var(--bento-accent) 40%, var(--bento-border))'
-                  : 'var(--bento-border)',
+                backgroundColor: 'var(--bento-surface-2)',
+                borderColor: 'var(--bento-border)',
               }}
             >
               <button
@@ -233,19 +180,19 @@ export const IncomingClassifySheet: React.FC<IncomingClassifySheetProps> = ({ co
                 >
                   {createBinding && <Check className="h-3 w-3" />}
                 </span>
-                <span className="text-[12.5px] font-semibold">
-                  绑定此 {app.name} 对话，下次自动归类免选类
+                <span className="text-[12.5px] font-medium">
+                  记住此对话，下次自动存入此分类
                 </span>
               </button>
 
               {createBinding && (
-                <div className="space-y-2 pt-0.5">
+                <div className="space-y-2">
                   <div className="grid grid-cols-3 gap-1.5">
                     {(
                       [
-                        ['L1', 'L1 精确ID', !hasConversationKey],
-                        ['L2', 'L2 关键词', false],
-                        ['L3', 'L3 置顶会话', isRelayed || isUnknown],
+                        ['L1', '精确对话', !hasConversationKey],
+                        ['L2', '标题关键词', false],
+                        ['L3', '该应用默认', isRelayed || isUnknown],
                       ] as const
                     ).map(([lvl, txt, disabled]) => (
                       <button
@@ -253,13 +200,13 @@ export const IncomingClassifySheet: React.FC<IncomingClassifySheetProps> = ({ co
                         type="button"
                         disabled={disabled}
                         onClick={() => setLevel(lvl)}
-                        className="bento-mono h-[28px] rounded-[5px] border text-[10.5px] font-bold disabled:opacity-35"
+                        className="h-[28px] rounded-[6px] border text-[11px] font-medium disabled:opacity-35"
                         style={
                           level === lvl
                             ? {
                                 backgroundColor: 'var(--bento-surface)',
                                 borderColor: 'var(--bento-accent)',
-                                color: 'var(--bento-accent)',
+                                color: 'var(--bento-text)',
                               }
                             : {
                                 backgroundColor: 'transparent',
@@ -274,21 +221,17 @@ export const IncomingClassifySheet: React.FC<IncomingClassifySheetProps> = ({ co
                   </div>
 
                   {(isRelayed || isUnknown) && (
-                    <div
-                      className="flex items-center gap-1 text-[10.5px]"
-                      style={{ color: 'var(--bento-warn)' }}
-                    >
-                      <Shield className="h-3 w-3 shrink-0" />
+                    <div className="text-[11px]" style={{ color: 'var(--bento-text-muted)' }}>
                       {isRelayed
-                        ? '中转转发文件仅允许绑定 L1/L2，防止误吞其他直连会话'
-                        : '未知或本地导入来源不支持 L3 置顶，请使用 L1/L2 规则'}
+                        ? '转发来的文件不支持设为应用默认，可使用精确对话或关键词'
+                        : '未知或本地文件不支持设为应用默认，可使用关键词匹配'}
                     </div>
                   )}
 
                   <input
                     value={label}
                     onChange={(e) => setLabel(e.target.value)}
-                    placeholder="绑定规则备注名"
+                    placeholder="备注名称（可选）"
                     className="h-[32px] w-full rounded-[6px] border px-2.5 text-[12px] outline-none"
                     style={{
                       backgroundColor: 'var(--bento-surface)',
@@ -300,7 +243,7 @@ export const IncomingClassifySheet: React.FC<IncomingClassifySheetProps> = ({ co
                     <input
                       value={keywordsText}
                       onChange={(e) => setKeywordsText(e.target.value)}
-                      placeholder="匹配关键词（逗号分隔，如：图表,日报）"
+                      placeholder="匹配关键词（逗号分隔）"
                       className="h-[32px] w-full rounded-[6px] border px-2.5 text-[12px] outline-none"
                       style={{
                         backgroundColor: 'var(--bento-surface)',
@@ -313,17 +256,14 @@ export const IncomingClassifySheet: React.FC<IncomingClassifySheetProps> = ({ co
             </div>
           )}
 
-          {/* Confirm CTA */}
           <button
             type="button"
             disabled={submitting}
             onClick={() => void handleConfirm()}
-            className="h-[44px] w-full rounded-[8px] text-[13.5px] font-semibold disabled:opacity-60"
+            className="h-[42px] w-full rounded-[8px] text-[13.5px] font-medium disabled:opacity-60"
             style={{ backgroundColor: 'var(--bento-accent)', color: 'var(--bento-accent-fg)' }}
           >
-            {createBinding && categoryId !== INBOX_CATEGORY_ID
-              ? '确认归档并绑定对话'
-              : '确认归档并继续查看'}
+            完成
           </button>
         </div>
       </div>
@@ -407,19 +347,19 @@ export const QuickBindDocSheet: React.FC<QuickBindDocSheetProps> = ({
       onClick={onClose}
     >
       <div
-        className="bento-sheet-in w-full max-w-lg space-y-3 rounded-t-[12px] border-t p-3.5"
+        className="bento-sheet-in w-full max-w-lg space-y-3 rounded-t-[14px] border-t p-4"
         style={{
           backgroundColor: 'var(--bento-surface)',
-          borderColor: 'var(--bento-border-strong)',
+          borderColor: 'var(--bento-border)',
           boxShadow: 'var(--bento-shadow-sheet)',
-          paddingBottom: 'calc(14px + var(--hv-safe-bottom))',
+          paddingBottom: 'calc(16px + var(--hv-safe-bottom))',
         }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <AiBadge appId={doc.sourceAppId} size="md" />
-            <span className="text-[13.5px] font-semibold">绑定 {app.name} 对话规则</span>
+            <span className="text-[13.5px] font-semibold">绑定 {app.name} 对话</span>
           </div>
           <button
             type="button"
@@ -434,9 +374,9 @@ export const QuickBindDocSheet: React.FC<QuickBindDocSheetProps> = ({
         <div className="grid grid-cols-3 gap-1.5">
           {(
             [
-              ['L1', 'L1 精确ID', !hasKey],
-              ['L2', 'L2 关键词', false],
-              ['L3', 'L3 置顶会话', isRelayed || isUnknown],
+              ['L1', '精确对话', !hasKey],
+              ['L2', '标题关键词', false],
+              ['L3', '该应用默认', isRelayed || isUnknown],
             ] as const
           ).map(([lvl, txt, disabled]) => (
             <button
@@ -444,13 +384,13 @@ export const QuickBindDocSheet: React.FC<QuickBindDocSheetProps> = ({
               type="button"
               disabled={disabled}
               onClick={() => setLevel(lvl)}
-              className="bento-mono h-[30px] rounded-[6px] border text-[10.5px] font-bold disabled:opacity-35"
+              className="h-[30px] rounded-[6px] border text-[11.5px] font-medium disabled:opacity-35"
               style={
                 level === lvl
                   ? {
                       backgroundColor: 'var(--bento-accent-soft)',
                       borderColor: 'var(--bento-accent)',
-                      color: 'var(--bento-accent)',
+                      color: 'var(--bento-text)',
                     }
                   : {
                       backgroundColor: 'var(--bento-surface-2)',
@@ -467,7 +407,7 @@ export const QuickBindDocSheet: React.FC<QuickBindDocSheetProps> = ({
         <input
           value={label}
           onChange={(e) => setLabel(e.target.value)}
-          placeholder="规则备注名"
+          placeholder="备注名称（可选）"
           className="h-[34px] w-full rounded-[6px] border px-2.5 text-[12.5px] outline-none"
           style={{ backgroundColor: 'var(--bento-surface-2)', borderColor: 'var(--bento-border)' }}
         />
@@ -476,7 +416,7 @@ export const QuickBindDocSheet: React.FC<QuickBindDocSheetProps> = ({
           <input
             value={keywordsText}
             onChange={(e) => setKeywordsText(e.target.value)}
-            placeholder="标题关键词（逗号分隔）"
+            placeholder="匹配关键词（逗号分隔）"
             className="h-[34px] w-full rounded-[6px] border px-2.5 text-[12.5px] outline-none"
             style={{ backgroundColor: 'var(--bento-surface-2)', borderColor: 'var(--bento-border)' }}
           />
@@ -494,10 +434,10 @@ export const QuickBindDocSheet: React.FC<QuickBindDocSheetProps> = ({
           type="button"
           disabled={categoryId === INBOX_CATEGORY_ID}
           onClick={() => void handleSave()}
-          className="h-[42px] w-full rounded-[8px] text-[13px] font-semibold disabled:opacity-50"
+          className="h-[42px] w-full rounded-[8px] text-[13.5px] font-medium disabled:opacity-50"
           style={{ backgroundColor: 'var(--bento-accent)', color: 'var(--bento-accent-fg)' }}
         >
-          保存绑定并归入所选分类
+          保存绑定
         </button>
       </div>
     </div>
@@ -565,14 +505,13 @@ export const AutoSavedToast: React.FC<AutoSavedToastProps> = ({ controller, view
   return (
     <>
       <div
-        className="bento-sheet-in fixed inset-x-3 z-50 mx-auto max-w-lg overflow-hidden rounded-[8px] border border-l-[4px] shadow-lg"
+        className="bento-sheet-in fixed inset-x-3 z-50 mx-auto max-w-md overflow-hidden rounded-[10px] shadow-lg"
         style={{
           bottom: viewerOpen
-            ? 'calc(42px + var(--hv-safe-bottom))'
-            : 'calc(58px + var(--hv-safe-bottom))',
-          backgroundColor: 'var(--bento-surface)',
-          borderColor: 'var(--bento-border-strong)',
-          borderLeftColor: 'var(--bento-live)',
+            ? 'calc(44px + var(--hv-safe-bottom))'
+            : 'calc(60px + var(--hv-safe-bottom))',
+          backgroundColor: 'var(--bento-toast-bg)',
+          color: 'var(--bento-toast-fg)',
         }}
         onPointerEnter={pauseCountdown}
         onPointerLeave={resumeCountdown}
@@ -580,54 +519,33 @@ export const AutoSavedToast: React.FC<AutoSavedToastProps> = ({ controller, view
         onPointerUp={resumeCountdown}
         onPointerCancel={resumeCountdown}
       >
-        <div className="flex items-center gap-2 px-3 py-2.5">
-          <AiBadge appId={event.appId} size="sm" live />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[12.5px] font-semibold">
-              已自动归入「{event.categoryName}」
-              {event.isVersionUpdate ? ` · v${event.version}` : ''}
-            </div>
-            <div
-              className="bento-mono truncate text-[10.5px]"
-              style={{ color: 'var(--bento-text-muted)' }}
-            >
-              命中 {event.bindingLevel} · {event.bindingLabel}
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setChangingCategory(true)}
-              className="rounded-[5px] border px-2 py-1 text-[11px] font-semibold"
-              style={{ borderColor: 'var(--bento-border)', color: 'var(--bento-accent)' }}
-            >
-              改类
-            </button>
-            <button
-              type="button"
-              onClick={() => void actions.undoLastAutoSave()}
-              className="rounded-[5px] border px-2 py-1 text-[11px] font-semibold"
-              style={{
-                borderColor: 'color-mix(in srgb, var(--bento-danger) 35%, var(--bento-border))',
-                color: 'var(--bento-danger)',
-              }}
-            >
-              撤销
-            </button>
-            <button
-              type="button"
-              aria-label="关闭提示"
-              onClick={actions.dismissAutoSaveEvent}
-              className="p-1"
-              style={{ color: 'var(--bento-text-subtle)' }}
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
+        <div className="flex items-center gap-2 px-3.5 py-2.5 text-[12.5px]">
+          <span
+            className="h-[6px] w-[6px] shrink-0 rounded-full"
+            style={{ backgroundColor: 'var(--bento-live)' }}
+          />
+          <span className="min-w-0 flex-1 truncate">
+            已自动存入「{event.categoryName}」
+          </span>
+          <button
+            type="button"
+            onClick={() => setChangingCategory(true)}
+            className="shrink-0 font-medium opacity-90 hover:opacity-100"
+          >
+            更改
+          </button>
+          <span style={{ color: 'var(--bento-toast-muted)' }}>·</span>
+          <button
+            type="button"
+            onClick={() => void actions.undoLastAutoSave()}
+            className="shrink-0 font-medium opacity-90 hover:opacity-100"
+          >
+            撤销
+          </button>
         </div>
         <div
           key={event.eventId}
-          className="h-[2px] w-full origin-left"
+          className="h-[2px] w-full origin-left opacity-80"
           style={{
             backgroundColor: 'var(--bento-live)',
             animation: `bento-countdown ${AUTO_DISMISS_MS}ms linear forwards`,
@@ -643,17 +561,17 @@ export const AutoSavedToast: React.FC<AutoSavedToastProps> = ({ controller, view
           onClick={() => setChangingCategory(false)}
         >
           <div
-            className="bento-sheet-in w-full max-w-lg rounded-t-[12px] border-t p-3.5"
+            className="bento-sheet-in w-full max-w-lg rounded-t-[14px] border-t p-4"
             style={{
               backgroundColor: 'var(--bento-surface)',
-              borderColor: 'var(--bento-border-strong)',
+              borderColor: 'var(--bento-border)',
               boxShadow: 'var(--bento-shadow-sheet)',
-              paddingBottom: 'calc(14px + var(--hv-safe-bottom))',
+              paddingBottom: 'calc(16px + var(--hv-safe-bottom))',
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-2.5 flex items-center justify-between">
-              <span className="text-[13px] font-semibold">改为其他分类</span>
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-[13.5px] font-semibold">改为其他分类</span>
               <button
                 type="button"
                 aria-label="关闭"
@@ -698,31 +616,32 @@ export const NoticeToast: React.FC<NoticeToastProps> = ({ controller, viewerOpen
 
   if (!notice || state.lastAutoSaveEvent) return null;
 
-  const accentColor =
-    notice.tone === 'error'
-      ? 'var(--bento-danger)'
-      : notice.tone === 'warning'
-        ? 'var(--bento-warn)'
-        : notice.tone === 'success'
-          ? 'var(--bento-live)'
-          : 'var(--bento-accent)';
-
   const Icon = notice.tone === 'error' || notice.tone === 'warning' ? AlertCircle : Info;
 
   return (
     <div
-      className="bento-fade-in fixed inset-x-4 z-50 mx-auto flex max-w-md items-center gap-2 rounded-[8px] border border-l-[3px] px-3 py-2 shadow-md"
+      className="bento-fade-in fixed inset-x-4 z-50 mx-auto flex max-w-md items-center gap-2 rounded-[9px] border px-3 py-2 shadow-md"
       style={{
         bottom: viewerOpen
-          ? 'calc(42px + var(--hv-safe-bottom))'
-          : 'calc(58px + var(--hv-safe-bottom))',
+          ? 'calc(44px + var(--hv-safe-bottom))'
+          : 'calc(60px + var(--hv-safe-bottom))',
         backgroundColor: 'var(--bento-surface)',
-        borderColor: 'var(--bento-border-strong)',
-        borderLeftColor: accentColor,
+        borderColor: 'var(--bento-border)',
+        color: 'var(--bento-text)',
       }}
     >
-      <Icon className="h-3.5 w-3.5 shrink-0" style={{ color: accentColor }} />
-      <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{notice.text}</span>
+      <Icon
+        className="h-3.5 w-3.5 shrink-0"
+        style={{
+          color:
+            notice.tone === 'error'
+              ? 'var(--bento-danger)'
+              : notice.tone === 'success'
+                ? 'var(--bento-live)'
+                : 'var(--bento-text-muted)',
+        }}
+      />
+      <span className="min-w-0 flex-1 truncate text-[12px]">{notice.text}</span>
       <button
         type="button"
         aria-label="关闭通知"

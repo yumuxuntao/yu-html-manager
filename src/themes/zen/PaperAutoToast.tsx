@@ -1,13 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type { AppController } from '../../core/types';
-import { LEVEL_LABELS } from './helpers';
 
 interface PaperAutoToastProps {
   controller: AppController;
   onRequestChangeCategory: (docId: string, currentCategoryId: string) => void;
   pausedByExternalModal?: boolean;
-  hasBottomSearchBar?: boolean;
 }
 
 const AUTO_DISMISS_MS = 4000;
@@ -16,7 +14,6 @@ export const PaperAutoToast: React.FC<PaperAutoToastProps> = ({
   controller,
   onRequestChangeCategory,
   pausedByExternalModal = false,
-  hasBottomSearchBar = false,
 }) => {
   const { state, actions } = controller;
   const evt = state.lastAutoSaveEvent;
@@ -63,74 +60,69 @@ export const PaperAutoToast: React.FC<PaperAutoToastProps> = ({
     };
   }, [evt, effectivePaused, actions]);
 
-  // Also auto-dismiss lightweight system notices after 3.2s
   useEffect(() => {
     if (!notice) return;
     const t = window.setTimeout(() => actions.dismissNotice(), 3200);
     return () => window.clearTimeout(t);
   }, [notice, actions]);
 
-  const bottomOffset = state.activeDocId
-    ? 'calc(68px + var(--hv-safe-bottom))'
-    : hasBottomSearchBar
-      ? 'calc(120px + var(--hv-safe-bottom))'
-      : 'calc(70px + var(--hv-safe-bottom))';
+  const bottomClass = state.activeDocId
+    ? 'bottom-[64px] md:bottom-5'
+    : 'bottom-[66px] md:bottom-5';
 
   return (
     <>
       {evt && (
         <div
           key={evt.eventId}
-          className="fixed inset-x-4 z-[60] mx-auto max-w-md overflow-hidden rounded-[12px] border zp-float zp-anim-toast"
+          className={`fixed left-1/2 z-[60] max-w-[calc(100vw-28px)] -translate-x-1/2 overflow-hidden rounded-full zp-float zp-anim-toast ${bottomClass}`}
           style={{
-            bottom: bottomOffset,
-            backgroundColor: 'var(--zp-surface-elevated)',
-            borderColor: 'var(--zp-border-strong)',
+            backgroundColor: 'var(--zp-toast-bg)',
+            color: 'var(--zp-toast-fg)',
+            marginBottom: 'var(--hv-safe-bottom)',
           }}
           onPointerEnter={() => setPaused(true)}
           onPointerLeave={() => setPaused(false)}
           onTouchStart={() => setPaused(true)}
           onTouchEnd={() => setPaused(false)}
         >
-          <div className="flex items-center">
-            <div className="w-[3px] self-stretch shrink-0" style={{ backgroundColor: 'var(--zp-moss)' }} />
-            <div className="min-w-0 flex-1 py-2.5 pl-3 pr-1">
-              <div className="truncate text-[13px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
-                {evt.isVersionUpdate
-                  ? `已更新至 v${evt.version} · 归入「${evt.categoryName}」`
-                  : `已归入「${evt.categoryName}」· ${evt.appName}`}
-              </div>
-              <div className="mt-0.5 truncate text-[11px]" style={{ color: 'var(--zp-ink-tertiary)' }}>
-                {LEVEL_LABELS[evt.bindingLevel]}命中 · {evt.bindingLabel}
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center pr-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setPaused(true);
-                  onRequestChangeCategory(evt.docId, evt.categoryId);
-                }}
-                className="min-h-[44px] px-2.5 text-[12.5px] font-medium"
-                style={{ color: 'var(--zp-accent)' }}
-              >
-                更改
-              </button>
-              <button
-                type="button"
-                onClick={() => void actions.undoLastAutoSave()}
-                className="min-h-[44px] px-2.5 text-[12.5px] font-medium"
-                style={{ color: 'var(--zp-seal)' }}
-              >
-                撤销
-              </button>
-            </div>
+          <div className="flex items-center gap-2.5 whitespace-nowrap px-4 py-2 text-[12.5px]">
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: 'var(--zp-emerald)' }}
+            />
+            <span className="max-w-[190px] truncate font-medium md:max-w-[260px]">
+              {evt.isVersionUpdate
+                ? `已更新 v${evt.version} 至「${evt.categoryName}」`
+                : `已自动存入「${evt.categoryName}」`}
+            </span>
+            <span style={{ color: 'var(--zp-toast-muted)' }}>·</span>
+            <button
+              type="button"
+              onClick={() => {
+                setPaused(true);
+                onRequestChangeCategory(evt.docId, evt.categoryId);
+              }}
+              className="font-medium underline-offset-2 hover:underline"
+              style={{ color: 'var(--zp-toast-fg)' }}
+            >
+              更改
+            </button>
+            <span style={{ color: 'var(--zp-toast-muted)' }}>·</span>
+            <button
+              type="button"
+              onClick={() => void actions.undoLastAutoSave()}
+              className="font-medium underline-offset-2 hover:underline"
+              style={{ color: 'var(--zp-toast-muted)' }}
+            >
+              撤销
+            </button>
           </div>
-          <div className="h-[2px] w-full" style={{ backgroundColor: 'var(--zp-moss-soft)' }}>
+          <div className="h-[2px] w-full bg-white/10">
             <div
               className="h-full w-full zp-toast-bar"
               data-paused={effectivePaused ? 'true' : 'false'}
-              style={{ backgroundColor: 'var(--zp-moss)' }}
+              style={{ backgroundColor: 'var(--zp-emerald)', opacity: 0.75 }}
             />
           </div>
         </div>
@@ -139,32 +131,21 @@ export const PaperAutoToast: React.FC<PaperAutoToastProps> = ({
       {notice && !evt && (
         <div
           key={notice.id}
-          className="fixed inset-x-4 z-[59] mx-auto flex max-w-md items-center gap-2 rounded-[10px] border px-3 py-2 zp-float zp-anim-toast"
+          className={`fixed left-1/2 z-[59] flex max-w-[calc(100vw-28px)] -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2 text-[12.5px] zp-float zp-anim-toast ${bottomClass}`}
           style={{
-            bottom: bottomOffset,
-            backgroundColor: 'var(--zp-surface-elevated)',
-            borderColor:
-              notice.tone === 'error'
-                ? 'var(--zp-seal)'
-                : notice.tone === 'success'
-                  ? 'var(--zp-moss)'
-                  : 'var(--zp-border-strong)',
-            color:
-              notice.tone === 'error'
-                ? 'var(--zp-seal)'
-                : notice.tone === 'success'
-                  ? 'var(--zp-moss)'
-                  : 'var(--zp-ink-primary)',
+            backgroundColor: 'var(--zp-toast-bg)',
+            color: 'var(--zp-toast-fg)',
+            marginBottom: 'var(--hv-safe-bottom)',
           }}
         >
-          <span className="min-w-0 flex-1 text-[12.5px] font-medium">{notice.text}</span>
+          <span className="truncate">{notice.text}</span>
           <button
             type="button"
             aria-label="关闭提示"
             onClick={() => actions.dismissNotice()}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full opacity-70"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full opacity-70 hover:opacity-100"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3 w-3" />
           </button>
         </div>
       )}

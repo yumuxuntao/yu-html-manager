@@ -12,32 +12,32 @@ import {
   Lightbulb,
   LineChart,
   NotebookPen,
-  Sparkles,
   Star,
 } from 'lucide-react';
 import type { BindingLevel, HtmlDocument } from '../../core/types';
 
+/** Natural human-readable labels — zero internal engineering jargon */
 export const LEVEL_LABELS: Record<BindingLevel, string> = {
-  L1: '精确对话',
-  L2: '标题规则',
-  L3: '活跃会话',
+  L1: '同一对话',
+  L2: '标题关键词',
+  L3: '该应用的最新对话',
 };
 
 export const LEVEL_HINTS: Record<BindingLevel, string> = {
-  L1: '按对话 UUID / 分享链接精确识别（跨微信转发仍生效）',
-  L2: '按标题或文件名关键词自动归类',
-  L3: '此应用当前置顶对话（下次直连导出免选类）',
+  L1: '识别到相同对话链接时自动存入，微信转发也有效',
+  L2: '标题或文件名包含指定关键词时自动存入',
+  L3: '下次从该应用直接打开的 HTML 会自动存入此分类',
 };
 
 export const ZEN_CATEGORY_SWATCHES = [
-  '#2A4858', // 靛青
-  '#2C5E4A', // 青苔
-  '#A63D2F', // 朱砂
-  '#6B5B45', // 檀褐
-  '#4D5D75', // 黛蓝
-  '#7A5463', // 绛紫
-  '#8C6A2E', // 赭黄
-  '#5C574F', // 松烟
+  '#18181B',
+  '#3F3F46',
+  '#10B981',
+  '#2563EB',
+  '#D97706',
+  '#DC2626',
+  '#64748B',
+  '#71717A',
 ] as const;
 
 export const ZEN_ICON_KEYS = [
@@ -46,16 +46,16 @@ export const ZEN_ICON_KEYS = [
   'chart',
   'book',
   'notebook',
-  'sparkles',
   'briefcase',
   'flask',
   'bulb',
   'globe',
   'layers',
   'file',
+  'star',
 ] as const;
 
-export function renderCategoryIcon(icon: string, className = 'h-4 w-4', color?: string): React.ReactNode {
+export function renderCategoryIcon(icon: string, className = 'h-3.5 w-3.5', color?: string): React.ReactNode {
   const style = color ? { color } : undefined;
   switch (icon) {
     case 'inbox':
@@ -71,8 +71,6 @@ export function renderCategoryIcon(icon: string, className = 'h-4 w-4', color?: 
     case 'notebook':
     case 'note':
       return <NotebookPen className={className} style={style} />;
-    case 'sparkles':
-      return <Sparkles className={className} style={style} />;
     case 'briefcase':
     case 'work':
       return <Briefcase className={className} style={style} />;
@@ -92,7 +90,7 @@ export function renderCategoryIcon(icon: string, className = 'h-4 w-4', color?: 
     case 'folder':
     default:
       if (icon && icon.length <= 2 && /[^\x00-\x7F]/.test(icon)) {
-        return <span className="text-sm leading-none">{icon}</span>;
+        return <span className="text-xs leading-none">{icon}</span>;
       }
       return <Folder className={className} style={style} />;
   }

@@ -17,12 +17,11 @@ import {
   isRelayKind,
 } from '../../core/binding/aiRegistry';
 import type { AppController } from '../../core/types';
-import { AiBadge } from './components/AiBadge';
+import { AiBadge, SwitchPill } from './components/AiBadge';
 import { CategoryPicker } from './components/CategoryPicker';
 import {
   CATEGORY_COLOR_SWATCHES,
   findCategoryName,
-  formatBytes,
   formatRelativeTime,
   getActiveL3BindingMap,
   getCategoryDocStats,
@@ -69,23 +68,17 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
     const list = AI_APP_REGISTRY.filter((app) => app.id !== 'unknown').map((app) => {
       const appDocs = state.documents.filter((d) => d.sourceAppId === app.id);
       const appBindings = state.bindings.filter((b) => b.appId === app.id);
-      const hits = appBindings.reduce((sum, b) => sum + b.hitCount, 0);
       const activeL3 = activeL3Map.get(app.id) ?? null;
-      const latestAt = appDocs.reduce((m, d) => Math.max(m, d.updatedAt), 0);
       return {
         app,
         docCount: appDocs.length,
         ruleCount: appBindings.filter((b) => b.level !== 'L3' && b.enabled).length,
-        hits,
         activeL3,
-        latestAt,
         isRelay: isRelayKind(app.kind),
       };
     });
     return list.filter((e) =>
-      q
-        ? e.app.name.toLowerCase().includes(q) || e.app.shortCode.toLowerCase().includes(q)
-        : true
+      q ? e.app.name.toLowerCase().includes(q) : true
     );
   }, [state.documents, state.bindings, activeL3Map, localFilter]);
 
@@ -101,7 +94,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
     setCreatingCat(false);
   };
 
-  const handleDisableAllL3 = async () => {
+  const handleDisableAll = async () => {
     for (const ch of activeChannels) {
       await actions.setActiveSessionBinding(ch.app.id, null);
     }
@@ -123,18 +116,18 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
     setExpandChannelAppId((cur) => (cur === appId ? null : appId));
   };
 
-  // Filtered Document Sub-view when drilled into a category, app, or starred list
+  // Filtered Document List
   if (hasDocFilter) {
     const activeLabel = state.selectedCategoryId
       ? findCategoryName(state.categories, state.selectedCategoryId)
       : state.selectedAppId
         ? getAppDescriptor(state.selectedAppId).name
-        : '星标文档';
+        : '星标';
     const docs = state.filteredDocuments;
     const isInboxView = state.selectedCategoryId === INBOX_CATEGORY_ID;
 
     return (
-      <div className="space-y-2.5 px-3 pb-4 pt-2.5">
+      <div className="space-y-3 px-3.5 pb-5 pt-3">
         <div
           className="flex items-center gap-2 rounded-[10px] border px-2.5 py-2"
           style={{
@@ -144,50 +137,42 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
         >
           <button
             type="button"
-            aria-label="返回索引"
+            aria-label="返回"
             onClick={() => {
               actions.setSelectedCategoryId(null);
               actions.setSelectedAppId(null);
               actions.setOnlyStarred(false);
             }}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] border"
-            style={{ borderColor: 'var(--bento-border)' }}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px]"
+            style={{ color: 'var(--bento-text-muted)' }}
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
+            <ArrowLeft className="h-4 w-4" />
           </button>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              {state.selectedAppId && (
-                <AiBadge
-                  appId={state.selectedAppId}
-                  size="xs"
-                  live={activeL3Map.has(state.selectedAppId)}
-                />
-              )}
-              <span className="truncate text-[13.5px] font-semibold">{activeLabel}</span>
-              <span
-                className="bento-mono tabular-nums text-[11px]"
-                style={{ color: 'var(--bento-text-subtle)' }}
-              >
-                ({docs.length})
-              </span>
-            </div>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            {state.selectedAppId && <AiBadge appId={state.selectedAppId} size="sm" />}
+            <span className="truncate text-[13.5px] font-semibold">{activeLabel}</span>
+            <span
+              className="tabular-nums text-[12px]"
+              style={{ color: 'var(--bento-text-subtle)' }}
+            >
+              {docs.length}
+            </span>
           </div>
           <button
             type="button"
             onClick={() => actions.setOnlyStarred(!state.onlyStarred)}
-            className="inline-flex h-7 items-center gap-1 rounded-[6px] border px-2 text-[11px] font-medium"
+            className="inline-flex h-7 items-center gap-1 rounded-[6px] border px-2 text-[11.5px] font-medium"
             style={
               state.onlyStarred
                 ? {
-                    borderColor: 'var(--bento-warn)',
-                    backgroundColor: 'var(--bento-warn-soft)',
-                    color: 'var(--bento-warn)',
+                    borderColor: 'var(--bento-accent)',
+                    backgroundColor: 'var(--bento-accent-soft)',
+                    color: 'var(--bento-text)',
                   }
                 : { borderColor: 'var(--bento-border)', color: 'var(--bento-text-muted)' }
             }
           >
-            <Star className="h-3 w-3" />
+            <Star className={`h-3 w-3 ${state.onlyStarred ? 'fill-current' : ''}`} />
             星标
           </button>
         </div>
@@ -200,14 +185,14 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
           }}
         >
           {docs.length === 0 ? (
-            <div className="px-4 py-8 text-center text-[12.5px]" style={{ color: 'var(--bento-text-muted)' }}>
-              当前筛选下没有 HTML 文档
+            <div className="px-4 py-10 text-center text-[13px]" style={{ color: 'var(--bento-text-muted)' }}>
+              暂无内容
             </div>
           ) : (
             docs.map((doc, idx) => (
               <div
                 key={doc.id}
-                className={`bento-row-cv flex items-center gap-2 px-3 py-2.5 ${
+                className={`bento-row-cv flex items-center gap-2 px-3.5 py-2.5 ${
                   idx > 0 ? 'border-t' : ''
                 }`}
                 style={{ borderColor: 'var(--bento-border)' }}
@@ -215,34 +200,19 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void actions.openDocument(doc.id)}
-                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
                 >
-                  <AiBadge
-                    appId={doc.sourceAppId}
-                    size="sm"
-                    live={activeL3Map.has(doc.sourceAppId) && !doc.relayAppId}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[13px] font-semibold">{doc.title}</span>
-                      {doc.starred && (
-                        <Star
-                          className="h-3 w-3 shrink-0 fill-current"
-                          style={{ color: 'var(--bento-warn)' }}
-                        />
-                      )}
-                    </div>
-                    <div
-                      className="bento-mono mt-0.5 flex items-center gap-1.5 text-[10.5px]"
-                      style={{ color: 'var(--bento-text-subtle)' }}
-                    >
-                      <span>{findCategoryName(state.categories, doc.categoryId)}</span>
-                      <span>· {formatBytes(doc.sizeBytes)}</span>
-                      <span>· {formatRelativeTime(doc.updatedAt)}</span>
-                      {doc.bindingLevel && (
-                        <span style={{ color: 'var(--bento-live)' }}>· {doc.bindingLevel}</span>
-                      )}
-                    </div>
+                  <div className="truncate text-[13.5px] font-medium">{doc.title}</div>
+                  <div
+                    className="flex items-center gap-1.5 text-[11.5px]"
+                    style={{ color: 'var(--bento-text-muted)' }}
+                  >
+                    <AiBadge appId={doc.sourceAppId} size="xs" />
+                    <span className="truncate">
+                      {getAppDescriptor(doc.sourceAppId).name} ·{' '}
+                      {findCategoryName(state.categories, doc.categoryId)} ·{' '}
+                      {formatRelativeTime(doc.updatedAt)}
+                    </span>
                   </div>
                 </button>
 
@@ -251,7 +221,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                     aria-label={`归类 ${doc.title}`}
                     value={doc.categoryId}
                     onChange={(e) => void actions.reassignDocumentCategory(doc.id, e.target.value)}
-                    className="max-w-[96px] shrink-0 rounded-[6px] border px-1.5 py-1 text-[11px] outline-none"
+                    className="max-w-[96px] shrink-0 rounded-[6px] border px-1.5 py-1 text-[11.5px] outline-none"
                     style={{
                       backgroundColor: 'var(--bento-surface-2)',
                       borderColor: 'var(--bento-border)',
@@ -274,10 +244,10 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
   }
 
   return (
-    <div className="space-y-2.5 px-3 pb-4 pt-2.5">
+    <div className="space-y-3 px-3.5 pb-5 pt-3">
       {/* Segmented Dual View Switch */}
       <div
-        className="grid grid-cols-2 gap-1 rounded-[10px] border p-1"
+        className="grid grid-cols-2 gap-1 rounded-[9px] border p-1"
         style={{
           backgroundColor: 'var(--bento-surface-2)',
           borderColor: 'var(--bento-border)',
@@ -286,7 +256,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
         <button
           type="button"
           onClick={() => onModeChange('categories')}
-          className="h-[32px] rounded-[7px] text-[12.5px] font-semibold transition-colors"
+          className="h-[30px] rounded-[6px] text-[12.5px] font-medium transition-colors"
           style={
             mode === 'categories'
               ? {
@@ -297,12 +267,12 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
               : { color: 'var(--bento-text-muted)', border: '1px solid transparent' }
           }
         >
-          分类视图 ({state.categories.length})
+          分类
         </button>
         <button
           type="button"
           onClick={() => onModeChange('channels')}
-          className="h-[32px] rounded-[7px] text-[12.5px] font-semibold transition-colors"
+          className="h-[30px] rounded-[6px] text-[12.5px] font-medium transition-colors"
           style={
             mode === 'channels'
               ? {
@@ -313,7 +283,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
               : { color: 'var(--bento-text-muted)', border: '1px solid transparent' }
           }
         >
-          AI 通道 ({channelEntries.length})
+          来源
         </button>
       </div>
 
@@ -330,7 +300,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
           <input
             value={localFilter}
             onChange={(e) => setLocalFilter(e.target.value)}
-            placeholder={mode === 'categories' ? '筛选分类...' : '筛选 AI 应用或来源...'}
+            placeholder={mode === 'categories' ? '筛选分类...' : '筛选来源应用...'}
             className="h-[34px] min-w-0 flex-1 bg-transparent text-[12.5px] outline-none"
           />
           {localFilter && (
@@ -349,7 +319,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
           <>
             <button
               type="button"
-              aria-label="切换网格或列表"
+              aria-label="切换布局"
               onClick={() => setLayout((l) => (l === 'grid' ? 'list' : 'grid'))}
               className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[8px] border"
               style={{
@@ -364,7 +334,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
               type="button"
               aria-label="新建分类"
               onClick={() => setCreatingCat((v) => !v)}
-              className="flex h-[36px] shrink-0 items-center gap-1 rounded-[8px] px-2.5 text-[12px] font-semibold"
+              className="flex h-[36px] shrink-0 items-center gap-1 rounded-[8px] px-2.5 text-[12px] font-medium"
               style={{ backgroundColor: 'var(--bento-accent)', color: 'var(--bento-accent-fg)' }}
             >
               <Plus className="h-3.5 w-3.5" />
@@ -380,7 +350,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
           {creatingCat && (
             <form
               onSubmit={handleCreateCategory}
-              className="space-y-2 rounded-[10px] border p-3"
+              className="space-y-2.5 rounded-[10px] border p-3"
               style={{
                 backgroundColor: 'var(--bento-surface)',
                 borderColor: 'var(--bento-border-strong)',
@@ -391,7 +361,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                   autoFocus
                   value={newCatName}
                   onChange={(e) => setNewCatName(e.target.value)}
-                  placeholder="新分类名称（如：前端动效）"
+                  placeholder="新分类名称"
                   className="h-[34px] min-w-0 flex-1 rounded-[6px] border px-2.5 text-[12.5px] outline-none"
                   style={{
                     backgroundColor: 'var(--bento-surface-2)',
@@ -400,7 +370,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                 />
                 <button
                   type="submit"
-                  className="h-[34px] rounded-[6px] px-3 text-[12px] font-semibold"
+                  className="h-[34px] rounded-[6px] px-3 text-[12px] font-medium"
                   style={{ backgroundColor: 'var(--bento-accent)', color: 'var(--bento-accent-fg)' }}
                 >
                   保存
@@ -421,10 +391,11 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                     type="button"
                     aria-label={`颜色 ${swatch}`}
                     onClick={() => setNewCatColor(swatch)}
-                    className="h-5 w-5 rounded-[5px] border"
+                    className="h-4 w-4 rounded-full border"
                     style={{
                       backgroundColor: swatch,
                       borderColor: newCatColor === swatch ? 'var(--bento-text)' : 'transparent',
+                      boxShadow: newCatColor === swatch ? '0 0 0 1.5px var(--bento-surface) inset' : 'none',
                     }}
                   />
                 ))}
@@ -439,7 +410,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                 return (
                   <div
                     key={cat.id}
-                    className="flex min-h-[86px] flex-col justify-between rounded-[10px] border p-2.5"
+                    className="flex min-h-[72px] flex-col justify-between rounded-[10px] border p-3"
                     style={{
                       backgroundColor: 'var(--bento-surface)',
                       borderColor: 'var(--bento-border)',
@@ -452,34 +423,32 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                         actions.setOnlyStarred(false);
                         actions.setSelectedCategoryId(cat.id);
                       }}
-                      className="w-full text-left"
+                      className="flex w-full items-center justify-between gap-2 text-left"
                     >
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex min-w-0 items-center gap-2">
                         <span
-                          className="h-3.5 w-[3px] shrink-0 rounded-full"
+                          className="h-[6px] w-[6px] shrink-0 rounded-full"
                           style={{ backgroundColor: cat.color }}
                         />
-                        <span className="truncate text-[13px] font-semibold">{cat.name}</span>
+                        <span className="truncate text-[13px] font-medium">{cat.name}</span>
                       </div>
-                      <div
-                        className="bento-mono tabular-nums mt-1.5 text-[11px]"
-                        style={{ color: 'var(--bento-text-muted)' }}
+                      <span
+                        className="tabular-nums shrink-0 text-[12px]"
+                        style={{ color: 'var(--bento-text-subtle)' }}
                       >
-                        {stat.count} 篇 · {formatBytes(stat.bytes)}
-                      </div>
+                        {stat.count}
+                      </span>
                     </button>
-                    <div className="mt-2 flex items-center justify-between gap-1">
-                      <div className="flex items-center gap-1">
-                        {stat.appIds.slice(0, 3).map((aid) => (
-                          <AiBadge key={aid} appId={aid} size="xs" />
-                        ))}
-                      </div>
+                    <div className="mt-2 flex items-center justify-between">
+                      <span className="text-[11px]" style={{ color: 'var(--bento-text-subtle)' }}>
+                        {stat.count === 0 ? '暂无' : `${stat.count} 个文件`}
+                      </span>
                       {!cat.isSystem && (
                         <button
                           type="button"
                           aria-label={`删除分类 ${cat.name}`}
                           onClick={() => void actions.deleteCategory(cat.id)}
-                          className="rounded-[5px] p-1 opacity-60 hover:opacity-100"
+                          className="rounded-[5px] p-1 opacity-55 hover:opacity-100"
                           style={{ color: 'var(--bento-danger)' }}
                         >
                           <Trash2 className="h-3 w-3" />
@@ -503,7 +472,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                 return (
                   <div
                     key={cat.id}
-                    className={`flex items-center gap-2 px-3 py-2.5 ${idx > 0 ? 'border-t' : ''}`}
+                    className={`flex items-center gap-2 px-3.5 py-2.5 ${idx > 0 ? 'border-t' : ''}`}
                     style={{ borderColor: 'var(--bento-border)' }}
                   >
                     <button
@@ -513,18 +482,20 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                         actions.setOnlyStarred(false);
                         actions.setSelectedCategoryId(cat.id);
                       }}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
                     >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-[6px] w-[6px] shrink-0 rounded-full"
+                          style={{ backgroundColor: cat.color }}
+                        />
+                        <span className="truncate text-[13.5px] font-medium">{cat.name}</span>
+                      </div>
                       <span
-                        className="h-4 w-[3px] shrink-0 rounded-full"
-                        style={{ backgroundColor: cat.color }}
-                      />
-                      <span className="truncate text-[13px] font-semibold">{cat.name}</span>
-                      <span
-                        className="bento-mono tabular-nums shrink-0 text-[11px]"
-                        style={{ color: 'var(--bento-text-muted)' }}
+                        className="tabular-nums shrink-0 text-[12px]"
+                        style={{ color: 'var(--bento-text-subtle)' }}
                       >
-                        {stat.count} 篇 · {formatBytes(stat.bytes)}
+                        {stat.count}
                       </span>
                     </button>
                     {!cat.isSystem && (
@@ -532,7 +503,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                         type="button"
                         aria-label={`删除分类 ${cat.name}`}
                         onClick={() => void actions.deleteCategory(cat.id)}
-                        className="rounded-[5px] p-1 opacity-60"
+                        className="rounded-[5px] p-1 opacity-55"
                         style={{ color: 'var(--bento-danger)' }}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -547,84 +518,62 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
         </div>
       )}
 
-      {/* AI Channels View */}
+      {/* Source Channels View */}
       {mode === 'channels' && (
-        <div className="space-y-3">
+        <div className="space-y-3.5">
           {activeChannels.length > 0 && (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between px-0.5">
-                <span className="text-[11.5px] font-semibold" style={{ color: 'var(--bento-live)' }}>
-                  ● 已开启置顶 ({activeChannels.length})
+                <span className="text-[12px] font-medium" style={{ color: 'var(--bento-text-muted)' }}>
+                  已开启自动归类
                 </span>
                 <button
                   type="button"
-                  onClick={() => void handleDisableAllL3()}
-                  className="text-[11px] font-medium"
+                  onClick={() => void handleDisableAll()}
+                  className="text-[11.5px]"
                   style={{ color: 'var(--bento-text-muted)' }}
                 >
-                  一键全关
+                  全部关闭
                 </button>
               </div>
               <div
                 className="overflow-hidden rounded-[10px] border"
                 style={{
                   backgroundColor: 'var(--bento-surface)',
-                  borderColor: 'color-mix(in srgb, var(--bento-live) 40%, var(--bento-border))',
+                  borderColor: 'var(--bento-border)',
                 }}
               >
                 {activeChannels.map((entry, idx) => (
                   <div
                     key={entry.app.id}
-                    className={`px-3 py-2.5 ${idx > 0 ? 'border-t' : ''}`}
+                    className={`flex items-center gap-2.5 px-3.5 py-2.5 ${idx > 0 ? 'border-t' : ''}`}
                     style={{ borderColor: 'var(--bento-border)' }}
                   >
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          actions.setSelectedCategoryId(null);
-                          actions.setOnlyStarred(false);
-                          actions.setSelectedAppId(entry.app.id);
-                        }}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                      >
-                        <AiBadge appId={entry.app.id} size="md" live />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-[13px] font-semibold">
-                              {entry.app.name}
-                            </span>
-                            <span
-                              className="bento-mono tabular-nums text-[10.5px]"
-                              style={{ color: 'var(--bento-text-subtle)' }}
-                            >
-                              {entry.hits}次 · {entry.docCount}篇
-                            </span>
-                          </div>
-                          <div
-                            className="truncate text-[11px]"
-                            style={{ color: 'var(--bento-text-muted)' }}
-                          >
-                            ↳ 置顶 → {findCategoryName(state.categories, entry.activeL3!.categoryId)}
-                            {entry.ruleCount > 0 ? ` · 另 ${entry.ruleCount} 条规则` : ''}
-                          </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        actions.setSelectedCategoryId(null);
+                        actions.setOnlyStarred(false);
+                        actions.setSelectedAppId(entry.app.id);
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                    >
+                      <AiBadge appId={entry.app.id} size="md" live />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[13.5px] font-medium">{entry.app.name}</div>
+                        <div
+                          className="truncate text-[11.5px]"
+                          style={{ color: 'var(--bento-text-muted)' }}
+                        >
+                          自动存入「{findCategoryName(state.categories, entry.activeL3!.categoryId)}」
                         </div>
-                      </button>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={true}
-                        onClick={() => void handleToggleChannel(entry.app.id)}
-                        className="bento-mono h-[26px] shrink-0 rounded-[6px] border px-2 text-[10.5px] font-bold"
-                        style={{
-                          backgroundColor: 'var(--bento-live-soft)',
-                          borderColor: 'color-mix(in srgb, var(--bento-live) 45%, transparent)',
-                          color: 'var(--bento-live)',
-                        }}
-                      >
-                        ● ON
-                      </button>
-                    </div>
+                      </div>
+                    </button>
+                    <SwitchPill
+                      checked={true}
+                      onChange={() => void handleToggleChannel(entry.app.id)}
+                      label={`${entry.app.name} 自动归类开关`}
+                    />
                   </div>
                 ))}
               </div>
@@ -632,8 +581,8 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
           )}
 
           <div className="space-y-1.5">
-            <div className="px-0.5 text-[11.5px] font-semibold" style={{ color: 'var(--bento-text-muted)' }}>
-              ○ 其他来源 ({inactiveChannels.length})
+            <div className="px-0.5 text-[12px] font-medium" style={{ color: 'var(--bento-text-muted)' }}>
+              其他应用
             </div>
             <div
               className="overflow-hidden rounded-[10px] border"
@@ -650,7 +599,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                     className={`${idx > 0 ? 'border-t' : ''}`}
                     style={{ borderColor: 'var(--bento-border)' }}
                   >
-                    <div className="flex items-center gap-2 px-3 py-2.5">
+                    <div className="flex items-center gap-2.5 px-3.5 py-2.5">
                       <button
                         type="button"
                         onClick={() => {
@@ -658,67 +607,60 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                           actions.setOnlyStarred(false);
                           actions.setSelectedAppId(entry.app.id);
                         }}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                       >
                         <AiBadge appId={entry.app.id} size="md" />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-[13px] font-semibold">
+                            <span className="truncate text-[13.5px] font-medium">
                               {entry.app.name}
                             </span>
-                            <span
-                              className="bento-mono tabular-nums text-[10.5px]"
-                              style={{ color: 'var(--bento-text-subtle)' }}
-                            >
-                              {entry.docCount}篇
-                              {entry.hits > 0 ? ` · ${entry.hits}命中` : ''}
-                            </span>
+                            {entry.docCount > 0 && (
+                              <span
+                                className="tabular-nums text-[11.5px]"
+                                style={{ color: 'var(--bento-text-subtle)' }}
+                              >
+                                {entry.docCount}
+                              </span>
+                            )}
                           </div>
                           <div
-                            className="truncate text-[11px]"
+                            className="truncate text-[11.5px]"
                             style={{ color: 'var(--bento-text-muted)' }}
                           >
                             {entry.isRelay
-                              ? '中转来源（仅 L1/L2 生效，不抢占 L3）'
+                              ? '转发来的文件不会触发默认分类'
                               : entry.ruleCount > 0
-                                ? `${entry.ruleCount} 条 L1/L2 规则生效中`
-                                : '未置顶绑定'}
+                                ? `已设 ${entry.ruleCount} 条对话规则`
+                                : '未开启自动归类'}
                           </div>
                         </div>
                       </button>
 
-                      {!entry.isRelay && entry.app.kind !== 'manual' && (
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={false}
-                          onClick={() => void handleToggleChannel(entry.app.id)}
-                          className="bento-mono h-[26px] shrink-0 rounded-[6px] border px-2 text-[10.5px] font-bold"
-                          style={{
-                            backgroundColor: 'var(--bento-surface-2)',
-                            borderColor: 'var(--bento-border)',
-                            color: 'var(--bento-text-subtle)',
-                          }}
-                        >
-                          OFF
-                        </button>
+                      {!entry.isRelay && entry.app.kind !== 'manual' ? (
+                        <SwitchPill
+                          checked={false}
+                          onChange={() => void handleToggleChannel(entry.app.id)}
+                          label={`${entry.app.name} 自动归类开关`}
+                        />
+                      ) : (
+                        <ChevronRight
+                          className="h-3.5 w-3.5 shrink-0"
+                          style={{ color: 'var(--bento-text-subtle)' }}
+                        />
                       )}
-                      <ChevronRight
-                        className="h-3.5 w-3.5 shrink-0"
-                        style={{ color: 'var(--bento-text-subtle)' }}
-                      />
                     </div>
 
                     {expanded && (
                       <div
-                        className="border-t px-3 pb-3 pt-2"
+                        className="border-t px-3.5 pb-3 pt-2.5"
                         style={{
                           backgroundColor: 'var(--bento-surface-2)',
                           borderColor: 'var(--bento-border)',
                         }}
                       >
-                        <div className="mb-1.5 text-[11px] font-medium" style={{ color: 'var(--bento-text-muted)' }}>
-                          为 {entry.app.name} 选择置顶目标分类：
+                        <div className="mb-2 text-[11.5px]" style={{ color: 'var(--bento-text-muted)' }}>
+                          选择 {entry.app.name} 的默认分类
                         </div>
                         <CategoryPicker
                           compact
@@ -728,7 +670,7 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                             await actions.setActiveSessionBinding(
                               entry.app.id,
                               catId,
-                              `${entry.app.name} 置顶会话`
+                              `${entry.app.name} 默认分类`
                             );
                             setExpandChannelAppId(null);
                           }}

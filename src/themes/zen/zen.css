@@ -1,58 +1,68 @@
-/* Scheme A: 「素笺 Zen Paper」 — strictly scoped to [data-scheme="zen"] */
+/* Scheme A: Orca-inspired minimal neutral UI — scoped strictly to [data-scheme="zen"] */
 
 [data-scheme="zen"] {
-  --zp-bg: #f7f5f0;
+  --zp-bg: #ffffff;
+  --zp-sidebar: #f7f7f8;
   --zp-surface: #ffffff;
-  --zp-surface-subtle: #efece5;
-  --zp-surface-elevated: #fcfaf6;
-  --zp-ink-primary: #1f1d1a;
-  --zp-ink-secondary: #5c574f;
-  --zp-ink-tertiary: #767067;
-  --zp-border: #e5e0d6;
-  --zp-border-strong: #d1c9ba;
-  --zp-accent: #2a4858;
+  --zp-surface-subtle: #f1f1f3;
+  --zp-surface-active: #e9e9ed;
+  --zp-hover: rgba(0, 0, 0, 0.045);
+  --zp-surface-elevated: #ffffff;
+  --zp-ink-primary: #111113;
+  --zp-ink-secondary: #6e6e73;
+  --zp-ink-tertiary: #71717a;
+  --zp-border: #e6e6e9;
+  --zp-border-strong: #d4d4d8;
+  --zp-accent: #18181b;
   --zp-accent-fg: #ffffff;
-  --zp-accent-soft: #e9eff2;
-  --zp-seal: #a63d2f;
-  --zp-seal-soft: #f9ece9;
-  --zp-moss: #2c5e4a;
-  --zp-moss-soft: #e9f1ed;
-  --zp-scrim: rgba(31, 29, 26, 0.28);
-  --zp-shadow-float: 0 4px 16px rgba(31, 29, 26, 0.08), 0 1px 3px rgba(31, 29, 26, 0.04);
+  --zp-accent-soft: #f1f1f3;
+  --zp-emerald: #10b981;
+  --zp-danger: #dc2626;
+  --zp-danger-soft: #fef2f2;
+  --zp-toast-bg: #18181b;
+  --zp-toast-fg: #f4f4f6;
+  --zp-toast-muted: #a1a1aa;
+  --zp-scrim: rgba(17, 17, 19, 0.28);
+  --zp-shadow-float: 0 8px 28px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.05);
   --zp-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* Align shared components (SandboxFrame / SourceDrawer / Modals) */
-  --hv-bg: var(--zp-bg);
-  --hv-surface: var(--zp-surface-elevated);
+  --hv-bg: var(--zp-sidebar);
+  --hv-surface: var(--zp-surface);
   --hv-surface-2: var(--zp-surface-subtle);
   --hv-border: var(--zp-border);
   --hv-text: var(--zp-ink-primary);
   --hv-text-muted: var(--zp-ink-secondary);
   --hv-accent: var(--zp-accent);
   --hv-accent-fg: var(--zp-accent-fg);
-  --hv-danger: var(--zp-seal);
-  --hv-radius: 12px;
+  --hv-danger: var(--zp-danger);
+  --hv-radius: 10px;
 }
 
 [data-scheme="zen"][data-color-mode="dark"] {
-  --zp-bg: #151412;
-  --zp-surface: #1d1b18;
-  --zp-surface-subtle: #26231f;
-  --zp-surface-elevated: #22201c;
-  --zp-ink-primary: #ede8df;
-  --zp-ink-secondary: #b4aca0;
-  --zp-ink-tertiary: #8f887d;
-  --zp-border: #2e2b26;
-  --zp-border-strong: #433e36;
-  --zp-accent: #8eb4c7;
-  --zp-accent-fg: #121c21;
-  --zp-accent-soft: #202c32;
-  --zp-seal: #df7b6b;
-  --zp-seal-soft: #31211e;
-  --zp-moss: #7ab89c;
-  --zp-moss-soft: #1c2a24;
+  --zp-bg: #0e0e10;
+  --zp-sidebar: #151518;
+  --zp-surface: #151518;
+  --zp-surface-subtle: #1e1e22;
+  --zp-surface-active: #27272c;
+  --zp-hover: rgba(255, 255, 255, 0.07);
+  --zp-surface-elevated: #18181b;
+  --zp-ink-primary: #f4f4f6;
+  --zp-ink-secondary: #8e8e98;
+  --zp-ink-tertiary: #7e7e87;
+  --zp-border: #27272c;
+  --zp-border-strong: #3a3a42;
+  --zp-accent: #f4f4f6;
+  --zp-accent-fg: #111113;
+  --zp-accent-soft: #222228;
+  --zp-emerald: #10b981;
+  --zp-danger: #f87171;
+  --zp-danger-soft: #2a1818;
+  --zp-toast-bg: #f4f4f6;
+  --zp-toast-fg: #111113;
+  --zp-toast-muted: #52525b;
   --zp-scrim: rgba(0, 0, 0, 0.56);
-  --zp-shadow-float: 0 6px 20px rgba(0, 0, 0, 0.45);
+  --zp-shadow-float: 0 12px 32px rgba(0, 0, 0, 0.52);
 }
 
 .zp-root {
@@ -61,22 +71,38 @@
   min-height: 100dvh;
 }
 
-.zp-serif {
-  font-family: ui-serif, "Songti SC", "Source Han Serif SC", "Noto Serif SC", Georgia, serif;
-}
-
-.zp-card {
-  content-visibility: auto;
-  contain-intrinsic-size: 92px;
-  transition: transform 90ms var(--zp-ease), background-color 120ms ease;
-}
-
-.zp-card:active {
-  transform: scale(0.99);
-}
-
 .zp-float {
   box-shadow: var(--zp-shadow-float);
+}
+
+.zp-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 62px;
+  transition: background-color 110ms ease;
+}
+
+@media (hover: hover) {
+  .zp-row:hover {
+    background-color: var(--zp-surface-subtle);
+  }
+}
+
+.zp-row:active {
+  background-color: var(--zp-surface-active);
+}
+
+.zp-ghost {
+  transition: background-color 100ms ease;
+}
+
+@media (hover: hover) {
+  .zp-ghost:hover {
+    background-color: var(--zp-hover);
+  }
+}
+
+.zp-ghost:active {
+  background-color: var(--zp-hover);
 }
 
 @keyframes zp-fade-in {
@@ -88,21 +114,10 @@
   }
 }
 
-@keyframes zp-viewer-in {
-  from {
-    opacity: 0;
-    transform: scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
 @keyframes zp-sheet-up {
   from {
     opacity: 0;
-    transform: translateY(28px);
+    transform: translateY(20px);
   }
   to {
     opacity: 1;
@@ -113,7 +128,7 @@
 @keyframes zp-toast-up {
   from {
     opacity: 0;
-    transform: translateY(14px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -131,19 +146,15 @@
 }
 
 .zp-anim-fade {
-  animation: zp-fade-in 160ms var(--zp-ease) both;
-}
-
-.zp-anim-viewer {
-  animation: zp-viewer-in 200ms var(--zp-ease) both;
+  animation: zp-fade-in 140ms var(--zp-ease) both;
 }
 
 .zp-anim-sheet {
-  animation: zp-sheet-up 240ms var(--zp-ease) both;
+  animation: zp-sheet-up 200ms var(--zp-ease) both;
 }
 
 .zp-anim-toast {
-  animation: zp-toast-up 200ms var(--zp-ease) both;
+  animation: zp-toast-up 180ms var(--zp-ease) both;
 }
 
 .zp-toast-bar {
@@ -155,15 +166,21 @@
   animation-play-state: paused;
 }
 
-/* Tactile minimum tap area helper */
-.zp-tap {
-  min-width: 44px;
-  min-height: 44px;
+/* Segmented control active pill */
+.zp-seg-active {
+  background-color: var(--zp-surface);
+  color: var(--zp-ink-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+[data-scheme="zen"][data-color-mode="dark"] .zp-seg-active {
+  background-color: var(--zp-surface-active);
+  color: var(--zp-ink-primary);
+  box-shadow: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .zp-anim-fade,
-  .zp-anim-viewer,
   .zp-anim-sheet,
   .zp-anim-toast {
     animation-duration: 1ms !important;

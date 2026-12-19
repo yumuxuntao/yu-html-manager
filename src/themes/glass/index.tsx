@@ -1,19 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Archive,
-  FolderKanban,
+  Folder,
   LayoutGrid,
   Link2,
   Moon,
   Palette,
-  Search,
-  Sparkles,
+  Plus,
   Sun,
   X,
 } from 'lucide-react';
-import { getAppDescriptor } from '../../core/binding/aiRegistry';
 import type { SchemeViewProps } from '../../core/types';
-import { hexToRgba } from './format';
 import './glass.css';
 import { AutoSaveCapsule, CaptureBindSheet, NoticePill } from './GlassOverlays';
 import { BindingsTab, GalleryTab, SpacesTab } from './GlassTabs';
@@ -22,42 +19,19 @@ import { GlassViewer } from './GlassViewer';
 type GlassTab = 'gallery' | 'bindings' | 'spaces';
 
 /**
- * Scheme B: 「流光 Spatial Glass」
- * Visual-first semantic cover gallery + restrained frosted floating controls.
- * Strictly consumes shared AppController with zero business logic inside UI.
+ * Scheme B: 极简卡片画廊 (Orca-inspired quiet neutral gallery)
+ * Pure UI shell consuming shared AppController; zero duplicate global modals.
  */
 export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const { state, actions } = controller;
   const [activeTab, setActiveTab] = useState<GlassTab>('gallery');
-  const [searchOpen, setSearchOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [quickCatDocId, setQuickCatDocId] = useState<string | null>(null);
-
-  // Semantic ambient aura tinted softly by active AI app or category filter
-  const dynamicAura = useMemo(() => {
-    const isDark = state.settings.colorMode === 'dark';
-    const alpha = isDark ? 0.18 : 0.13;
-    if (state.selectedAppId) {
-      return hexToRgba(getAppDescriptor(state.selectedAppId).brandColor, alpha);
-    }
-    if (state.selectedCategoryId) {
-      const cat = state.categories.find((c) => c.id === state.selectedCategoryId);
-      if (cat) return hexToRgba(cat.color, alpha);
-    }
-    return undefined;
-  }, [state.selectedAppId, state.selectedCategoryId, state.categories, state.settings.colorMode]);
 
   const isViewing = Boolean(state.activeDocId);
 
   return (
-    <div
-      className="sg-root"
-      style={dynamicAura ? ({ '--sg-aura-dynamic': dynamicAura } as React.CSSProperties) : undefined}
-    >
-      {/* L0 static ambient aura (zero blur/filter animation) */}
-      <div className="sg-aura" />
-
-      {/* Main content views */}
+    <div className="sg-root">
       {!isViewing && activeTab === 'gallery' && (
         <GalleryTab controller={controller} onOpenMenu={() => setMenuOpen(true)} />
       )}
@@ -66,61 +40,22 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
         <SpacesTab controller={controller} onJumpToGallery={() => setActiveTab('gallery')} />
       )}
 
-      {/* Inline frosted search capsule expanded right above Dock */}
-      {!isViewing && searchOpen && (
-        <div
-          className="fixed inset-x-4 z-30 mx-auto max-w-md sg-pop-enter"
-          style={{ bottom: 'calc(78px + var(--hv-safe-bottom))' }}
-        >
-          <div className="sg-glass-float flex items-center gap-2 rounded-full px-3.5 py-2">
-            <Search className="h-4 w-4 shrink-0" style={{ color: 'var(--sg-accent)' }} />
-            <input
-              autoFocus
-              value={state.searchQuery}
-              onChange={(e) => {
-                if (activeTab !== 'gallery') setActiveTab('gallery');
-                actions.setSearchQuery(e.target.value);
-              }}
-              placeholder="搜索标题、正文、AI 来源或文件名…"
-              className="w-full bg-transparent text-xs outline-none"
-              style={{ color: 'var(--sg-text)' }}
-            />
-            {state.searchQuery && (
-              <button
-                type="button"
-                aria-label="清空搜索"
-                onClick={() => actions.setSearchQuery('')}
-                className="rounded-full p-0.5 opacity-60"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="收起搜索"
-              onClick={() => setSearchOpen(false)}
-              className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
-              style={{ color: 'var(--sg-text-muted)' }}
-            >
-              收起
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* L2 Floating Glass Pill Dock + Standalone Search Button */}
+      {/* Clean flat frosted 52px bottom tab bar */}
       {!isViewing && (
         <nav
           aria-label="主导航"
-          className="fixed inset-x-3 z-30 mx-auto flex max-w-md items-center justify-center gap-2.5"
-          style={{ bottom: 'calc(14px + var(--hv-safe-bottom))' }}
+          className="sg-bar-frost fixed inset-x-0 bottom-0 z-30 border-t"
+          style={{
+            borderColor: 'var(--sg-border)',
+            paddingBottom: 'var(--hv-safe-bottom)',
+          }}
         >
-          <div className="sg-glass-float flex flex-1 items-center justify-between rounded-full p-1">
+          <div className="mx-auto flex h-[52px] max-w-md items-center justify-around px-4">
             {(
               [
                 ['gallery', '画廊', LayoutGrid],
-                ['bindings', '绑定', Link2],
-                ['spaces', '分类', FolderKanban],
+                ['bindings', 'AI 绑定', Link2],
+                ['spaces', '分类', Folder],
               ] as const
             ).map(([id, label, Icon]) => {
               const active = activeTab === id;
@@ -129,30 +64,15 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   key={id}
                   type="button"
                   onClick={() => setActiveTab(id)}
-                  className="flex flex-1 items-center justify-center gap-1.5 rounded-full py-2.5 text-xs font-semibold transition-colors"
-                  style={
-                    active
-                      ? { background: 'var(--sg-accent)', color: 'var(--sg-accent-fg)' }
-                      : { color: 'var(--sg-text-secondary)' }
-                  }
+                  className="flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10.5px] font-medium transition-colors"
+                  style={{ color: active ? 'var(--sg-text)' : 'var(--sg-text-muted)' }}
                 >
-                  <Icon className="h-4 w-4" />
+                  <Icon className="h-[18px] w-[18px]" strokeWidth={active ? 2 : 1.7} />
                   <span>{label}</span>
                 </button>
               );
             })}
           </div>
-          <button
-            type="button"
-            aria-label="快捷搜索"
-            onClick={() => setSearchOpen((v) => !v)}
-            className="sg-glass-float flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-transform active:scale-95"
-            style={{
-              color: searchOpen || state.searchQuery ? 'var(--sg-accent)' : 'var(--sg-text)',
-            }}
-          >
-            <Search className="h-4 w-4" />
-          </button>
         </nav>
       )}
 
@@ -166,7 +86,7 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
         />
       )}
 
-      {/* Utility quick menu sheet */}
+      {/* Minimal utility menu sheet */}
       {menuOpen && (
         <div
           className="fixed inset-0 z-50 flex flex-col justify-end"
@@ -175,27 +95,30 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="sg-glass-sheet sg-sheet-enter mx-auto w-full max-w-lg rounded-t-[28px] px-4 pt-4"
+            className="sg-sheet sg-sheet-enter mx-auto w-full max-w-lg rounded-t-[16px] px-4 pt-4"
             style={{ paddingBottom: 'calc(18px + var(--hv-safe-bottom))' }}
           >
             <div className="mb-3 flex items-center justify-between">
-              <div className="text-sm font-semibold">快捷操作</div>
-              <button type="button" aria-label="关闭" onClick={() => setMenuOpen(false)} className="p-1 opacity-70">
+              <div className="text-sm font-semibold">更多</div>
+              <button type="button" aria-label="关闭" onClick={() => setMenuOpen(false)} className="p-1 opacity-60">
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div
+              className="divide-y overflow-hidden rounded-[12px] border"
+              style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
+            >
               <button
                 type="button"
                 onClick={() => {
                   setMenuOpen(false);
                   actions.setSimulatorOpen(true);
                 }}
-                className="flex items-center gap-2 rounded-2xl px-3.5 py-3 text-xs font-semibold"
-                style={{ background: 'var(--sg-card-bg)', border: '1px solid var(--sg-hairline)' }}
+                className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left text-xs font-medium"
+                style={{ borderColor: 'var(--sg-border)' }}
               >
-                <Sparkles className="h-4 w-4" style={{ color: 'var(--sg-accent)' }} />
-                导入 / 模拟接收
+                <Plus className="h-4 w-4 opacity-70" />
+                导入或模拟外部打开
               </button>
               <button
                 type="button"
@@ -203,16 +126,16 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   setMenuOpen(false);
                   void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light');
                 }}
-                className="flex items-center gap-2 rounded-2xl px-3.5 py-3 text-xs font-semibold"
-                style={{ background: 'var(--sg-card-bg)', border: '1px solid var(--sg-hairline)' }}
+                className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left text-xs font-medium"
+                style={{ borderColor: 'var(--sg-border)' }}
               >
                 {state.settings.colorMode === 'light' ? (
                   <>
-                    <Moon className="h-4 w-4" /> 切至深色曜雾
+                    <Moon className="h-4 w-4 opacity-70" /> 切至深色
                   </>
                 ) : (
                   <>
-                    <Sun className="h-4 w-4" /> 切至浅色珍珠雾
+                    <Sun className="h-4 w-4 opacity-70" /> 切至浅色
                   </>
                 )}
               </button>
@@ -222,10 +145,10 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   setMenuOpen(false);
                   actions.setBackupModalOpen(true);
                 }}
-                className="flex items-center gap-2 rounded-2xl px-3.5 py-3 text-xs font-semibold"
-                style={{ background: 'var(--sg-card-bg)', border: '1px solid var(--sg-hairline)' }}
+                className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left text-xs font-medium"
+                style={{ borderColor: 'var(--sg-border)' }}
               >
-                <Archive className="h-4 w-4" />
+                <Archive className="h-4 w-4 opacity-70" />
                 备份与恢复
               </button>
               <button
@@ -234,21 +157,21 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   setMenuOpen(false);
                   actions.setGuideModalOpen(true);
                 }}
-                className="flex items-center gap-2 rounded-2xl px-3.5 py-3 text-xs font-semibold"
-                style={{ background: 'var(--sg-card-bg)', border: '1px solid var(--sg-hairline)' }}
+                className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left text-xs font-medium"
+                style={{ borderColor: 'var(--sg-border)' }}
               >
-                <Palette className="h-4 w-4" style={{ color: 'var(--sg-accent)' }} />
-                切换皮肤 / 接入指南
+                <Palette className="h-4 w-4 opacity-70" />
+                外观切换与手机说明
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* First-time classify & one-tap bind drawer */}
+      {/* First-time classify & bind sheet */}
       <CaptureBindSheet controller={controller} />
 
-      {/* 4000ms auto-save whisper capsule */}
+      {/* 4000ms auto-filing feedback capsule */}
       <AutoSaveCapsule
         controller={controller}
         elevated={isViewing}
@@ -261,7 +184,7 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
         }}
       />
 
-      {/* General status notice pill */}
+      {/* Transient notice */}
       <NoticePill controller={controller} />
     </div>
   );

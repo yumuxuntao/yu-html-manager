@@ -3,11 +3,10 @@ import {
   Download,
   MoreHorizontal,
   Plus,
-  Sparkles,
+  Search,
   Star,
   Trash2,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   AI_APP_REGISTRY,
@@ -16,8 +15,8 @@ import {
   PRIMARY_AI_APPS,
 } from '../../core/binding/aiRegistry';
 import type { AiConversationBinding, AppController, BindingLevel, HtmlDocument } from '../../core/types';
-import { CATEGORY_PRESET_COLORS, formatRelTime, hexToRgba } from './format';
-import { SemanticCover, StackedFanPreview } from './SemanticCover';
+import { CATEGORY_PRESET_COLORS, formatRelTime } from './format';
+import { SemanticCover, StackedPreview } from './SemanticCover';
 
 /* -------------------------------------------------------------------------- */
 /*                                1. Gallery Tab                              */
@@ -43,9 +42,9 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
   }, []);
 
   const docs = state.filteredDocuments;
-  const hasFilter = Boolean(state.selectedCategoryId || state.selectedAppId || state.onlyStarred || state.searchQuery.trim());
-  const heroDoc = !hasFilter && docs.length > 0 ? docs[0] : null;
-  const gridDocs = heroDoc ? docs.slice(1) : docs;
+  const hasFilter = Boolean(
+    state.selectedCategoryId || state.selectedAppId || state.onlyStarred || state.searchQuery.trim()
+  );
 
   const categoryCounts = useMemo(() => {
     const m = new Map<string, number>();
@@ -56,13 +55,13 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
   }, [state.documents]);
 
   const startPress = (doc: HtmlDocument) => {
-    if (longPressRef.current) window.clearTimeout(longPressRef.current);
+    if (longPressRef.current !== null) window.clearTimeout(longPressRef.current);
     longPressRef.current = window.setTimeout(() => {
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         try {
           navigator.vibrate(10);
         } catch {
-          // Ignore restricted vibrate
+          // Ignore unsupported vibrate
         }
       }
       setActionDoc(doc);
@@ -70,7 +69,7 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
   };
 
   const cancelPress = () => {
-    if (longPressRef.current) {
+    if (longPressRef.current !== null) {
       window.clearTimeout(longPressRef.current);
       longPressRef.current = null;
     }
@@ -79,43 +78,72 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
   const activeApp = state.selectedAppId ? getAppDescriptor(state.selectedAppId) : null;
 
   return (
-    <div className="relative z-10 mx-auto max-w-2xl px-4 sg-feed-bottom-pad">
-      {/* Lightweight header */}
+    <div className="sg-feed-bottom-pad mx-auto w-full max-w-5xl px-4">
+      {/* Quiet 48px header */}
       <header
         className="flex h-12 items-center justify-between"
         style={{ marginTop: 'var(--hv-safe-top)' }}
       >
-        <div className="flex items-center gap-2">
-          <h1 className="text-[21px] font-bold tracking-tight">HTML Vault</h1>
-          <span
-            className="rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums"
-            style={{ background: 'var(--sg-accent-soft)', color: 'var(--sg-accent)' }}
-          >
+        <div className="flex items-baseline gap-2">
+          <h1 className="text-[17px] font-semibold tracking-tight">HTML Vault</h1>
+          <span className="text-xs tabular-nums" style={{ color: 'var(--sg-text-muted)' }}>
             {state.documents.length}
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => actions.setSimulatorOpen(true)}
-            className="sg-chip inline-flex h-8 items-center gap-1 px-3 text-[11px] font-semibold"
+            className="inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-xs font-medium"
+            style={{ background: 'var(--sg-primary)', color: 'var(--sg-primary-fg)' }}
           >
-            <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--sg-accent)' }} />
-            接收
+            <Plus className="h-3.5 w-3.5" />
+            导入
           </button>
           <button
             type="button"
-            aria-label="更多设置"
+            aria-label="更多"
             onClick={onOpenMenu}
-            className="sg-chip flex h-8 w-8 items-center justify-center"
+            className="flex h-8 w-8 items-center justify-center rounded-[8px] border"
+            style={{ borderColor: 'var(--sg-border)', color: 'var(--sg-text-secondary)' }}
           >
             <MoreHorizontal className="h-4 w-4" />
           </button>
         </div>
       </header>
 
-      {/* Horizontal filter pills (strictly NO backdrop-filter) */}
-      <div className="no-scrollbar -mx-4 mt-2 flex gap-2 overflow-x-auto px-4 pb-2">
+      {/* Inline quiet search field */}
+      <div className="mt-1">
+        <div
+          className="flex h-9 items-center gap-2 rounded-[8px] border px-2.5"
+          style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
+        >
+          <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--sg-text-muted)' }} />
+          <input
+            value={state.searchQuery}
+            onChange={(e) => actions.setSearchQuery(e.target.value)}
+            placeholder="搜索标题、来源或正文…"
+            className="w-full bg-transparent text-xs outline-none"
+            style={{ color: 'var(--sg-text)' }}
+          />
+          {state.searchQuery && (
+            <button
+              type="button"
+              aria-label="清空"
+              onClick={() => actions.setSearchQuery('')}
+              className="opacity-60 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Minimal horizontal text category tabs */}
+      <div
+        className="no-scrollbar mt-2 flex items-center gap-4 overflow-x-auto border-b"
+        style={{ borderColor: 'var(--sg-border)' }}
+      >
         <button
           type="button"
           onClick={() => {
@@ -123,13 +151,14 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
             actions.setSelectedAppId(null);
             actions.setOnlyStarred(false);
           }}
-          className={`sg-chip shrink-0 px-3.5 py-1.5 text-xs font-semibold tabular-nums ${
+          className="shrink-0 border-b-2 pb-2 text-xs font-medium transition-colors"
+          style={
             !state.selectedCategoryId && !state.selectedAppId && !state.onlyStarred
-              ? 'sg-chip-active'
-              : ''
-          }`}
+              ? { borderColor: 'var(--sg-text)', color: 'var(--sg-text)' }
+              : { borderColor: 'transparent', color: 'var(--sg-text-muted)' }
+          }
         >
-          全部 {state.documents.length}
+          全部
         </button>
 
         <button
@@ -138,11 +167,13 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
             actions.setSelectedCategoryId(null);
             actions.setOnlyStarred(!state.onlyStarred);
           }}
-          className={`sg-chip inline-flex shrink-0 items-center gap-1 px-3 py-1.5 text-xs font-semibold ${
-            state.onlyStarred ? 'sg-chip-active' : ''
-          }`}
+          className="shrink-0 border-b-2 pb-2 text-xs font-medium transition-colors"
+          style={
+            state.onlyStarred
+              ? { borderColor: 'var(--sg-text)', color: 'var(--sg-text)' }
+              : { borderColor: 'transparent', color: 'var(--sg-text-muted)' }
+          }
         >
-          <Star className={`h-3 w-3 ${state.onlyStarred ? 'fill-current' : ''}`} />
           星标
         </button>
 
@@ -156,16 +187,15 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
                 actions.setOnlyStarred(false);
                 actions.setSelectedCategoryId(active ? null : cat.id);
               }}
-              className={`sg-chip inline-flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs font-semibold tabular-nums ${
-                active ? 'sg-chip-active' : ''
-              }`}
+              className="inline-flex shrink-0 items-center gap-1.5 border-b-2 pb-2 text-xs font-medium tabular-nums transition-colors"
+              style={
+                active
+                  ? { borderColor: 'var(--sg-text)', color: 'var(--sg-text)' }
+                  : { borderColor: 'transparent', color: 'var(--sg-text-muted)' }
+              }
             >
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ background: active ? '#ffffff' : cat.color }}
-              />
-              {cat.name}
-              <span className="opacity-70">{categoryCounts.get(cat.id) ?? 0}</span>
+              <span>{cat.name}</span>
+              <span className="opacity-55">{categoryCounts.get(cat.id) ?? 0}</span>
             </button>
           );
         })}
@@ -174,13 +204,10 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
           <button
             type="button"
             onClick={() => actions.setSelectedAppId(null)}
-            className="sg-chip inline-flex shrink-0 items-center gap-1 px-3 py-1.5 text-xs font-semibold"
-            style={{
-              background: hexToRgba(activeApp.brandColor, 0.16),
-              color: activeApp.brandColor,
-              borderColor: 'transparent',
-            }}
+            className="inline-flex shrink-0 items-center gap-1 border-b-2 pb-2 text-xs font-medium"
+            style={{ borderColor: 'var(--sg-text)', color: 'var(--sg-text)' }}
           >
+            <span className="h-1.5 w-1.5 rounded-full" style={{ background: activeApp.brandColor }} />
             {activeApp.name}
             <X className="h-3 w-3" />
           </button>
@@ -189,13 +216,15 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
 
       {/* Empty state */}
       {docs.length === 0 ? (
-        <div className="sg-card mt-6 flex flex-col items-center justify-center px-6 py-14 text-center">
-          <Sparkles className="mb-3 h-7 w-7 opacity-65" style={{ color: 'var(--sg-accent)' }} />
-          <p className="text-sm font-semibold">这里还没有匹配的 HTML</p>
-          <p className="mt-1 max-w-xs text-xs leading-relaxed" style={{ color: 'var(--sg-text-muted)' }}>
-            在其他 App 点击「用其他应用打开」即可保存并全屏浏览，也可点上方「接收」体验多 AI 模拟。
+        <div
+          className="mt-6 flex flex-col items-center justify-center rounded-[12px] border border-dashed px-6 py-16 text-center"
+          style={{ borderColor: 'var(--sg-border)', background: 'var(--sg-bg-subtle)' }}
+        >
+          <p className="text-sm font-medium">没有匹配的 HTML 文档</p>
+          <p className="mt-1 max-w-xs text-xs" style={{ color: 'var(--sg-text-muted)' }}>
+            从其他应用点「用其他应用打开」即可保存，也可点右上角「导入」体验。
           </p>
-          {hasFilter ? (
+          {hasFilter && (
             <button
               type="button"
               onClick={() => {
@@ -204,114 +233,60 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
                 actions.setSelectedAppId(null);
                 actions.setOnlyStarred(false);
               }}
-              className="mt-4 rounded-full px-4 py-2 text-xs font-semibold"
-              style={{ background: 'var(--sg-accent)', color: 'var(--sg-accent-fg)' }}
+              className="mt-4 rounded-[8px] border px-3.5 py-1.5 text-xs font-medium"
+              style={{ borderColor: 'var(--sg-border)', background: 'var(--sg-surface)' }}
             >
-              清空筛选
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => actions.setSimulatorOpen(true)}
-              className="mt-4 rounded-full px-4 py-2 text-xs font-semibold"
-              style={{ background: 'var(--sg-accent)', color: 'var(--sg-accent-fg)' }}
-            >
-              导入 / 模拟捕获
+              重置筛选
             </button>
           )}
         </div>
       ) : (
-        <div className="mt-2 space-y-3">
-          {/* Hero spotlight card */}
-          {heroDoc && (
-            <article
-              role="button"
-              tabIndex={0}
-              onClick={() => void actions.openDocument(heroDoc.id)}
-              onKeyDown={(e) => e.key === 'Enter' && void actions.openDocument(heroDoc.id)}
-              onTouchStart={() => startPress(heroDoc)}
-              onTouchEnd={cancelPress}
-              onTouchMove={cancelPress}
-              className="sg-card cursor-pointer p-2.5 select-none"
-            >
-              <SemanticCover cover={heroDoc.cover} title={heroDoc.title} aspect="hero" starred={heroDoc.starred} />
-              <div className="flex items-start justify-between gap-2 px-1 pt-2.5 pb-1">
-                <div className="min-w-0 flex-1">
-                  <h2 className="truncate text-[15px] font-semibold">{heroDoc.title}</h2>
+        <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
+          {docs.map((doc) => {
+            const app = getAppDescriptor(doc.sourceAppId);
+            return (
+              <article
+                key={doc.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => void actions.openDocument(doc.id)}
+                onKeyDown={(e) => e.key === 'Enter' && void actions.openDocument(doc.id)}
+                onTouchStart={() => startPress(doc)}
+                onTouchEnd={cancelPress}
+                onTouchMove={cancelPress}
+                className="sg-card flex cursor-pointer flex-col p-2 select-none"
+              >
+                <SemanticCover
+                  cover={doc.cover}
+                  title={doc.title}
+                  aspect="card"
+                  starred={doc.starred}
+                />
+                <div className="flex flex-1 flex-col justify-between px-0.5 pt-2 pb-0.5">
+                  <h3 className="line-clamp-2 text-[13px] leading-snug font-medium">
+                    {doc.title}
+                  </h3>
                   <div
-                    className="mt-1 flex items-center gap-1.5 text-[11px] font-medium"
+                    className="mt-1.5 flex items-center justify-between gap-1 text-[11px]"
                     style={{ color: 'var(--sg-text-muted)' }}
                   >
-                    <span
-                      className="h-1.5 w-1.5 rounded-full"
-                      style={{ background: getAppDescriptor(heroDoc.sourceAppId).brandColor }}
-                    />
-                    <span className="truncate">
-                      {getAppDescriptor(heroDoc.sourceAppId).name}
-                      {heroDoc.bindingLevel ? ` · 自动归类` : ''}
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ background: app.brandColor }}
+                      />
+                      <span className="truncate">{app.name}</span>
                     </span>
-                    <span className="opacity-50">·</span>
-                    <span className="shrink-0 tabular-nums">{formatRelTime(heroDoc.updatedAt)}</span>
+                    <span className="shrink-0 tabular-nums">{formatRelTime(doc.updatedAt)}</span>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  aria-label="卡片菜单"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setActionDoc(heroDoc);
-                  }}
-                  className="rounded-full p-1.5 opacity-60 hover:opacity-100"
-                >
-                  <MoreHorizontal className="h-4 w-4" />
-                </button>
-              </div>
-            </article>
-          )}
-
-          {/* 2-column 4:3 visual card masonry */}
-          <div className="grid grid-cols-2 gap-3">
-            {gridDocs.map((doc) => {
-              const app = getAppDescriptor(doc.sourceAppId);
-              return (
-                <article
-                  key={doc.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => void actions.openDocument(doc.id)}
-                  onKeyDown={(e) => e.key === 'Enter' && void actions.openDocument(doc.id)}
-                  onTouchStart={() => startPress(doc)}
-                  onTouchEnd={cancelPress}
-                  onTouchMove={cancelPress}
-                  className="sg-card flex cursor-pointer flex-col p-2 select-none"
-                >
-                  <SemanticCover cover={doc.cover} title={doc.title} aspect="card" starred={doc.starred} />
-                  <div className="flex flex-1 flex-col justify-between px-1 pt-2 pb-0.5">
-                    <h3 className="line-clamp-2 text-[13px] leading-snug font-semibold">
-                      {doc.title}
-                    </h3>
-                    <div
-                      className="mt-1.5 flex items-center justify-between gap-1 text-[10.5px] font-medium"
-                      style={{ color: 'var(--sg-text-muted)' }}
-                    >
-                      <span className="flex min-w-0 items-center gap-1">
-                        <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full"
-                          style={{ background: app.brandColor }}
-                        />
-                        <span className="truncate">{app.name}</span>
-                      </span>
-                      <span className="shrink-0 tabular-nums">{formatRelTime(doc.updatedAt)}</span>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
+              </article>
+            );
+          })}
         </div>
       )}
 
-      {/* Long-press / quick card actions sheet */}
+      {/* Quick actions sheet */}
       {actionDoc && (
         <div
           className="fixed inset-0 z-50 flex flex-col justify-end"
@@ -319,13 +294,13 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
           onClick={() => setActionDoc(null)}
         >
           <div
-            className="sg-glass-sheet sg-sheet-enter mx-auto w-full max-w-lg rounded-t-[28px] px-4 pt-4"
+            className="sg-sheet sg-sheet-enter mx-auto w-full max-w-lg rounded-t-[16px] px-4 pt-4"
             style={{ paddingBottom: 'calc(18px + var(--hv-safe-bottom))' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-3 flex items-center justify-between gap-2">
               <div className="truncate text-sm font-semibold">{actionDoc.title}</div>
-              <button type="button" aria-label="关闭" onClick={() => setActionDoc(null)} className="p-1 opacity-70">
+              <button type="button" aria-label="关闭" onClick={() => setActionDoc(null)} className="p-1 opacity-60">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -340,17 +315,18 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
                       await actions.reassignDocumentCategory(actionDoc.id, cat.id);
                       setActionDoc(null);
                     }}
-                    className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold"
+                    className="inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 text-xs font-medium"
                     style={
                       active
-                        ? { background: cat.color, color: '#fff' }
-                        : { background: 'var(--sg-card-bg)', border: '1px solid var(--sg-hairline)' }
+                        ? {
+                            background: 'var(--sg-primary)',
+                            borderColor: 'var(--sg-primary)',
+                            color: 'var(--sg-primary-fg)',
+                          }
+                        : { background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }
                     }
                   >
-                    <span
-                      className="h-1.5 w-1.5 rounded-full"
-                      style={{ background: active ? '#fff' : cat.color }}
-                    />
+                    <span className="h-1.5 w-1.5 rounded-full" style={{ background: cat.color }} />
                     {cat.name}
                   </button>
                 );
@@ -363,8 +339,8 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
                   await actions.toggleStar(actionDoc.id);
                   setActionDoc(null);
                 }}
-                className="flex items-center justify-center gap-1.5 rounded-full py-2.5 text-xs font-semibold"
-                style={{ background: 'var(--sg-card-bg)', border: '1px solid var(--sg-hairline)' }}
+                className="flex items-center justify-center gap-1.5 rounded-[8px] border py-2 text-xs font-medium"
+                style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
               >
                 <Star className={`h-3.5 w-3.5 ${actionDoc.starred ? 'fill-amber-400 text-amber-400' : ''}`} />
                 {actionDoc.starred ? '取消星标' : '星标'}
@@ -376,8 +352,8 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
                   setActionDoc(null);
                   void actions.exportDocumentHtml(id);
                 }}
-                className="flex items-center justify-center gap-1.5 rounded-full py-2.5 text-xs font-semibold"
-                style={{ background: 'var(--sg-card-bg)', border: '1px solid var(--sg-hairline)' }}
+                className="flex items-center justify-center gap-1.5 rounded-[8px] border py-2 text-xs font-medium"
+                style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
               >
                 <Download className="h-3.5 w-3.5" />
                 导出
@@ -389,8 +365,8 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
                   setActionDoc(null);
                   await actions.deleteDocument(id);
                 }}
-                className="flex items-center justify-center gap-1.5 rounded-full py-2.5 text-xs font-semibold"
-                style={{ background: 'rgba(225,29,72,0.12)', color: 'var(--sg-danger)' }}
+                className="flex items-center justify-center gap-1.5 rounded-[8px] border py-2 text-xs font-medium"
+                style={{ borderColor: 'var(--sg-border)', color: 'var(--sg-danger)' }}
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 删除
@@ -411,6 +387,12 @@ interface BindingsTabProps {
   controller: AppController;
 }
 
+const RULE_LEVEL_TEXT: Record<BindingLevel, string> = {
+  L1: '精确对话',
+  L2: '关键词',
+  L3: '后续全部',
+};
+
 export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
   const { state, actions } = controller;
   const [createOpen, setCreateOpen] = useState(false);
@@ -423,7 +405,7 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
   const [newLabel, setNewLabel] = useState('');
   const [newPattern, setNewPattern] = useState('');
 
-  const activeChannels = useMemo(
+  const appSwitches = useMemo(
     () => state.bindings.filter((b) => b.level === 'L3' || b.isActive),
     [state.bindings]
   );
@@ -459,86 +441,82 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
   };
 
   return (
-    <div className="relative z-10 mx-auto max-w-2xl px-4 sg-feed-bottom-pad">
+    <div className="sg-feed-bottom-pad mx-auto w-full max-w-3xl px-4">
       <header
         className="flex h-12 items-center justify-between"
         style={{ marginTop: 'var(--hv-safe-top)' }}
       >
-        <div>
-          <h1 className="text-[21px] font-bold tracking-tight">AI 对话绑定</h1>
-        </div>
+        <h1 className="text-[17px] font-semibold tracking-tight">AI 绑定</h1>
         <button
           type="button"
           onClick={() => setCreateOpen(true)}
-          className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-semibold"
-          style={{ background: 'var(--sg-accent)', color: 'var(--sg-accent-fg)' }}
+          className="inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-xs font-medium"
+          style={{ background: 'var(--sg-primary)', color: 'var(--sg-primary-fg)' }}
         >
-          <Plus className="h-3.5 w-3.5" /> 新建
+          <Plus className="h-3.5 w-3.5" /> 新建规则
         </button>
       </header>
-      <p className="mt-0.5 text-xs" style={{ color: 'var(--sg-text-muted)' }}>
-        绑定的 AI 对话再次导出 HTML 将自动归类保存，零选类阻断。
+      <p className="text-xs" style={{ color: 'var(--sg-text-muted)' }}>
+        绑定后的对话再次打开 HTML 时会自动归类，跳过选择步骤。
       </p>
 
-      {/* L3 Active Session Channels */}
-      <section className="mt-4 space-y-2.5">
-        <div className="flex items-center justify-between px-0.5">
-          <span className="text-[11px] font-semibold tracking-wide" style={{ color: 'var(--sg-text-muted)' }}>
-            活跃会话通道 · L3（当前正在聊）
-          </span>
-          <span className="text-[10.5px] tabular-nums" style={{ color: 'var(--sg-text-muted)' }}>
-            {activeChannels.filter((b) => b.enabled).length} 启用
-          </span>
+      {/* Auto-filing app toggles */}
+      <section className="mt-4">
+        <div
+          className="mb-2 text-[11px] font-medium"
+          style={{ color: 'var(--sg-text-muted)' }}
+        >
+          按应用自动归类
         </div>
-
-        {activeChannels.length === 0 ? (
-          <div className="sg-card p-5 text-center text-xs" style={{ color: 'var(--sg-text-muted)' }}>
-            还没有置顶 AI 会话通道，点右上角「新建」或首次保存时勾选绑定。
+        {appSwitches.length === 0 ? (
+          <div
+            className="rounded-[12px] border border-dashed p-6 text-center text-xs"
+            style={{ borderColor: 'var(--sg-border)', color: 'var(--sg-text-muted)' }}
+          >
+            暂无已开启的应用自动归类
           </div>
         ) : (
-          activeChannels.map((b) => {
-            const app = getAppDescriptor(b.appId);
-            const cat = state.categories.find((c) => c.id === b.categoryId);
-            return (
-              <div
-                key={b.id}
-                className="sg-card p-3.5"
-                style={{
-                  borderColor: b.enabled ? hexToRgba(app.brandColor, 0.34) : 'var(--sg-card-border)',
-                }}
-              >
-                <div className="flex items-center gap-3">
-                  <span
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-xs font-bold"
-                    style={{
-                      background: hexToRgba(app.brandColor, 0.14),
-                      color: app.brandColor,
-                    }}
-                  >
-                    {app.shortCode}
-                  </span>
+          <div
+            className="divide-y overflow-hidden rounded-[12px] border"
+            style={{
+              background: 'var(--sg-surface)',
+              borderColor: 'var(--sg-border)',
+            }}
+          >
+            {appSwitches.map((b) => {
+              const app = getAppDescriptor(b.appId);
+              const cat = state.categories.find((c) => c.id === b.categoryId);
+              return (
+                <div
+                  key={b.id}
+                  className="flex items-center justify-between gap-3 px-3.5 py-3"
+                  style={{ borderColor: 'var(--sg-border)' }}
+                >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-sm font-semibold">{app.name}</span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ background: b.enabled ? 'var(--sg-emerald)' : app.brandColor }}
+                      />
+                      <span className="truncate text-[13px] font-medium">{app.name}</span>
                       <span className="truncate text-xs" style={{ color: 'var(--sg-text-muted)' }}>
-                        · {b.label}
+                        {b.label}
                       </span>
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: 'var(--sg-text-muted)' }}>
-                      <span>自动归入</span>
+                    <div
+                      className="mt-0.5 flex items-center gap-1.5 pl-4 text-[11px]"
+                      style={{ color: 'var(--sg-text-muted)' }}
+                    >
                       <button
                         type="button"
                         onClick={() => setEditTarget(b)}
-                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold"
-                        style={{ background: hexToRgba(cat?.color ?? '#64748b', 0.14), color: 'var(--sg-text)' }}
+                        className="underline-offset-2 hover:underline"
+                        style={{ color: 'var(--sg-text-secondary)' }}
                       >
-                        <span
-                          className="h-1.5 w-1.5 rounded-full"
-                          style={{ background: cat?.color ?? '#64748b' }}
-                        />
-                        {cat?.name ?? '未分类'}
+                        存入「{cat?.name ?? '未分类'}」
                       </button>
-                      <span className="tabular-nums">命中 {b.hitCount}</span>
+                      <span>·</span>
+                      <span className="tabular-nums">已归类 {b.hitCount} 次</span>
                     </div>
                   </div>
                   <button
@@ -546,97 +524,106 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
                     role="switch"
                     aria-checked={b.enabled}
                     onClick={() => void actions.toggleBindingEnabled(b.id)}
-                    className="relative h-6 w-11 shrink-0 rounded-full transition-colors"
-                    style={{ background: b.enabled ? app.brandColor : 'var(--sg-hairline)' }}
+                    className="relative h-5 w-9 shrink-0 rounded-full transition-colors"
+                    style={{ background: b.enabled ? 'var(--sg-emerald)' : 'var(--sg-border-strong)' }}
                   >
                     <span
-                      className="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform"
+                      className="absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform"
                       style={{
                         left: '2px',
-                        transform: b.enabled ? 'translateX(20px)' : 'translateX(0)',
+                        transform: b.enabled ? 'translateX(16px)' : 'translateX(0)',
                       }}
                     />
                   </button>
                 </div>
-              </div>
-            );
-          })
+              );
+            })}
+          </div>
         )}
       </section>
 
-      {/* L1 / L2 exact & keyword rules */}
-      <section className="mt-5 space-y-2.5">
-        <div className="px-0.5 text-[11px] font-semibold tracking-wide" style={{ color: 'var(--sg-text-muted)' }}>
-          精确与关键词规则 · L1 / L2
+      {/* Conversation & keyword rules */}
+      <section className="mt-5">
+        <div className="mb-2 text-[11px] font-medium" style={{ color: 'var(--sg-text-muted)' }}>
+          对话与关键词规则
         </div>
         {rules.length === 0 ? (
-          <div className="sg-card p-5 text-center text-xs" style={{ color: 'var(--sg-text-muted)' }}>
-            暂无 L1/L2 规则。
+          <div
+            className="rounded-[12px] border border-dashed p-6 text-center text-xs"
+            style={{ borderColor: 'var(--sg-border)', color: 'var(--sg-text-muted)' }}
+          >
+            暂无规则
           </div>
         ) : (
-          rules.map((b) => {
-            const app = getAppDescriptor(b.appId);
-            const cat = state.categories.find((c) => c.id === b.categoryId);
-            return (
-              <div key={b.id} className="sg-card flex items-center gap-3 p-3">
-                <span
-                  className="shrink-0 rounded-lg px-1.5 py-1 text-[10px] font-bold"
-                  style={{ background: 'var(--sg-accent-soft)', color: 'var(--sg-accent)' }}
+          <div
+            className="divide-y overflow-hidden rounded-[12px] border"
+            style={{ background: 'var(--sg-surface)', borderColor: 'var(--sg-border)' }}
+          >
+            {rules.map((b) => {
+              const app = getAppDescriptor(b.appId);
+              const cat = state.categories.find((c) => c.id === b.categoryId);
+              return (
+                <div
+                  key={b.id}
+                  className="flex items-center gap-3 px-3.5 py-2.5"
+                  style={{ borderColor: 'var(--sg-border)' }}
                 >
-                  {b.level}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ background: b.enabled ? 'var(--sg-emerald)' : 'var(--sg-text-muted)' }}
+                      />
+                      <span className="truncate text-[13px] font-medium">
+                        {app.name} · {b.label}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate pl-3.5 text-[11px]" style={{ color: 'var(--sg-text-muted)' }}>
+                      {RULE_LEVEL_TEXT[b.level]} · 存入「{cat?.name ?? '未分类'}」 · {b.hitCount} 次
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={b.enabled}
+                    onClick={() => void actions.toggleBindingEnabled(b.id)}
+                    className="relative h-5 w-9 shrink-0 rounded-full transition-colors"
+                    style={{ background: b.enabled ? 'var(--sg-emerald)' : 'var(--sg-border-strong)' }}
+                  >
                     <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ background: app.brandColor }}
+                      className="absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform"
+                      style={{
+                        left: '2px',
+                        transform: b.enabled ? 'translateX(16px)' : 'translateX(0)',
+                      }}
                     />
-                    <span className="truncate text-xs font-semibold">
-                      {app.name} · {b.label}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 truncate text-[11px]" style={{ color: 'var(--sg-text-muted)' }}>
-                    → {cat?.name ?? '未分类'}
-                    {b.titleKeywords?.length ? ` · 含 ${b.titleKeywords.join(' / ')}` : ''}
-                    {b.conversationKey ? ` · ID:${b.conversationKey.slice(0, 10)}` : ''}
-                    {' · '}命中 {b.hitCount}
-                  </div>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="编辑"
+                    onClick={() => setEditTarget(b)}
+                    className="rounded-[6px] p-1 opacity-60 hover:opacity-100"
+                  >
+                    <MoreHorizontal className="h-4 w-4" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void actions.toggleBindingEnabled(b.id)}
-                  className="rounded-full px-2.5 py-1 text-[10.5px] font-semibold"
-                  style={
-                    b.enabled
-                      ? { background: hexToRgba(app.brandColor, 0.14), color: app.brandColor }
-                      : { background: 'var(--sg-hairline)', color: 'var(--sg-text-muted)' }
-                  }
-                >
-                  {b.enabled ? '启用' : '暂停'}
-                </button>
-                <button
-                  type="button"
-                  aria-label="编辑规则"
-                  onClick={() => setEditTarget(b)}
-                  className="rounded-full p-1 opacity-60 hover:opacity-100"
-                >
-                  <MoreHorizontal className="h-4 w-4" />
-                </button>
-              </div>
-            );
-          })
+              );
+            })}
+          </div>
         )}
       </section>
 
-      {/* Intent Simulator quick trigger */}
       <button
         type="button"
         onClick={() => actions.setSimulatorOpen(true)}
-        className="sg-card mt-5 flex w-full items-center justify-center gap-2 py-3 text-xs font-semibold"
-        style={{ color: 'var(--sg-accent)' }}
+        className="mt-4 flex w-full items-center justify-center rounded-[10px] border py-2.5 text-xs font-medium"
+        style={{
+          background: 'var(--sg-bg-subtle)',
+          borderColor: 'var(--sg-border)',
+          color: 'var(--sg-text-secondary)',
+        }}
       >
-        <Zap className="h-4 w-4" />
-        打开多 AI 应用 Intent 模拟器实测
+        模拟外部打开测试
       </button>
 
       {/* Create Rule Sheet */}
@@ -649,12 +636,12 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
           <form
             onSubmit={(e) => void handleCreate(e)}
             onClick={(e) => e.stopPropagation()}
-            className="sg-glass-sheet sg-sheet-enter mx-auto w-full max-w-lg space-y-3 rounded-t-[28px] px-4 pt-4"
+            className="sg-sheet sg-sheet-enter mx-auto w-full max-w-lg space-y-3 rounded-t-[16px] px-4 pt-4"
             style={{ paddingBottom: 'calc(18px + var(--hv-safe-bottom))' }}
           >
             <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold">新建 AI 对话绑定</div>
-              <button type="button" aria-label="关闭" onClick={() => setCreateOpen(false)} className="p-1 opacity-70">
+              <div className="text-sm font-semibold">新建自动归类规则</div>
+              <button type="button" aria-label="关闭" onClick={() => setCreateOpen(false)} className="p-1 opacity-60">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -663,8 +650,8 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
               <select
                 value={newAppId}
                 onChange={(e) => setNewAppId(e.target.value)}
-                className="rounded-2xl border px-3 py-2 text-xs outline-none"
-                style={{ background: 'var(--sg-card-bg)', borderColor: 'var(--sg-hairline)', color: 'var(--sg-text)' }}
+                className="rounded-[8px] border px-2.5 py-2 text-xs outline-none"
+                style={{ background: 'var(--sg-bg)', borderColor: 'var(--sg-border)', color: 'var(--sg-text)' }}
               >
                 {PRIMARY_AI_APPS.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -675,8 +662,8 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
               <select
                 value={newCatId}
                 onChange={(e) => setNewCatId(e.target.value)}
-                className="rounded-2xl border px-3 py-2 text-xs outline-none"
-                style={{ background: 'var(--sg-card-bg)', borderColor: 'var(--sg-hairline)', color: 'var(--sg-text)' }}
+                className="rounded-[8px] border px-2.5 py-2 text-xs outline-none"
+                style={{ background: 'var(--sg-bg)', borderColor: 'var(--sg-border)', color: 'var(--sg-text)' }}
               >
                 {state.categories
                   .filter((c) => c.id !== INBOX_CATEGORY_ID)
@@ -688,20 +675,24 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
               </select>
             </div>
 
-            <div className="flex gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
               {(['L3', 'L2', 'L1'] as BindingLevel[]).map((lv) => (
                 <button
                   key={lv}
                   type="button"
                   onClick={() => setNewLevel(lv)}
-                  className="flex-1 rounded-full py-1.5 text-xs font-semibold"
+                  className="rounded-[8px] border py-1.5 text-xs font-medium"
                   style={
                     newLevel === lv
-                      ? { background: 'var(--sg-accent)', color: 'var(--sg-accent-fg)' }
-                      : { background: 'var(--sg-card-bg)', border: '1px solid var(--sg-hairline)' }
+                      ? {
+                          background: 'var(--sg-primary)',
+                          borderColor: 'var(--sg-primary)',
+                          color: 'var(--sg-primary-fg)',
+                        }
+                      : { background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }
                   }
                 >
-                  {lv === 'L3' ? 'L3 活跃会话' : lv === 'L2' ? 'L2 关键词' : 'L1 精确ID'}
+                  {RULE_LEVEL_TEXT[lv]}
                 </button>
               ))}
             </div>
@@ -710,33 +701,33 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
               required
               value={newLabel}
               onChange={(e) => setNewLabel(e.target.value)}
-              placeholder="规则备注名（如：数据可视化对话）"
-              className="w-full rounded-2xl border px-3 py-2 text-xs outline-none"
-              style={{ background: 'var(--sg-card-bg)', borderColor: 'var(--sg-hairline)', color: 'var(--sg-text)' }}
+              placeholder="备注名称（如：工作周报）"
+              className="w-full rounded-[8px] border px-3 py-2 text-xs outline-none"
+              style={{ background: 'var(--sg-bg)', borderColor: 'var(--sg-border)', color: 'var(--sg-text)' }}
             />
 
             {newLevel !== 'L3' && (
               <input
                 value={newPattern}
                 onChange={(e) => setNewPattern(e.target.value)}
-                placeholder={newLevel === 'L1' ? '对话 ID 或分享 UUID' : '关键词，空格或逗号分隔'}
-                className="w-full rounded-2xl border px-3 py-2 text-xs outline-none"
-                style={{ background: 'var(--sg-card-bg)', borderColor: 'var(--sg-hairline)', color: 'var(--sg-text)' }}
+                placeholder={newLevel === 'L1' ? '对话链接 ID' : '关键词，空格或逗号分隔'}
+                className="w-full rounded-[8px] border px-3 py-2 text-xs outline-none"
+                style={{ background: 'var(--sg-bg)', borderColor: 'var(--sg-border)', color: 'var(--sg-text)' }}
               />
             )}
 
             <button
               type="submit"
-              className="w-full rounded-full py-2.5 text-xs font-semibold"
-              style={{ background: 'var(--sg-accent)', color: 'var(--sg-accent-fg)' }}
+              className="w-full rounded-[8px] py-2 text-xs font-medium"
+              style={{ background: 'var(--sg-primary)', color: 'var(--sg-primary-fg)' }}
             >
-              创建并启用
+              保存规则
             </button>
           </form>
         </div>
       )}
 
-      {/* Quick Edit Binding Sheet */}
+      {/* Edit Binding Sheet */}
       {editTarget && (
         <div
           className="fixed inset-0 z-50 flex flex-col justify-end"
@@ -744,7 +735,7 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
           onClick={() => setEditTarget(null)}
         >
           <div
-            className="sg-glass-sheet sg-sheet-enter mx-auto w-full max-w-lg space-y-3 rounded-t-[28px] px-4 pt-4"
+            className="sg-sheet sg-sheet-enter mx-auto w-full max-w-lg space-y-3 rounded-t-[16px] px-4 pt-4"
             style={{ paddingBottom: 'calc(18px + var(--hv-safe-bottom))' }}
             onClick={(e) => e.stopPropagation()}
           >
@@ -752,7 +743,7 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
               <div className="text-sm font-semibold">
                 {getAppDescriptor(editTarget.appId).name} · {editTarget.label}
               </div>
-              <button type="button" aria-label="关闭" onClick={() => setEditTarget(null)} className="p-1 opacity-70">
+              <button type="button" aria-label="关闭" onClick={() => setEditTarget(null)} className="p-1 opacity-60">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -769,17 +760,18 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
                         await actions.updateBinding(editTarget.id, { categoryId: cat.id });
                         setEditTarget(null);
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold"
+                      className="inline-flex items-center gap-1.5 rounded-[8px] border px-3 py-1.5 text-xs font-medium"
                       style={
                         active
-                          ? { background: cat.color, color: '#fff' }
-                          : { background: 'var(--sg-card-bg)', border: '1px solid var(--sg-hairline)' }
+                          ? {
+                              background: 'var(--sg-primary)',
+                              borderColor: 'var(--sg-primary)',
+                              color: 'var(--sg-primary-fg)',
+                            }
+                          : { background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }
                       }
                     >
-                      <span
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{ background: active ? '#fff' : cat.color }}
-                      />
+                      <span className="h-1.5 w-1.5 rounded-full" style={{ background: cat.color }} />
                       {cat.name}
                     </button>
                   );
@@ -791,11 +783,11 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
                 await actions.deleteBinding(editTarget.id);
                 setEditTarget(null);
               }}
-              className="flex w-full items-center justify-center gap-1.5 rounded-full py-2.5 text-xs font-semibold"
-              style={{ background: 'rgba(225,29,72,0.12)', color: 'var(--sg-danger)' }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-[8px] border py-2 text-xs font-medium"
+              style={{ borderColor: 'var(--sg-border)', color: 'var(--sg-danger)' }}
             >
               <Trash2 className="h-3.5 w-3.5" />
-              解除绑定
+              移除此绑定
             </button>
           </div>
         </div>
@@ -805,7 +797,7 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
 };
 
 /* -------------------------------------------------------------------------- */
-/*                                3. Spaces Tab                               */
+/*                               3. Categories Tab                            */
 /* -------------------------------------------------------------------------- */
 
 interface SpacesTabProps {
@@ -843,7 +835,10 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
   }, [state.bindings]);
 
   const sourceApps = useMemo(
-    () => AI_APP_REGISTRY.filter((a) => a.kind === 'ai' || a.id === 'wechat' || a.id === 'qq' || a.id === 'browser'),
+    () =>
+      AI_APP_REGISTRY.filter(
+        (a) => a.kind === 'ai' || a.id === 'wechat' || a.id === 'qq' || a.id === 'browser'
+      ),
     []
   );
 
@@ -855,29 +850,26 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
     setNewOpen(false);
   };
 
-  const inboxCount = (docsByCat.get(INBOX_CATEGORY_ID) ?? []).length;
-  const starredCount = state.documents.filter((d) => d.starred).length;
   const editingCat = state.categories.find((c) => c.id === editCatId) ?? null;
 
   return (
-    <div className="relative z-10 mx-auto max-w-2xl px-4 sg-feed-bottom-pad">
+    <div className="sg-feed-bottom-pad mx-auto w-full max-w-5xl px-4">
       <header
         className="flex h-12 items-center justify-between"
         style={{ marginTop: 'var(--hv-safe-top)' }}
       >
-        <h1 className="text-[21px] font-bold tracking-tight">分类空间</h1>
+        <h1 className="text-[17px] font-semibold tracking-tight">分类</h1>
         <button
           type="button"
           onClick={() => setNewOpen(true)}
-          className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-semibold"
-          style={{ background: 'var(--sg-accent)', color: 'var(--sg-accent-fg)' }}
+          className="inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-xs font-medium"
+          style={{ background: 'var(--sg-primary)', color: 'var(--sg-primary-fg)' }}
         >
           <Plus className="h-3.5 w-3.5" /> 新建
         </button>
       </header>
 
-      {/* Stacked card category grid */}
-      <div className="mt-3 grid grid-cols-2 gap-3">
+      <div className="mt-2 grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
         {state.categories.map((cat) => {
           const catDocs = docsByCat.get(cat.id) ?? [];
           const boundIds = boundAppsByCat.get(cat.id) ?? [];
@@ -898,41 +890,30 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
                   onJumpToGallery();
                 }
               }}
-              className="sg-card relative flex cursor-pointer flex-col gap-2.5 p-3"
-              style={{ borderColor: hexToRgba(cat.color, 0.24) }}
+              className="sg-card flex cursor-pointer flex-col gap-2.5 p-2.5"
             >
-              <StackedFanPreview docs={catDocs} color={cat.color} />
-              <div className="flex items-start justify-between gap-1">
+              <StackedPreview docs={catDocs} />
+              <div className="flex items-start justify-between gap-1 px-0.5">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: cat.color }} />
-                    <span className="truncate text-[13px] font-semibold">{cat.name}</span>
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: cat.color }} />
+                    <span className="truncate text-[13px] font-medium">{cat.name}</span>
                   </div>
-                  <div className="mt-0.5 flex items-center gap-1 text-[10.5px] tabular-nums" style={{ color: 'var(--sg-text-muted)' }}>
-                    <span>{catDocs.length} 篇</span>
-                    {boundIds.length > 0 && (
-                      <>
-                        <span>·</span>
-                        <span>
-                          {boundIds
-                            .slice(0, 2)
-                            .map((id) => getAppDescriptor(id).shortCode)
-                            .join(' ')}
-                        </span>
-                      </>
-                    )}
+                  <div className="mt-0.5 text-[11px] tabular-nums" style={{ color: 'var(--sg-text-muted)' }}>
+                    {catDocs.length} 篇
+                    {boundIds.length > 0 && ` · 已绑 ${boundIds.length} 个应用`}
                   </div>
                 </div>
                 {!cat.isSystem && (
                   <button
                     type="button"
-                    aria-label="管理分类"
+                    aria-label="编辑分类"
                     onClick={(e) => {
                       e.stopPropagation();
                       setEditCatId(cat.id);
                       setEditName(cat.name);
                     }}
-                    className="rounded-full p-1 opacity-60 hover:opacity-100"
+                    className="rounded-[6px] p-1 opacity-55 hover:opacity-100"
                   >
                     <MoreHorizontal className="h-3.5 w-3.5" />
                   </button>
@@ -941,58 +922,14 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
             </div>
           );
         })}
-
-        <button
-          type="button"
-          onClick={() => setNewOpen(true)}
-          className="flex min-h-[126px] flex-col items-center justify-center gap-1.5 rounded-[20px] border border-dashed text-xs font-medium"
-          style={{ borderColor: 'var(--sg-hairline)', color: 'var(--sg-text-muted)' }}
-        >
-          <Plus className="h-5 w-5" />
-          新建分类
-        </button>
       </div>
 
-      {/* Quick filters */}
-      <section className="mt-5">
-        <div className="mb-2 px-0.5 text-[11px] font-semibold" style={{ color: 'var(--sg-text-muted)' }}>
-          快捷筛选
-        </div>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              actions.setOnlyStarred(false);
-              actions.setSelectedAppId(null);
-              actions.setSelectedCategoryId(INBOX_CATEGORY_ID);
-              onJumpToGallery();
-            }}
-            className="sg-chip px-3.5 py-2 text-xs font-semibold tabular-nums"
-          >
-            未分类 ({inboxCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              actions.setSelectedCategoryId(null);
-              actions.setSelectedAppId(null);
-              actions.setOnlyStarred(true);
-              onJumpToGallery();
-            }}
-            className="sg-chip inline-flex items-center gap-1 px-3.5 py-2 text-xs font-semibold tabular-nums"
-          >
-            <Star className="h-3 w-3 text-amber-400 fill-amber-400" />
-            星标 ({starredCount})
-          </button>
-        </div>
-      </section>
-
-      {/* Filter by AI / relay source */}
-      <section className="mt-5">
-        <div className="mb-2 px-0.5 text-[11px] font-semibold" style={{ color: 'var(--sg-text-muted)' }}>
+      {/* Filter by source */}
+      <section className="mt-6">
+        <div className="mb-2 text-[11px] font-medium" style={{ color: 'var(--sg-text-muted)' }}>
           按来源筛选
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-1.5">
           {sourceApps.map((app) => (
             <button
               key={app.id}
@@ -1003,14 +940,10 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
                 actions.setSelectedAppId(app.id);
                 onJumpToGallery();
               }}
-              className="sg-chip inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold"
+              className="inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 text-xs font-medium"
+              style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
             >
-              <span
-                className="flex h-5 w-5 items-center justify-center rounded-full text-[9px] font-bold text-white"
-                style={{ background: app.brandColor }}
-              >
-                {app.shortCode}
-              </span>
+              <span className="h-1.5 w-1.5 rounded-full" style={{ background: app.brandColor }} />
               {app.name}
             </button>
           ))}
@@ -1027,12 +960,12 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
           <form
             onSubmit={(e) => void handleCreateCat(e)}
             onClick={(e) => e.stopPropagation()}
-            className="sg-glass-sheet sg-sheet-enter mx-auto w-full max-w-lg space-y-3 rounded-t-[28px] px-4 pt-4"
+            className="sg-sheet sg-sheet-enter mx-auto w-full max-w-lg space-y-3 rounded-t-[16px] px-4 pt-4"
             style={{ paddingBottom: 'calc(18px + var(--hv-safe-bottom))' }}
           >
             <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold">新建分类空间</div>
-              <button type="button" aria-label="关闭" onClick={() => setNewOpen(false)} className="p-1 opacity-70">
+              <div className="text-sm font-semibold">新建分类</div>
+              <button type="button" aria-label="关闭" onClick={() => setNewOpen(false)} className="p-1 opacity-60">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -1040,32 +973,31 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="如：AI 图表 / 前端参考 / 学习卡"
-              className="w-full rounded-2xl border px-3 py-2.5 text-xs outline-none"
-              style={{ background: 'var(--sg-card-bg)', borderColor: 'var(--sg-hairline)', color: 'var(--sg-text)' }}
+              placeholder="分类名称"
+              className="w-full rounded-[8px] border px-3 py-2 text-xs outline-none"
+              style={{ background: 'var(--sg-bg)', borderColor: 'var(--sg-border)', color: 'var(--sg-text)' }}
             />
-            <div className="flex gap-2">
+            <div className="flex gap-2.5">
               {CATEGORY_PRESET_COLORS.map((c) => (
                 <button
                   key={c}
                   type="button"
                   aria-label={`选择颜色 ${c}`}
                   onClick={() => setColor(c)}
-                  className="h-7 w-7 rounded-full transition-transform"
+                  className="h-6 w-6 rounded-full"
                   style={{
                     background: c,
-                    transform: color === c ? 'scale(1.18)' : 'scale(1)',
-                    boxShadow: color === c ? `0 0 0 2px var(--sg-card-bg), 0 0 0 4px ${c}` : 'none',
+                    boxShadow: color === c ? `0 0 0 2px var(--sg-surface), 0 0 0 3.5px ${c}` : 'none',
                   }}
                 />
               ))}
             </div>
             <button
               type="submit"
-              className="w-full rounded-full py-2.5 text-xs font-semibold"
-              style={{ background: 'var(--sg-accent)', color: 'var(--sg-accent-fg)' }}
+              className="w-full rounded-[8px] py-2 text-xs font-medium"
+              style={{ background: 'var(--sg-primary)', color: 'var(--sg-primary-fg)' }}
             >
-              创建分类
+              创建
             </button>
           </form>
         </div>
@@ -1080,12 +1012,12 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="sg-glass-sheet sg-sheet-enter mx-auto w-full max-w-lg space-y-3 rounded-t-[28px] px-4 pt-4"
+            className="sg-sheet sg-sheet-enter mx-auto w-full max-w-lg space-y-3 rounded-t-[16px] px-4 pt-4"
             style={{ paddingBottom: 'calc(18px + var(--hv-safe-bottom))' }}
           >
             <div className="flex items-center justify-between">
               <div className="text-sm font-semibold">编辑分类</div>
-              <button type="button" aria-label="关闭" onClick={() => setEditCatId(null)} className="p-1 opacity-70">
+              <button type="button" aria-label="关闭" onClick={() => setEditCatId(null)} className="p-1 opacity-60">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -1093,8 +1025,8 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
               <input
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                className="flex-1 rounded-2xl border px-3 py-2 text-xs outline-none"
-                style={{ background: 'var(--sg-card-bg)', borderColor: 'var(--sg-hairline)', color: 'var(--sg-text)' }}
+                className="flex-1 rounded-[8px] border px-3 py-2 text-xs outline-none"
+                style={{ background: 'var(--sg-bg)', borderColor: 'var(--sg-border)', color: 'var(--sg-text)' }}
               />
               <button
                 type="button"
@@ -1104,8 +1036,8 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
                   }
                   setEditCatId(null);
                 }}
-                className="rounded-full px-4 py-2 text-xs font-semibold"
-                style={{ background: 'var(--sg-accent)', color: 'var(--sg-accent-fg)' }}
+                className="rounded-[8px] px-4 py-2 text-xs font-medium"
+                style={{ background: 'var(--sg-primary)', color: 'var(--sg-primary-fg)' }}
               >
                 保存
               </button>
@@ -1116,11 +1048,11 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
                 await actions.deleteCategory(editingCat.id);
                 setEditCatId(null);
               }}
-              className="flex w-full items-center justify-center gap-1.5 rounded-full py-2.5 text-xs font-semibold"
-              style={{ background: 'rgba(225,29,72,0.12)', color: 'var(--sg-danger)' }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-[8px] border py-2 text-xs font-medium"
+              style={{ borderColor: 'var(--sg-border)', color: 'var(--sg-danger)' }}
             >
               <Trash2 className="h-3.5 w-3.5" />
-              删除分类（文档自动保留在未分类）
+              删除分类（文档保留在未分类）
             </button>
           </div>
         </div>

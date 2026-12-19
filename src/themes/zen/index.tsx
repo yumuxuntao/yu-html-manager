@@ -1,117 +1,249 @@
-import React, { useState } from 'react';
-import { BookText, FolderKanban, Link2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Folder, Link2, List, Plus, Search, Settings, X } from 'lucide-react';
 import type { SchemeViewProps } from '../../core/types';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
 import { PaperAutoToast } from './PaperAutoToast';
 import { PaperBindingsView } from './PaperBindingsView';
 import { PaperCategoriesView } from './PaperCategoriesView';
 import { PaperIncomingSheet } from './PaperIncomingSheet';
-import { PaperLibraryView, type ZenSortMode } from './PaperLibraryView';
+import { PaperLibraryView } from './PaperLibraryView';
 import { PaperViewerOverlay } from './PaperViewerOverlay';
 import './zen.css';
 
-type ZenTab = 'library' | 'bindings' | 'categories';
+type MobileTab = 'library' | 'bindings' | 'categories';
+type SidebarTab = 'library' | 'bindings';
 
-const TABS: Array<{ id: ZenTab; label: string; Icon: React.FC<{ className?: string }> }> = [
-  { id: 'library', label: '文库', Icon: BookText },
-  { id: 'bindings', label: '绑定', Icon: Link2 },
-  { id: 'categories', label: '分类', Icon: FolderKanban },
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(min-width: 768px)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  return isDesktop;
+}
+
+const MOBILE_TABS: Array<{ id: MobileTab; label: string; Icon: React.FC<{ className?: string }> }> = [
+  { id: 'library', label: '文库', Icon: List },
+  { id: 'bindings', label: 'AI 绑定', Icon: Link2 },
+  { id: 'categories', label: '分类', Icon: Folder },
 ];
 
 export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const { state, actions } = controller;
-  const [activeTab, setActiveTab] = useState<ZenTab>('library');
-  const [sortMode, setSortMode] = useState<ZenSortMode>('updated');
+  const isDesktop = useIsDesktop();
+  const [mobileTab, setMobileTab] = useState<MobileTab>('library');
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('library');
   const [toastReassign, setToastReassign] = useState<{ docId: string; currentCategoryId: string } | null>(null);
+  const didAutoSelectRef = useRef(false);
+
+  // On desktop initial load, auto-open the first document once for instant Orca dual-pane preview
+  useEffect(() => {
+    if (!isDesktop || !state.ready || didAutoSelectRef.current) return;
+    if (state.activeDocId) {
+      didAutoSelectRef.current = true;
+      return;
+    }
+    if (state.documents.length > 0) {
+      didAutoSelectRef.current = true;
+      void actions.openDocument(state.documents[0].id);
+    }
+  }, [isDesktop, state.ready, state.activeDocId, state.documents, actions]);
 
   const handleOpenCategory = (categoryId: string) => {
     actions.setOnlyStarred(false);
     actions.setSelectedAppId(null);
     actions.setSelectedCategoryId(categoryId);
-    setActiveTab('library');
+    setMobileTab('library');
   };
 
   return (
     <div
       data-scheme="zen"
       data-color-mode={state.settings.colorMode}
-      className="zp-root relative mx-auto flex min-h-[100dvh] w-full max-w-lg flex-col"
+      className="zp-root relative flex min-h-[100dvh] w-full flex-col"
     >
-      {/* Active tab page */}
-      <main className="flex-1">
-        {activeTab === 'library' && (
-          <PaperLibraryView
-            controller={controller}
-            sortMode={sortMode}
-            onChangeSort={setSortMode}
-          />
-        )}
-        {activeTab === 'bindings' && <PaperBindingsView controller={controller} />}
-        {activeTab === 'categories' && (
-          <PaperCategoriesView
-            controller={controller}
-            onOpenCategoryInLibrary={handleOpenCategory}
-          />
-        )}
-      </main>
+      {isDesktop ? (
+        /* ==================== DESKTOP: Orca Dual-Pane Workspace ==================== */
+        <div className="flex h-[100dvh] w-full overflow-hidden">
+          <aside
+            className="flex h-full w-[320px] shrink-0 flex-col border-r"
+            style={{ backgroundColor: 'var(--zp-sidebar)', borderColor: 'var(--zp-border)' }}
+          >
+            {/* 44px minimal header */}
+            <div className="flex h-[44px] shrink-0 items-center justify-between px-3">
+              <span className="text-[14px] font-semibold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
+                HTML Vault
+              </span>
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  aria-label="导入或模拟外部打开"
+                  title="导入 / 模拟外部打开"
+                  onClick={() => actions.setSimulatorOpen(true)}
+                  className="zp-ghost flex h-7 w-7 items-center justify-center rounded-md"
+                  style={{ color: 'var(--zp-ink-secondary)' }}
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="设置"
+                  title="设置与外观切换"
+                  onClick={() => actions.setGuideModalOpen(true)}
+                  className="zp-ghost flex h-7 w-7 items-center justify-center rounded-md"
+                  style={{ color: 'var(--zp-ink-secondary)' }}
+                >
+                  <Settings className="h-[15px] w-[15px]" />
+                </button>
+              </div>
+            </div>
 
-      {/* Minimal 3-Tab bottom bar (solid paper surface, 0 backdrop-filter) */}
-      <nav
-        aria-label="主导航"
-        className="fixed inset-x-0 bottom-0 z-30 mx-auto flex w-full max-w-lg items-stretch border-t"
-        style={{
-          backgroundColor: 'var(--zp-surface-elevated)',
-          borderColor: 'var(--zp-border)',
-          paddingBottom: 'var(--hv-safe-bottom)',
-          height: 'calc(56px + var(--hv-safe-bottom))',
-        }}
-      >
-        {TABS.map(({ id, label, Icon }) => {
-          const active = activeTab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              aria-current={active ? 'page' : undefined}
-              onClick={() => setActiveTab(id)}
-              className="relative flex flex-1 flex-col items-center justify-center gap-0.5 transition-colors"
-              style={{ color: active ? 'var(--zp-accent)' : 'var(--zp-ink-tertiary)' }}
-            >
-              <Icon className="h-[19px] w-[19px]" />
-              <span className="text-[11px] font-medium">{label}</span>
-              {active && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-0 h-[2px] w-7 rounded-full"
-                  style={{ backgroundColor: 'var(--zp-accent)' }}
+            {/* 34px inset search input */}
+            <div className="shrink-0 px-3 pb-2.5">
+              <div
+                className="flex h-[34px] items-center gap-2 rounded-[7px] border px-2.5"
+                style={{ backgroundColor: 'var(--zp-surface)', borderColor: 'var(--zp-border)' }}
+              >
+                <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--zp-ink-tertiary)' }} />
+                <input
+                  type="search"
+                  value={state.searchQuery}
+                  onChange={(e) => actions.setSearchQuery(e.target.value)}
+                  placeholder={sidebarTab === 'library' ? '搜索文档…' : '筛选绑定…'}
+                  className="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none"
+                  style={{ color: 'var(--zp-ink-primary)' }}
                 />
-              )}
-            </button>
-          );
-        })}
-      </nav>
+                {state.searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="清空"
+                    onClick={() => actions.setSearchQuery('')}
+                    className="flex h-4 w-4 items-center justify-center rounded-full"
+                    style={{ color: 'var(--zp-ink-tertiary)' }}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </div>
 
-      {/* Full-bleed HTML immersive viewer */}
-      <PaperViewerOverlay controller={controller} />
+            {/* 2-item segmented switch */}
+            <div className="shrink-0 px-3 pb-2.5">
+              <div
+                className="grid grid-cols-2 rounded-[7px] p-0.5"
+                style={{ backgroundColor: 'var(--zp-surface-subtle)' }}
+              >
+                {(
+                  [
+                    ['library', '文库'],
+                    ['bindings', 'AI 绑定'],
+                  ] as const
+                ).map(([tab, label]) => {
+                  const active = sidebarTab === tab;
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setSidebarTab(tab)}
+                      className={`h-[26px] rounded-[5px] text-[12px] font-medium transition-colors ${active ? 'zp-seg-active' : ''}`}
+                      style={!active ? { color: 'var(--zp-ink-secondary)' } : undefined}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-      {/* First-time incoming classify & one-tap conversation bind sheet */}
+            {/* Sidebar content */}
+            {sidebarTab === 'library' ? (
+              <PaperLibraryView controller={controller} variant="desktop-sidebar" />
+            ) : (
+              <PaperBindingsView controller={controller} variant="desktop-sidebar" />
+            )}
+          </aside>
+
+          {/* Right flex-1 live preview pane */}
+          <main className="flex h-full min-w-0 flex-1 flex-col">
+            <PaperViewerOverlay controller={controller} embedded />
+          </main>
+        </div>
+      ) : (
+        /* ==================== MOBILE: Clean Single-Pane Orca Layout ==================== */
+        <>
+          <main className="flex-1">
+            {mobileTab === 'library' && (
+              <PaperLibraryView controller={controller} variant="mobile-page" />
+            )}
+            {mobileTab === 'bindings' && (
+              <PaperBindingsView controller={controller} variant="mobile-page" />
+            )}
+            {mobileTab === 'categories' && (
+              <PaperCategoriesView
+                controller={controller}
+                onOpenCategoryInLibrary={handleOpenCategory}
+              />
+            )}
+          </main>
+
+          <nav
+            aria-label="主导航"
+            className="fixed inset-x-0 bottom-0 z-30 flex items-stretch border-t"
+            style={{
+              backgroundColor: 'var(--zp-bg)',
+              borderColor: 'var(--zp-border)',
+              paddingBottom: 'var(--hv-safe-bottom)',
+              height: 'calc(52px + var(--hv-safe-bottom))',
+            }}
+          >
+            {MOBILE_TABS.map(({ id, label, Icon }) => {
+              const active = mobileTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => setMobileTab(id)}
+                  className="flex flex-1 flex-col items-center justify-center gap-0.5 transition-colors"
+                  style={{ color: active ? 'var(--zp-ink-primary)' : 'var(--zp-ink-tertiary)' }}
+                >
+                  <Icon className="h-[18px] w-[18px]" />
+                  <span className="text-[10.5px] font-medium">{label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <PaperViewerOverlay controller={controller} />
+        </>
+      )}
+
+      {/* First-time incoming classify sheet */}
       <PaperIncomingSheet controller={controller} />
 
-      {/* 4000ms silent auto-classify paper slip + system notices */}
+      {/* 4000ms minimal dark capsule toast */}
       <PaperAutoToast
         controller={controller}
         pausedByExternalModal={toastReassign !== null}
-        hasBottomSearchBar={activeTab === 'library' && !state.activeDocId}
         onRequestChangeCategory={(docId, currentCategoryId) =>
           setToastReassign({ docId, currentCategoryId })
         }
       />
 
-      {/* Reassign sheet opened from AutoToast [更改] */}
+      {/* Reassign sheet opened from capsule [更改] */}
       <CategoryPickerSheet
         open={toastReassign !== null}
-        title="更改本篇分类"
-        subtitle="仅调整这篇文档，不破坏原有 AI 对话绑定规则"
+        title="更改分类"
+        subtitle="仅调整这篇文档，不影响已有绑定"
         categories={state.categories}
         selectedId={toastReassign?.currentCategoryId}
         onSelect={async (catId) => {

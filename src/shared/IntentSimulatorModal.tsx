@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { FileCode2, FileUp, Play, Sparkles, X } from 'lucide-react';
+import { ArrowUpRight, Code2, FileUp, X } from 'lucide-react';
 import { getAppDescriptor, PRIMARY_AI_APPS } from '../core/binding/aiRegistry';
 import type { AppController } from '../core/types';
 
@@ -9,7 +9,7 @@ interface IntentSimulatorModalProps {
 
 export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ controller }) => {
   const { state, actions, scenarios } = controller;
-  const [tab, setTab] = useState<'simulate' | 'file' | 'paste'>('simulate');
+  const [tab, setTab] = useState<'file' | 'paste' | 'simulate'>('file');
   const [pasteHtml, setPasteHtml] = useState('');
   const [pasteTitle, setPasteTitle] = useState('');
   const [pasteAppId, setPasteAppId] = useState('deepseek');
@@ -39,11 +39,11 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4"
       onClick={() => actions.setSimulatorOpen(false)}
     >
       <div
-        className="flex max-h-[86dvh] w-full max-w-lg flex-col rounded-t-3xl border shadow-2xl sm:rounded-3xl"
+        className="flex max-h-[84dvh] w-full max-w-md flex-col rounded-t-2xl border shadow-xl sm:rounded-2xl"
         style={{
           background: 'var(--hv-surface)',
           borderColor: 'var(--hv-border)',
@@ -53,102 +53,59 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
         onClick={(e) => e.stopPropagation()}
       >
         <div
-          className="flex items-center justify-between border-b px-4 py-3.5"
+          className="flex items-center justify-between border-b px-4 py-3"
           style={{ borderColor: 'var(--hv-border)' }}
         >
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4" style={{ color: 'var(--hv-accent)' }} />
-            <h3 className="text-sm font-semibold">接收 / 导入 HTML</h3>
-          </div>
+          <h3 className="text-[14px] font-semibold">导入 HTML</h3>
           <button
             type="button"
             aria-label="关闭"
             onClick={() => actions.setSimulatorOpen(false)}
-            className="rounded-full p-1.5 opacity-70 hover:opacity-100"
+            className="rounded-lg p-1 transition-opacity opacity-60 hover:opacity-100"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex gap-1.5 px-4 pt-3">
-          {(
-            [
-              ['simulate', '模拟 AI 应用打开'],
-              ['file', '本地文件导入'],
-              ['paste', '粘贴 HTML 代码'],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setTab(key)}
-              className="flex-1 rounded-xl px-2.5 py-2 text-xs font-medium transition-colors"
-              style={
-                tab === key
-                  ? { background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }
-                  : { background: 'var(--hv-surface-2)', color: 'var(--hv-text-muted)' }
-              }
-            >
-              {label}
-            </button>
-          ))}
+        <div className="px-4 pt-3">
+          <div
+            className="grid grid-cols-3 rounded-lg p-0.5"
+            style={{ background: 'var(--hv-surface-2)' }}
+          >
+            {(
+              [
+                ['file', '本地文件'],
+                ['paste', '粘贴代码'],
+                ['simulate', '模拟外部打开'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTab(key)}
+                className="rounded-md py-1.5 text-[12px] font-medium transition-colors"
+                style={
+                  tab === key
+                    ? { background: 'var(--hv-surface)', color: 'var(--hv-text)', boxShadow: '0 1px 2px rgba(0,0,0,0.06)' }
+                    : { color: 'var(--hv-text-muted)' }
+                }
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-4">
-          {tab === 'simulate' && (
-            <div className="space-y-2.5">
-              <p className="text-xs leading-relaxed" style={{ color: 'var(--hv-text-muted)' }}>
-                点击任一场景，即可真实模拟从手机端各大 AI 应用 / 微信点击「用其他应用打开 HTML」进入本软件，测试首次绑定与下次零选类自动归类：
-              </p>
-              {scenarios.map((sc) => {
-                const app = getAppDescriptor(sc.appId);
-                const relay = sc.relayAppId ? getAppDescriptor(sc.relayAppId) : null;
-                return (
-                  <button
-                    key={sc.id}
-                    type="button"
-                    disabled={busyId !== null}
-                    onClick={() => handleRunScenario(sc.id)}
-                    className="flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition-transform active:scale-[0.99]"
-                    style={{
-                      background: 'var(--hv-bg)',
-                      borderColor: 'var(--hv-border)',
-                    }}
-                  >
-                    <span
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xs font-bold text-white"
-                      style={{ backgroundColor: app.brandColor }}
-                    >
-                      {app.shortCode}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-semibold">{sc.title}</span>
-                        <span
-                          className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium"
-                          style={{ background: 'var(--hv-surface-2)', color: 'var(--hv-text-muted)' }}
-                        >
-                          {sc.badge}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 line-clamp-1 text-xs" style={{ color: 'var(--hv-text-muted)' }}>
-                        {relay ? `经 ${relay.name} 转发 · ` : ''}
-                        {sc.description}
-                      </p>
-                    </div>
-                    <Play className="h-4 w-4 shrink-0 opacity-70" />
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
           {tab === 'file' && (
-            <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed p-8 text-center" style={{ borderColor: 'var(--hv-border)' }}>
-              <FileUp className="mb-3 h-8 w-8 opacity-70" style={{ color: 'var(--hv-accent)' }} />
-              <p className="text-sm font-semibold">选择本地 HTML / HTM / MHTML 文件</p>
-              <p className="mt-1 text-xs" style={{ color: 'var(--hv-text-muted)' }}>
-                支持 UTF-8 / GBK 自动转码与批量导入，立即永久保存
+            <div
+              className="flex flex-col items-center justify-center rounded-xl border border-dashed px-6 py-10 text-center"
+              style={{ borderColor: 'var(--hv-border)', background: 'var(--hv-bg)' }}
+            >
+              <FileUp className="mb-2.5 h-6 w-6 opacity-60" />
+              <p className="text-[13px] font-medium">选择本地 HTML / HTM / MHTML 文件</p>
+              <p className="mt-1 text-[12px]" style={{ color: 'var(--hv-text-muted)' }}>
+                自动识别 UTF-8 与 GBK 编码，导入后离线永久保存
               </p>
               <input
                 ref={fileInputRef}
@@ -166,7 +123,7 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="mt-4 rounded-xl px-4 py-2 text-xs font-semibold"
+                className="mt-4 rounded-lg px-4 py-2 text-[12px] font-medium"
                 style={{ background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }}
               >
                 选择文件
@@ -178,25 +135,25 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
             <form onSubmit={handlePasteSubmit} className="space-y-3">
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-1 block text-xs" style={{ color: 'var(--hv-text-muted)' }}>
-                    文档标题（可选）
+                  <label className="mb-1 block text-[11.5px]" style={{ color: 'var(--hv-text-muted)' }}>
+                    标题（可选）
                   </label>
                   <input
                     value={pasteTitle}
                     onChange={(e) => setPasteTitle(e.target.value)}
-                    placeholder="自动提取 <title>"
-                    className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
+                    placeholder="默认取页面标题"
+                    className="w-full rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none"
                     style={{ background: 'var(--hv-bg)', borderColor: 'var(--hv-border)' }}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs" style={{ color: 'var(--hv-text-muted)' }}>
-                    来源 AI 应用
+                  <label className="mb-1 block text-[11.5px]" style={{ color: 'var(--hv-text-muted)' }}>
+                    来源应用
                   </label>
                   <select
                     value={pasteAppId}
                     onChange={(e) => setPasteAppId(e.target.value)}
-                    className="w-full rounded-xl border px-2.5 py-2 text-xs outline-none"
+                    className="w-full rounded-lg border px-2 py-1.5 text-[12.5px] outline-none"
                     style={{ background: 'var(--hv-bg)', borderColor: 'var(--hv-border)' }}
                   >
                     {PRIMARY_AI_APPS.map((a) => (
@@ -209,28 +166,70 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
                 </div>
               </div>
               <div>
-                <label className="mb-1 flex items-center gap-1 text-xs" style={{ color: 'var(--hv-text-muted)' }}>
-                  <FileCode2 className="h-3.5 w-3.5" />
-                  粘贴完整 HTML 或任意片段代码
+                <label className="mb-1 flex items-center gap-1 text-[11.5px]" style={{ color: 'var(--hv-text-muted)' }}>
+                  <Code2 className="h-3.5 w-3.5" />
+                  HTML 代码或片段
                 </label>
                 <textarea
                   rows={7}
                   required
                   value={pasteHtml}
                   onChange={(e) => setPasteHtml(e.target.value)}
-                  placeholder="<!doctype html><html>...</html> 或 <div>片段</div>"
-                  className="w-full rounded-xl border p-3 font-mono text-xs outline-none"
+                  placeholder="<!doctype html>..."
+                  className="w-full rounded-lg border p-2.5 font-mono text-[12px] outline-none"
                   style={{ background: 'var(--hv-bg)', borderColor: 'var(--hv-border)' }}
                 />
               </div>
               <button
                 type="submit"
-                className="w-full rounded-xl py-2.5 text-xs font-semibold"
+                className="w-full rounded-lg py-2 text-[12.5px] font-medium"
                 style={{ background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }}
               >
-                立即保存并打开
+                保存并打开
               </button>
             </form>
+          )}
+
+          {tab === 'simulate' && (
+            <div className="space-y-1">
+              <p className="mb-2.5 text-[12px] leading-relaxed" style={{ color: 'var(--hv-text-muted)' }}>
+                在桌面端模拟从手机 App 点击「用其他应用打开 HTML」，测试绑定与自动归类效果：
+              </p>
+              <div
+                className="overflow-hidden rounded-xl border"
+                style={{ borderColor: 'var(--hv-border)', background: 'var(--hv-bg)' }}
+              >
+                {scenarios.map((sc, idx) => {
+                  const app = getAppDescriptor(sc.appId);
+                  const relay = sc.relayAppId ? getAppDescriptor(sc.relayAppId) : null;
+                  return (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      disabled={busyId !== null}
+                      onClick={() => handleRunScenario(sc.id)}
+                      className={`flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition-colors hover:opacity-80 ${
+                        idx > 0 ? 'border-t' : ''
+                      }`}
+                      style={{ borderColor: 'var(--hv-border)' }}
+                    >
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: app.brandColor }}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[13px] font-medium">{sc.title}</div>
+                        <div className="truncate text-[11.5px]" style={{ color: 'var(--hv-text-muted)' }}>
+                          {app.name}
+                          {relay ? `（经${relay.name}）` : ''} · {sc.description}
+                        </div>
+                      </div>
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 opacity-45" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </div>
       </div>

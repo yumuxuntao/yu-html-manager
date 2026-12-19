@@ -19,7 +19,7 @@ import type { AppController, ViewportMode } from '../../core/types';
 import { SandboxFrame, SourceDrawer } from '../../shared';
 import { AiBadge } from './components/AiBadge';
 import { CategoryPicker } from './components/CategoryPicker';
-import { findCategoryColor, findCategoryName, formatBytes } from './helpers';
+import { findCategoryName, formatBytes } from './helpers';
 
 interface SpeedViewerProps {
   controller: AppController;
@@ -48,7 +48,6 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
   if (!doc) return null;
 
   const catName = findCategoryName(state.categories, doc.categoryId);
-  const catColor = findCategoryColor(state.categories, doc.categoryId);
   const app = getAppDescriptor(doc.sourceAppId);
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
@@ -69,9 +68,9 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
         paddingTop: 'var(--hv-safe-top)',
       }}
     >
-      {/* Razor-thin 44px docked header */}
+      {/* Clean 44px docked header */}
       <header
-        className="flex h-[44px] shrink-0 items-center gap-1.5 border-b px-2"
+        className="flex h-[44px] shrink-0 items-center gap-1.5 border-b px-2.5"
         style={{
           backgroundColor: 'var(--bento-surface)',
           borderColor: 'var(--bento-border)',
@@ -81,28 +80,25 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
           type="button"
           aria-label="返回"
           onClick={actions.closeDocument}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border"
-          style={{ borderColor: 'var(--bento-border)', backgroundColor: 'var(--bento-surface-2)' }}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px]"
+          style={{ color: 'var(--bento-text)' }}
         >
           <ArrowLeft className="h-4 w-4" />
         </button>
 
-        <AiBadge appId={doc.sourceAppId} size="sm" live={Boolean(doc.bindingId)} />
-
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[12.5px] font-semibold leading-tight">{doc.title}</div>
+          <div className="flex items-center gap-1.5">
+            <AiBadge appId={doc.sourceAppId} size="xs" live={Boolean(doc.bindingId)} />
+            <span className="truncate text-[13px] font-medium leading-tight">{doc.title}</span>
+          </div>
           <button
             type="button"
             onClick={() => setCatPickerOpen(true)}
-            className="inline-flex max-w-full items-center gap-1 text-[10.5px] leading-tight"
+            className="inline-flex max-w-full items-center gap-0.5 text-[11px] leading-tight"
             style={{ color: 'var(--bento-text-muted)' }}
           >
-            <span
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: catColor }}
-            />
             <span className="truncate">{catName}</span>
-            <ChevronDown className="h-2.5 w-2.5 shrink-0" />
+            <ChevronDown className="h-3 w-3 shrink-0" />
           </button>
         </div>
 
@@ -110,31 +106,26 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
           type="button"
           aria-label="查看源码"
           onClick={() => setSourceOpen(true)}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border"
-          style={{ borderColor: 'var(--bento-border)' }}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px]"
+          style={{ color: 'var(--bento-text-muted)' }}
         >
           <Code2 className="h-4 w-4" />
         </button>
 
         <button
           type="button"
-          aria-label={viewportMode === 'mobile' ? '切换桌面视口' : '切换移动视口'}
+          aria-label={viewportMode === 'mobile' ? '切换桌面宽度' : '切换手机宽度'}
           onClick={() => setViewportMode((v) => (v === 'mobile' ? 'desktop' : 'mobile'))}
-          className="bento-mono flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border text-[11px] font-bold"
-          style={
-            viewportMode === 'desktop'
-              ? {
-                  borderColor: 'var(--bento-accent)',
-                  backgroundColor: 'var(--bento-accent-soft)',
-                  color: 'var(--bento-accent)',
-                }
-              : { borderColor: 'var(--bento-border)' }
-          }
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px]"
+          style={{
+            color: viewportMode === 'desktop' ? 'var(--bento-text)' : 'var(--bento-text-muted)',
+            backgroundColor: viewportMode === 'desktop' ? 'var(--bento-surface-2)' : 'transparent',
+          }}
         >
           {viewportMode === 'mobile' ? (
-            <Smartphone className="h-3.5 w-3.5" />
+            <Smartphone className="h-4 w-4" />
           ) : (
-            <Monitor className="h-3.5 w-3.5" />
+            <Monitor className="h-4 w-4" />
           )}
         </button>
 
@@ -143,8 +134,8 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
             type="button"
             aria-label="更多操作"
             onClick={() => setMenuOpen((o) => !o)}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border"
-            style={{ borderColor: 'var(--bento-border)' }}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px]"
+            style={{ color: 'var(--bento-text-muted)' }}
           >
             <MoreHorizontal className="h-4 w-4" />
           </button>
@@ -153,10 +144,10 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
             <>
               <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
               <div
-                className="bento-fade-in absolute right-0 top-[38px] z-50 w-[168px] overflow-hidden rounded-[8px] border shadow-lg"
+                className="bento-fade-in absolute right-0 top-[36px] z-50 w-[160px] overflow-hidden rounded-[9px] border shadow-lg"
                 style={{
                   backgroundColor: 'var(--bento-surface)',
-                  borderColor: 'var(--bento-border-strong)',
+                  borderColor: 'var(--bento-border)',
                 }}
               >
                 <button
@@ -165,13 +156,13 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
                     setMenuOpen(false);
                     void actions.toggleStar(doc.id);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px]"
+                  className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[12.5px]"
                 >
                   <Star
                     className={`h-3.5 w-3.5 ${doc.starred ? 'fill-current' : ''}`}
-                    style={{ color: doc.starred ? 'var(--bento-warn)' : 'var(--bento-text-muted)' }}
+                    style={{ color: 'var(--bento-text-muted)' }}
                   />
-                  {doc.starred ? '取消星标' : '设为星标'}
+                  {doc.starred ? '取消星标' : '加星标'}
                 </button>
                 <button
                   type="button"
@@ -180,7 +171,7 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
                     setRenameText(doc.title);
                     setRenaming(true);
                   }}
-                  className="flex w-full items-center gap-2 border-t px-3 py-2 text-left text-[12px]"
+                  className="flex w-full items-center gap-2 border-t px-3 py-2.5 text-left text-[12.5px]"
                   style={{ borderColor: 'var(--bento-border)' }}
                 >
                   <Pencil className="h-3.5 w-3.5" style={{ color: 'var(--bento-text-muted)' }} />
@@ -192,11 +183,11 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
                     setMenuOpen(false);
                     onQuickBindFromDoc(doc.id);
                   }}
-                  className="flex w-full items-center gap-2 border-t px-3 py-2 text-left text-[12px]"
+                  className="flex w-full items-center gap-2 border-t px-3 py-2.5 text-left text-[12.5px]"
                   style={{ borderColor: 'var(--bento-border)' }}
                 >
-                  <Link2 className="h-3.5 w-3.5" style={{ color: 'var(--bento-accent)' }} />
-                  绑定此对话规则
+                  <Link2 className="h-3.5 w-3.5" style={{ color: 'var(--bento-text-muted)' }} />
+                  绑定此对话
                 </button>
                 <button
                   type="button"
@@ -204,11 +195,11 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
                     setMenuOpen(false);
                     void actions.exportDocumentHtml(doc.id);
                   }}
-                  className="flex w-full items-center gap-2 border-t px-3 py-2 text-left text-[12px]"
+                  className="flex w-full items-center gap-2 border-t px-3 py-2.5 text-left text-[12.5px]"
                   style={{ borderColor: 'var(--bento-border)' }}
                 >
                   <Download className="h-3.5 w-3.5" style={{ color: 'var(--bento-text-muted)' }} />
-                  导出 .html
+                  导出 HTML
                 </button>
                 <button
                   type="button"
@@ -216,11 +207,11 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
                     setMenuOpen(false);
                     void actions.deleteDocument(doc.id);
                   }}
-                  className="flex w-full items-center gap-2 border-t px-3 py-2 text-left text-[12px]"
+                  className="flex w-full items-center gap-2 border-t px-3 py-2.5 text-left text-[12.5px]"
                   style={{ borderColor: 'var(--bento-border)', color: 'var(--bento-danger)' }}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  删除文档
+                  删除
                 </button>
               </div>
             </>
@@ -232,7 +223,7 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
       <main className="relative min-h-0 flex-1 overflow-hidden">
         {state.activeDocLoading || state.activeDocNormalizedHtml === null ? (
           <div className="flex h-full items-center justify-center text-[12.5px]" style={{ color: 'var(--bento-text-muted)' }}>
-            正在安全解码渲染...
+            正在加载页面...
           </div>
         ) : (
           <SandboxFrame
@@ -243,7 +234,7 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
         )}
       </main>
 
-      {/* Collapsible 30px bottom inspector bar */}
+      {/* Collapsible bottom status strip */}
       <footer
         className="shrink-0 border-t"
         style={{
@@ -253,37 +244,32 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
         }}
       >
         {statusExpanded ? (
-          <div className="flex h-[32px] items-center justify-between gap-2 px-2.5">
+          <div className="flex h-[34px] items-center justify-between gap-2 px-3">
             <button
               type="button"
               onClick={() => setStatusExpanded(false)}
-              className="bento-mono flex min-w-0 items-center gap-1.5 text-[10.5px]"
+              className="flex min-w-0 items-center gap-1.5 text-[11px]"
               style={{ color: 'var(--bento-text-muted)' }}
             >
               <ChevronDown className="h-3 w-3 shrink-0" />
               <span className="truncate">
-                {doc.encoding.toUpperCase()} · {formatBytes(doc.sizeBytes)} · v{doc.version} ·{' '}
-                {doc.bindingLevel ? `${doc.bindingLevel}·` : ''}
-                {app.name}
+                来自 {app.name} · {formatBytes(doc.sizeBytes)} · {doc.encoding.toUpperCase()}
               </span>
             </button>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => onQuickBindFromDoc(doc.id)}
-                className="bento-mono rounded-[4px] border px-1.5 py-0.5 text-[10px] font-semibold"
-                style={{
-                  borderColor: 'var(--bento-border)',
-                  color: doc.bindingLevel ? 'var(--bento-live)' : 'var(--bento-accent)',
-                }}
+                className="text-[11.5px] font-medium"
+                style={{ color: doc.bindingId ? 'var(--bento-live)' : 'var(--bento-text)' }}
               >
-                ⇄ 绑定
+                {doc.bindingId ? '已绑定对话' : '绑定对话'}
               </button>
               <button
                 type="button"
                 onClick={() => void actions.exportDocumentHtml(doc.id)}
-                className="bento-mono rounded-[4px] border px-1.5 py-0.5 text-[10px] font-semibold"
-                style={{ borderColor: 'var(--bento-border)', color: 'var(--bento-text-muted)' }}
+                className="text-[11.5px]"
+                style={{ color: 'var(--bento-text-muted)' }}
               >
                 导出
               </button>
@@ -293,16 +279,15 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
           <button
             type="button"
             onClick={() => setStatusExpanded(true)}
-            className="bento-mono flex h-[20px] w-full items-center justify-center gap-1 text-[9.5px]"
+            className="flex h-[20px] w-full items-center justify-center gap-1 text-[10px]"
             style={{ color: 'var(--bento-text-subtle)' }}
           >
             <ChevronUp className="h-3 w-3" />
-            信息条
           </button>
         )}
       </footer>
 
-      {/* Category quick reassign sheet */}
+      {/* Category quick move sheet */}
       {catPickerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center"
@@ -310,17 +295,17 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
           onClick={() => setCatPickerOpen(false)}
         >
           <div
-            className="bento-sheet-in w-full max-w-lg rounded-t-[12px] border-t p-3.5"
+            className="bento-sheet-in w-full max-w-lg rounded-t-[12px] border-t p-4"
             style={{
               backgroundColor: 'var(--bento-surface)',
-              borderColor: 'var(--bento-border-strong)',
+              borderColor: 'var(--bento-border)',
               boxShadow: 'var(--bento-shadow-sheet)',
-              paddingBottom: 'calc(14px + var(--hv-safe-bottom))',
+              paddingBottom: 'calc(16px + var(--hv-safe-bottom))',
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-2.5 flex items-center justify-between">
-              <span className="text-[13px] font-semibold">移动至分类</span>
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-[13.5px] font-semibold">移动到分类</span>
               <button
                 type="button"
                 aria-label="关闭"
@@ -346,21 +331,20 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
                   setCatPickerOpen(false);
                   onQuickBindFromDoc(doc.id);
                 }}
-                className="mt-2.5 w-full rounded-[7px] border py-2 text-[12px] font-semibold"
+                className="mt-3 w-full rounded-[8px] border py-2 text-[12px] font-medium"
                 style={{
-                  borderColor: 'var(--bento-border-strong)',
-                  backgroundColor: 'var(--bento-surface-2)',
-                  color: 'var(--bento-accent)',
+                  borderColor: 'var(--bento-border)',
+                  color: 'var(--bento-text)',
                 }}
               >
-                同步为此对话设置自动绑定规则
+                记住此对话，下次自动存入
               </button>
             )}
           </div>
         </div>
       )}
 
-      {/* Rename inline modal */}
+      {/* Rename modal */}
       {renaming && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -370,13 +354,13 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
           <form
             onSubmit={handleRenameSubmit}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs space-y-2.5 rounded-[10px] border p-3.5"
+            className="w-full max-w-xs space-y-3 rounded-[10px] border p-4"
             style={{
               backgroundColor: 'var(--bento-surface)',
-              borderColor: 'var(--bento-border-strong)',
+              borderColor: 'var(--bento-border)',
             }}
           >
-            <div className="text-[13px] font-semibold">重命名文档</div>
+            <div className="text-[13.5px] font-semibold">重命名</div>
             <input
               autoFocus
               value={renameText}
@@ -398,7 +382,7 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
               </button>
               <button
                 type="submit"
-                className="rounded-[6px] px-3 py-1.5 text-[12px] font-semibold"
+                className="rounded-[6px] px-3 py-1.5 text-[12px] font-medium"
                 style={{ backgroundColor: 'var(--bento-accent)', color: 'var(--bento-accent-fg)' }}
               >
                 保存

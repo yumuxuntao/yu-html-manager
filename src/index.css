@@ -1,29 +1,31 @@
 @import "tailwindcss";
 
 :root {
-  --hv-bg: #f7f5f0;
+  --hv-bg: #ffffff;
   --hv-surface: #ffffff;
-  --hv-surface-2: #efece4;
-  --hv-border: #e5e0d5;
-  --hv-text: #1c1b18;
-  --hv-text-muted: #6c685f;
-  --hv-accent: #2f5d50;
+  --hv-surface-2: #f5f5f7;
+  --hv-border: #e6e6e9;
+  --hv-text: #111113;
+  --hv-text-muted: #6e6e73;
+  --hv-accent: #18181b;
   --hv-accent-fg: #ffffff;
-  --hv-danger: #c43d3d;
-  --hv-radius: 14px;
+  --hv-live: #10b981;
+  --hv-danger: #dc2626;
+  --hv-radius: 10px;
   --hv-safe-top: env(safe-area-inset-top, 0px);
   --hv-safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 [data-color-mode="dark"] {
-  --hv-bg: #141413;
-  --hv-surface: #1d1c1a;
-  --hv-surface-2: #262522;
-  --hv-border: #31302c;
-  --hv-text: #f3f1eb;
-  --hv-text-muted: #9e9a90;
-  --hv-accent: #52a38a;
-  --hv-accent-fg: #0e1714;
+  --hv-bg: #0e0e10;
+  --hv-surface: #151518;
+  --hv-surface-2: #1e1e22;
+  --hv-border: #27272c;
+  --hv-text: #f4f4f6;
+  --hv-text-muted: #8e8e98;
+  --hv-accent: #f4f4f6;
+  --hv-accent-fg: #111113;
+  --hv-live: #34d399;
 }
 
 * {
@@ -40,7 +42,7 @@ body,
   min-height: 100dvh;
   background-color: var(--hv-bg);
   color: var(--hv-text);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", "Segoe UI", Roboto, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
 }

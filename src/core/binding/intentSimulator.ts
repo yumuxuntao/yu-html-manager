@@ -277,9 +277,9 @@ export const SIMULATOR_SCENARIOS: readonly SimulatorScenario[] = [
   {
     id: 'deepseek-chart',
     title: 'DeepSeek · 季度营收图表页',
-    description: '模拟国产 AI 无对话 URL 导出，适合绑定 L3 置顶会话测试零选类归档',
+    description: '模拟无对话链接导出，绑定后该应用后续导出将自动归入此分类',
     appId: 'deepseek',
-    badge: 'L3 场景',
+    badge: '默认归类',
     payload: {
       action: 'SIMULATOR',
       rawText: DEEPSEEK_CHART_HTML,
@@ -293,9 +293,9 @@ export const SIMULATOR_SCENARIOS: readonly SimulatorScenario[] = [
   {
     id: 'chatgpt-calc',
     title: 'ChatGPT · 定投复利计算器',
-    description: '携带 chatgpt.com/c/ UUID 对话链接，首次勾选后精确命中 L1',
+    description: '携带 ChatGPT 对话链接，首次记住后自动归入对应分类',
     appId: 'chatgpt',
-    badge: 'L1 精确',
+    badge: '对话链接',
     payload: {
       action: 'SIMULATOR',
       rawText: CHATGPT_CALC_V1_HTML,
@@ -327,9 +327,9 @@ export const SIMULATOR_SCENARIOS: readonly SimulatorScenario[] = [
   {
     id: 'claude-cards',
     title: 'Claude · Rust 所有权闪卡',
-    description: '通过 <meta name="ai-vault-conversation"> 提取 L1 指纹并清洗标题后缀',
+    description: '自动识别页面内置对话标识，清洗标题后缀并记住对话归属',
     appId: 'claude',
-    badge: 'Meta L1',
+    badge: '页面标识',
     payload: {
       action: 'SIMULATOR',
       rawText: CLAUDE_CARDS_HTML,
@@ -343,9 +343,9 @@ export const SIMULATOR_SCENARIOS: readonly SimulatorScenario[] = [
   {
     id: 'gemini-summary',
     title: 'Gemini · 选型对比总结页',
-    description: '模拟 g.co/gemini/share 短链，测试 L1 链接识别与折叠交互表',
+    description: '模拟 Gemini 分享短链，支持自动记住对话与交互折叠表',
     appId: 'gemini',
-    badge: '短链 L1',
+    badge: '分享短链',
     payload: {
       action: 'SIMULATOR',
       rawText: GEMINI_SUMMARY_HTML,
@@ -360,9 +360,9 @@ export const SIMULATOR_SCENARIOS: readonly SimulatorScenario[] = [
   {
     id: 'doubao-notes',
     title: '豆包 · 番茄钟学习笔记',
-    description: '无对话 ID 且带 (1) 序号文件名，验证文件名归一化与 L3 置顶会话',
+    description: '不带对话 ID 且含 (1) 序号文件名，验证文件名清理与自动归类',
     appId: 'doubao',
-    badge: '无ID L3',
+    badge: '应用归类',
     payload: {
       action: 'SIMULATOR',
       rawText: DOUBAO_NOTES_HTML,
@@ -376,7 +376,7 @@ export const SIMULATOR_SCENARIOS: readonly SimulatorScenario[] = [
   {
     id: 'wechat-relay-deepseek',
     title: '微信转发 · DeepSeek 周报',
-    description: '穿透识别来源为 DeepSeek，但严禁误触你本机的 DeepSeek L3 置顶会话',
+    description: '识别原始来源为 DeepSeek，但不会误触发你本机的默认自动归类',
     appId: 'deepseek',
     relayAppId: 'wechat',
     badge: '防误吞',

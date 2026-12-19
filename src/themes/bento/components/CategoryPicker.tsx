@@ -54,19 +54,17 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
                 compact ? 'py-1.5' : 'py-2'
               }`}
               style={{
-                backgroundColor: active ? 'var(--bento-accent-soft)' : 'var(--bento-surface-2)',
+                backgroundColor: active ? 'var(--bento-accent-soft)' : 'var(--bento-surface)',
                 borderColor: active ? 'var(--bento-accent)' : 'var(--bento-border)',
                 color: 'var(--bento-text)',
               }}
             >
               <span
-                className="h-3.5 w-[3px] shrink-0 rounded-full"
+                className="h-[6px] w-[6px] shrink-0 rounded-full"
                 style={{ backgroundColor: cat.color }}
               />
               <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{cat.name}</span>
-              {active && (
-                <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--bento-accent)' }} />
-              )}
+              {active && <Check className="h-3.5 w-3.5 shrink-0" />}
             </button>
           );
         })}
@@ -79,7 +77,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
             style={{
               borderColor: 'var(--bento-border-strong)',
               color: 'var(--bento-text-muted)',
-              backgroundColor: 'var(--bento-surface)',
+              backgroundColor: 'transparent',
             }}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -94,7 +92,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
           className="space-y-2 rounded-[8px] border p-2.5"
           style={{
             backgroundColor: 'var(--bento-surface-2)',
-            borderColor: 'var(--bento-border-strong)',
+            borderColor: 'var(--bento-border)',
           }}
         >
           <div className="flex items-center gap-1.5">
@@ -102,7 +100,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="输入新分类名称"
+              placeholder="输入分类名称"
               className="min-w-0 flex-1 rounded-[6px] border px-2.5 py-1.5 text-[12.5px] outline-none"
               style={{
                 backgroundColor: 'var(--bento-surface)',
@@ -113,7 +111,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
             <button
               type="submit"
               disabled={!name.trim() || submitting}
-              className="shrink-0 rounded-[6px] px-3 py-1.5 text-[12px] font-semibold disabled:opacity-50"
+              className="shrink-0 rounded-[6px] px-3 py-1.5 text-[12px] font-medium disabled:opacity-50"
               style={{ backgroundColor: 'var(--bento-accent)', color: 'var(--bento-accent-fg)' }}
             >
               创建
@@ -134,11 +132,11 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
                 type="button"
                 aria-label={`选择颜色 ${swatch}`}
                 onClick={() => setColor(swatch)}
-                className="h-5 w-5 rounded-[5px] border"
+                className="h-4 w-4 rounded-full border"
                 style={{
                   backgroundColor: swatch,
                   borderColor: color === swatch ? 'var(--bento-text)' : 'transparent',
-                  boxShadow: color === swatch ? '0 0 0 1px var(--bento-surface) inset' : 'none',
+                  boxShadow: color === swatch ? '0 0 0 1.5px var(--bento-surface) inset' : 'none',
                 }}
               />
             ))}

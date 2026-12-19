@@ -1,5 +1,5 @@
 import React from 'react';
-import { Moon, Palette, Shield, Smartphone, Sun, X } from 'lucide-react';
+import { Check, Database, Moon, Shield, Sun, X } from 'lucide-react';
 import type { AppController, ThemeScheme } from '../core/types';
 
 interface SettingsAndGuideModalProps {
@@ -7,9 +7,9 @@ interface SettingsAndGuideModalProps {
 }
 
 const SCHEMES: Array<{ id: ThemeScheme; title: string; desc: string }> = [
-  { id: 'zen', title: '素笺 Zen Paper', desc: '温润纸感极简文档流，护眼耐看' },
-  { id: 'glass', title: '流光 Spatial Glass', desc: '柔光悬浮玻璃 + 语义封面视觉画廊' },
-  { id: 'bento', title: '方格 Bento Studio', desc: 'Swiss 模块看板，首屏直控 AI 通道' },
+  { id: 'zen', title: '极简列表（默认）', desc: '安静克制的分栏与列表视图，专注内容本身' },
+  { id: 'glass', title: '卡片画廊', desc: '双列封面卡片流，适合直观浏览图表与页面' },
+  { id: 'bento', title: '工作台看板', desc: '模块化首屏布局，快速开关各 AI 自动归类' },
 ];
 
 export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ controller }) => {
@@ -19,141 +19,173 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4"
       onClick={() => actions.setGuideModalOpen(false)}
     >
       <div
-        className="max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border p-5 shadow-2xl sm:rounded-3xl"
+        className="max-h-[86dvh] w-full max-w-md overflow-y-auto rounded-t-2xl border shadow-xl sm:rounded-2xl"
         style={{
           background: 'var(--hv-surface)',
           borderColor: 'var(--hv-border)',
           color: 'var(--hv-text)',
-          paddingBottom: 'calc(1.25rem + var(--hv-safe-bottom))',
+          paddingBottom: 'var(--hv-safe-bottom)',
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-4 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Palette className="h-4 w-4" style={{ color: 'var(--hv-accent)' }} />
-            <h3 className="text-sm font-semibold">外观切换 · 安全与手机接入</h3>
-          </div>
+        <div
+          className="flex items-center justify-between border-b px-4 py-3"
+          style={{ borderColor: 'var(--hv-border)' }}
+        >
+          <h3 className="text-[14px] font-semibold">设置</h3>
           <button
             type="button"
             aria-label="关闭"
             onClick={() => actions.setGuideModalOpen(false)}
-            className="rounded-full p-1 opacity-70 hover:opacity-100"
+            className="rounded-lg p-1 opacity-60 hover:opacity-100"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-4">
+        <div className="space-y-4 p-4">
+          {/* Layout switcher */}
           <section>
-            <div className="mb-2 text-xs font-semibold" style={{ color: 'var(--hv-text-muted)' }}>
-              三套前端界面热切换（数据无损共享）
+            <div className="mb-1.5 text-[11.5px] font-medium" style={{ color: 'var(--hv-text-muted)' }}>
+              界面布局
             </div>
-            <div className="space-y-2">
-              {SCHEMES.map((item) => {
+            <div
+              className="overflow-hidden rounded-xl border"
+              style={{ borderColor: 'var(--hv-border)', background: 'var(--hv-bg)' }}
+            >
+              {SCHEMES.map((item, idx) => {
                 const active = state.settings.scheme === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => void actions.setScheme(item.id)}
-                    className="flex w-full items-center justify-between rounded-2xl border px-3.5 py-2.5 text-left"
-                    style={{
-                      background: active ? 'var(--hv-surface-2)' : 'var(--hv-bg)',
-                      borderColor: active ? 'var(--hv-accent)' : 'var(--hv-border)',
-                    }}
+                    className={`flex w-full items-center justify-between px-3.5 py-2.5 text-left ${
+                      idx > 0 ? 'border-t' : ''
+                    }`}
+                    style={{ borderColor: 'var(--hv-border)' }}
                   >
                     <div>
-                      <div className="text-xs font-semibold">{item.title}</div>
-                      <div className="text-[11px]" style={{ color: 'var(--hv-text-muted)' }}>
+                      <div className="text-[13px] font-medium">{item.title}</div>
+                      <div className="text-[11.5px]" style={{ color: 'var(--hv-text-muted)' }}>
                         {item.desc}
                       </div>
                     </div>
-                    <span
-                      className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                      style={
-                        active
-                          ? { background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }
-                          : { color: 'var(--hv-text-muted)' }
-                      }
-                    >
-                      {active ? '使用中' : '切换'}
-                    </span>
+                    {active && <Check className="h-4 w-4 shrink-0" />}
                   </button>
                 );
               })}
             </div>
           </section>
 
-          <section className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light')
-              }
-              className="flex items-center justify-center gap-2 rounded-2xl border py-2.5 text-xs font-medium"
-              style={{ background: 'var(--hv-bg)', borderColor: 'var(--hv-border)' }}
+          {/* Preferences list */}
+          <section>
+            <div className="mb-1.5 text-[11.5px] font-medium" style={{ color: 'var(--hv-text-muted)' }}>
+              偏好与安全
+            </div>
+            <div
+              className="overflow-hidden rounded-xl border"
+              style={{ borderColor: 'var(--hv-border)', background: 'var(--hv-bg)' }}
             >
-              {state.settings.colorMode === 'light' ? (
-                <>
-                  <Moon className="h-3.5 w-3.5" /> 切换深色模式
-                </>
-              ) : (
-                <>
-                  <Sun className="h-3.5 w-3.5" /> 切换浅色模式
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                void actions.setSecurityMode(
-                  state.settings.securityMode === 'compatible' ? 'strict-offline' : 'compatible'
-                )
-              }
-              className="flex items-center justify-center gap-2 rounded-2xl border py-2.5 text-xs font-medium"
-              style={{ background: 'var(--hv-bg)', borderColor: 'var(--hv-border)' }}
-            >
-              <Shield className="h-3.5 w-3.5" />
-              {state.settings.securityMode === 'compatible' ? '沙箱：兼容模式' : '沙箱：严格离线'}
-            </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light')
+                }
+                className="flex w-full items-center justify-between px-3.5 py-2.5 text-[13px]"
+              >
+                <span className="flex items-center gap-2">
+                  {state.settings.colorMode === 'light' ? (
+                    <Moon className="h-3.5 w-3.5 opacity-65" />
+                  ) : (
+                    <Sun className="h-3.5 w-3.5 opacity-65" />
+                  )}
+                  外观模式
+                </span>
+                <span className="text-[12px]" style={{ color: 'var(--hv-text-muted)' }}>
+                  {state.settings.colorMode === 'light' ? '浅色' : '深色'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  void actions.setSecurityMode(
+                    state.settings.securityMode === 'compatible' ? 'strict-offline' : 'compatible'
+                  )
+                }
+                className="flex w-full items-center justify-between border-t px-3.5 py-2.5 text-[13px]"
+                style={{ borderColor: 'var(--hv-border)' }}
+              >
+                <span className="flex items-center gap-2">
+                  <Shield className="h-3.5 w-3.5 opacity-65" />
+                  页面沙箱策略
+                </span>
+                <span className="text-[12px]" style={{ color: 'var(--hv-text-muted)' }}>
+                  {state.settings.securityMode === 'compatible' ? '标准兼容' : '严格离线'}
+                </span>
+              </button>
+
+              <div
+                className="flex items-center justify-between border-t px-3.5 py-2.5 text-[13px]"
+                style={{ borderColor: 'var(--hv-border)' }}
+              >
+                <span>微信 / QQ 未知类型兼容打开</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={state.settings.fallbackAliasEnabled}
+                  onClick={() =>
+                    void actions.setFallbackAliasEnabled(!state.settings.fallbackAliasEnabled)
+                  }
+                  className="relative h-5 w-9 rounded-full transition-colors"
+                  style={{
+                    background: state.settings.fallbackAliasEnabled
+                      ? 'var(--hv-live, #10b981)'
+                      : 'var(--hv-border)',
+                  }}
+                >
+                  <span
+                    className="absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform"
+                    style={{
+                      left: '2px',
+                      transform: state.settings.fallbackAliasEnabled
+                        ? 'translateX(16px)'
+                        : 'translateX(0)',
+                    }}
+                  />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  actions.setGuideModalOpen(false);
+                  actions.setBackupModalOpen(true);
+                }}
+                className="flex w-full items-center justify-between border-t px-3.5 py-2.5 text-[13px]"
+                style={{ borderColor: 'var(--hv-border)' }}
+              >
+                <span className="flex items-center gap-2">
+                  <Database className="h-3.5 w-3.5 opacity-65" />
+                  导出与恢复备份
+                </span>
+                <span className="text-[12px]" style={{ color: 'var(--hv-text-muted)' }}>
+                  JSON
+                </span>
+              </button>
+            </div>
           </section>
 
           <section
-            className="rounded-2xl border p-3.5"
-            style={{ background: 'var(--hv-bg)', borderColor: 'var(--hv-border)' }}
+            className="rounded-xl border px-3.5 py-3 text-[12px] leading-relaxed"
+            style={{ background: 'var(--hv-surface-2)', borderColor: 'var(--hv-border)', color: 'var(--hv-text-muted)' }}
           >
-            <div className="mb-2 flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <Smartphone className="h-3.5 w-3.5" style={{ color: 'var(--hv-accent)' }} />
-                全手机 App「其他应用打开」兼容说明
-              </div>
-            </div>
-            <ol className="space-y-1.5 pl-4 text-[11px] leading-relaxed list-decimal" style={{ color: 'var(--hv-text-muted)' }}>
-              <li>在 DeepSeek、ChatGPT、Claude、Gemini、豆包、Kimi、微信、浏览器中打开 HTML 时，点右上角「用其他应用打开」或「分享」选择 <b>HTML Vault</b>。</li>
-              <li>首次打开会自动永久落盘并弹出轻归类窗；勾选「绑定此对话」后，下次从同一 AI 对话打开将<b>跳过选类自动归入该分类</b>。</li>
-              <li>若微信/QQ 将文件标记为通用二进制导致列表未出现本应用，请开启下方兜底接管开关：</li>
-            </ol>
-            <div className="mt-3 flex items-center justify-between border-t pt-2.5" style={{ borderColor: 'var(--hv-border)' }}>
-              <span className="text-xs font-medium">未知二进制流兜底打开（微信/QQ 兼容）</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={state.settings.fallbackAliasEnabled}
-                onClick={() => void actions.setFallbackAliasEnabled(!state.settings.fallbackAliasEnabled)}
-                className="rounded-full px-3 py-1 text-[11px] font-semibold"
-                style={
-                  state.settings.fallbackAliasEnabled
-                    ? { background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }
-                    : { background: 'var(--hv-surface-2)', color: 'var(--hv-text-muted)' }
-                }
-              >
-                {state.settings.fallbackAliasEnabled ? '已开启' : '已关闭'}
-              </button>
-            </div>
+            在任意 AI 应用、微信或浏览器中查看 HTML 时，点「用其他应用打开」选择 <b>HTML Vault</b> 即可直接浏览并永久保存；绑定对话后下次将自动归入对应分类。
           </section>
         </div>
       </div>

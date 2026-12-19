@@ -1,12 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Shield, Sparkles, Trash2, X } from 'lucide-react';
+import { Play, Plus, Trash2, X } from 'lucide-react';
 import { INBOX_CATEGORY_ID, PRIMARY_AI_APPS } from '../../core/binding/aiRegistry';
 import type { AppController, BindingLevel } from '../../core/types';
-import { AiBadge } from './components/AiBadge';
+import { AiBadge, SwitchPill } from './components/AiBadge';
 import {
-  findCategoryColor,
   findCategoryName,
-  formatRelativeTime,
   getActiveL3BindingMap,
   getSortedCategories,
 } from './helpers';
@@ -35,10 +33,6 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
   const activeL3Map = useMemo(() => getActiveL3BindingMap(state.bindings), [state.bindings]);
   const sortedCategories = useMemo(() => getSortedCategories(state.categories), [state.categories]);
 
-  const l1Count = state.bindings.filter((b) => b.level === 'L1').length;
-  const l2Count = state.bindings.filter((b) => b.level === 'L2').length;
-  const totalHits = state.bindings.reduce((sum, b) => sum + b.hitCount, 0);
-
   const orderedRules = useMemo(
     () =>
       [...state.bindings]
@@ -59,10 +53,10 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
     const label =
       formLabel.trim() ||
       (formLevel === 'L1'
-        ? `精确会话 ${formConversationKey.trim().slice(0, 12)}`
+        ? `对话 ${formConversationKey.trim().slice(0, 12)}`
         : formLevel === 'L3'
-          ? '置顶活跃会话'
-          : keywords.join('/') || formFilename.trim() || '自定义规则');
+          ? '默认分类'
+          : keywords.join('/') || formFilename.trim() || '关键词规则');
 
     if (formLevel === 'L3') {
       await actions.setActiveSessionBinding(formAppId, formCatId, label);
@@ -88,32 +82,32 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
   };
 
   return (
-    <div className="space-y-3 px-3 pb-4 pt-2.5">
-      {/* Header actions */}
+    <div className="space-y-4 px-3.5 pb-5 pt-3">
+      {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <h2 className="truncate text-[14px] font-semibold">AI 对话绑定引擎</h2>
-          <p className="text-[11px]" style={{ color: 'var(--bento-text-muted)' }}>
-            优先级：L1 精确对话 &gt; L2 关键词/文件名 &gt; L3 置顶会话
+          <h2 className="truncate text-[14.5px] font-semibold">自动归类</h2>
+          <p className="text-[11.5px]" style={{ color: 'var(--bento-text-muted)' }}>
+            绑定后，从对应对话打开 HTML 自动存入分类
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => actions.setSimulatorOpen(true)}
-            className="inline-flex h-[32px] items-center gap-1 rounded-[7px] border px-2 text-[11.5px] font-semibold"
+            className="inline-flex h-[32px] items-center gap-1 rounded-[7px] border px-2.5 text-[12px] font-medium"
             style={{
               backgroundColor: 'var(--bento-surface)',
               borderColor: 'var(--bento-border)',
             }}
           >
-            <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--bento-accent)' }} />
+            <Play className="h-3 w-3" style={{ color: 'var(--bento-text-muted)' }} />
             模拟
           </button>
           <button
             type="button"
             onClick={() => setCreating((v) => !v)}
-            className="inline-flex h-[32px] items-center gap-1 rounded-[7px] px-2.5 text-[11.5px] font-semibold"
+            className="inline-flex h-[32px] items-center gap-1 rounded-[7px] px-2.5 text-[12px] font-medium"
             style={{ backgroundColor: 'var(--bento-accent)', color: 'var(--bento-accent-fg)' }}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -122,55 +116,18 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
         </div>
       </div>
 
-      {/* KPI Summary Strip */}
-      <div
-        className="grid grid-cols-3 overflow-hidden rounded-[10px] border"
-        style={{
-          backgroundColor: 'var(--bento-surface)',
-          borderColor: 'var(--bento-border)',
-        }}
-      >
-        <div className="border-r px-3 py-2" style={{ borderColor: 'var(--bento-border)' }}>
-          <div
-            className="bento-mono tabular-nums text-[18px] font-bold leading-tight"
-            style={{ color: activeL3Map.size > 0 ? 'var(--bento-live)' : 'var(--bento-text)' }}
-          >
-            {activeL3Map.size}
-          </div>
-          <div className="text-[10.5px]" style={{ color: 'var(--bento-text-muted)' }}>
-            L3 活跃通道
-          </div>
-        </div>
-        <div className="border-r px-3 py-2" style={{ borderColor: 'var(--bento-border)' }}>
-          <div className="bento-mono tabular-nums text-[18px] font-bold leading-tight">
-            {l1Count + l2Count}
-          </div>
-          <div className="bento-mono text-[10.5px]" style={{ color: 'var(--bento-text-muted)' }}>
-            L1:{l1Count} · L2:{l2Count}
-          </div>
-        </div>
-        <div className="px-3 py-2">
-          <div className="bento-mono tabular-nums text-[18px] font-bold leading-tight">
-            {totalHits}
-          </div>
-          <div className="text-[10.5px]" style={{ color: 'var(--bento-text-muted)' }}>
-            累计自动命中
-          </div>
-        </div>
-      </div>
-
-      {/* New rule form */}
+      {/* Create rule form */}
       {creating && (
         <form
           onSubmit={handleSubmitRule}
-          className="space-y-2.5 rounded-[10px] border p-3"
+          className="space-y-2.5 rounded-[10px] border p-3.5"
           style={{
             backgroundColor: 'var(--bento-surface)',
             borderColor: 'var(--bento-border-strong)',
           }}
         >
           <div className="flex items-center justify-between">
-            <span className="text-[12.5px] font-semibold">新建自动归类规则</span>
+            <span className="text-[13px] font-semibold">新建自动归类规则</span>
             <button
               type="button"
               aria-label="取消"
@@ -208,7 +165,7 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
             >
               {sortedCategories.map((cat) => (
                 <option key={cat.id} value={cat.id}>
-                  → {cat.name}
+                  存入「{cat.name}」
                 </option>
               ))}
             </select>
@@ -220,13 +177,13 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
                 key={lvl}
                 type="button"
                 onClick={() => setFormLevel(lvl)}
-                className="bento-mono h-[30px] rounded-[6px] border text-[11px] font-bold"
+                className="h-[30px] rounded-[6px] border text-[11.5px] font-medium"
                 style={
                   formLevel === lvl
                     ? {
                         backgroundColor: 'var(--bento-accent-soft)',
                         borderColor: 'var(--bento-accent)',
-                        color: 'var(--bento-accent)',
+                        color: 'var(--bento-text)',
                       }
                     : {
                         backgroundColor: 'var(--bento-surface-2)',
@@ -235,7 +192,7 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
                       }
                 }
               >
-                {lvl === 'L1' ? 'L1 精确ID' : lvl === 'L2' ? 'L2 关键词' : 'L3 置顶'}
+                {lvl === 'L1' ? '按对话 ID' : lvl === 'L2' ? '按关键词' : '应用默认'}
               </button>
             ))}
           </div>
@@ -243,8 +200,8 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
           <input
             value={formLabel}
             onChange={(e) => setFormLabel(e.target.value)}
-            placeholder="规则/对话备注名（可选）"
-            className="h-[34px] w-full rounded-[6px] border px-2.5 text-[12px] outline-none"
+            placeholder="备注名（可选）"
+            className="h-[34px] w-full rounded-[6px] border px-2.5 text-[12.5px] outline-none"
             style={{
               backgroundColor: 'var(--bento-surface-2)',
               borderColor: 'var(--bento-border)',
@@ -256,8 +213,8 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
               required
               value={formConversationKey}
               onChange={(e) => setFormConversationKey(e.target.value)}
-              placeholder="对话 UUID / Share ID（必填）"
-              className="bento-mono h-[34px] w-full rounded-[6px] border px-2.5 text-[12px] outline-none"
+              placeholder="对话链接中的 ID"
+              className="h-[34px] w-full rounded-[6px] border px-2.5 text-[12.5px] outline-none"
               style={{
                 backgroundColor: 'var(--bento-surface-2)',
                 borderColor: 'var(--bento-border)',
@@ -270,8 +227,8 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
               <input
                 value={formKeywords}
                 onChange={(e) => setFormKeywords(e.target.value)}
-                placeholder="标题关键词（用逗号或 | 分隔，如：看板,ECharts）"
-                className="h-[34px] w-full rounded-[6px] border px-2.5 text-[12px] outline-none"
+                placeholder="标题关键词（用逗号分隔）"
+                className="h-[34px] w-full rounded-[6px] border px-2.5 text-[12.5px] outline-none"
                 style={{
                   backgroundColor: 'var(--bento-surface-2)',
                   borderColor: 'var(--bento-border)',
@@ -281,8 +238,8 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
                 <input
                   value={formFilename}
                   onChange={(e) => setFormFilename(e.target.value)}
-                  placeholder="文件名特征（可选）"
-                  className="bento-mono h-[32px] rounded-[6px] border px-2 text-[11.5px] outline-none"
+                  placeholder="文件名包含（可选）"
+                  className="h-[32px] rounded-[6px] border px-2 text-[12px] outline-none"
                   style={{
                     backgroundColor: 'var(--bento-surface-2)',
                     borderColor: 'var(--bento-border)',
@@ -291,8 +248,8 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
                 <input
                   value={formUrlContains}
                   onChange={(e) => setFormUrlContains(e.target.value)}
-                  placeholder="URL 包含（可选）"
-                  className="bento-mono h-[32px] rounded-[6px] border px-2 text-[11.5px] outline-none"
+                  placeholder="网址包含（可选）"
+                  className="h-[32px] rounded-[6px] border px-2 text-[12px] outline-none"
                   style={{
                     backgroundColor: 'var(--bento-surface-2)',
                     borderColor: 'var(--bento-border)',
@@ -304,27 +261,18 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
 
           <button
             type="submit"
-            className="h-[36px] w-full rounded-[7px] text-[12.5px] font-semibold"
+            className="h-[36px] w-full rounded-[7px] text-[12.5px] font-medium"
             style={{ backgroundColor: 'var(--bento-accent)', color: 'var(--bento-accent-fg)' }}
           >
-            保存绑定规则
+            保存规则
           </button>
         </form>
       )}
 
-      {/* Section 1: L3 Active Session Switchboard */}
+      {/* Section 1: Per-app default switches */}
       <section className="space-y-1.5">
-        <div className="flex items-center justify-between px-0.5">
-          <h3 className="text-[12px] font-semibold" style={{ color: 'var(--bento-text-muted)' }}>
-            置顶活跃会话（L3 · 兜底免选类）
-          </h3>
-          <span
-            className="inline-flex items-center gap-1 text-[10.5px]"
-            style={{ color: 'var(--bento-text-subtle)' }}
-          >
-            <Shield className="h-3 w-3" />
-            中转转发不误触
-          </span>
+        <div className="px-0.5 text-[12px] font-medium" style={{ color: 'var(--bento-text-muted)' }}>
+          按应用默认归类（微信转发不触发）
         </div>
 
         <div
@@ -344,15 +292,15 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
             return (
               <div
                 key={app.id}
-                className={`flex items-center gap-2 px-3 py-2 ${idx > 0 ? 'border-t' : ''}`}
+                className={`flex items-center gap-2.5 px-3.5 py-2.5 ${idx > 0 ? 'border-t' : ''}`}
                 style={{ borderColor: 'var(--bento-border)' }}
               >
                 <AiBadge appId={app.id} size="sm" live={Boolean(active)} />
-                <span className="w-[62px] shrink-0 truncate text-[12.5px] font-semibold">
+                <span className="w-[64px] shrink-0 truncate text-[13px] font-medium">
                   {app.name}
                 </span>
                 <select
-                  aria-label={`${app.name} 目标分类`}
+                  aria-label={`${app.name} 默认分类`}
                   value={active ? active.categoryId : ''}
                   onChange={(e) => {
                     const nextCatId = e.target.value;
@@ -362,66 +310,46 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
                       void actions.setActiveSessionBinding(
                         app.id,
                         nextCatId,
-                        `${app.name} 置顶会话`
+                        `${app.name} 默认分类`
                       );
                     }
                   }}
-                  className="h-[30px] min-w-0 flex-1 rounded-[6px] border px-2 text-[11.5px] outline-none"
+                  className="h-[30px] min-w-0 flex-1 rounded-[6px] border px-2 text-[12px] outline-none"
                   style={{
-                    backgroundColor: active ? 'var(--bento-live-soft)' : 'var(--bento-surface-2)',
-                    borderColor: active
-                      ? 'color-mix(in srgb, var(--bento-live) 35%, var(--bento-border))'
-                      : 'var(--bento-border)',
+                    backgroundColor: 'var(--bento-surface-2)',
+                    borderColor: 'var(--bento-border)',
                     color: active ? 'var(--bento-text)' : 'var(--bento-text-subtle)',
                   }}
                 >
-                  <option value="">未绑定</option>
+                  <option value="">未开启</option>
                   {sortedCategories.map((cat) => (
                     <option key={cat.id} value={cat.id}>
-                      → {cat.name}
+                      {cat.name}
                     </option>
                   ))}
                 </select>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={Boolean(active)}
-                  aria-label={`切换 ${app.name} L3 开关`}
-                  onClick={() =>
+                <SwitchPill
+                  checked={Boolean(active)}
+                  onChange={() =>
                     void actions.setActiveSessionBinding(
                       app.id,
                       active ? null : fallbackCatId,
-                      `${app.name} 置顶会话`
+                      `${app.name} 默认分类`
                     )
                   }
-                  className="bento-mono h-[26px] w-[44px] shrink-0 rounded-[5px] border text-[10px] font-bold"
-                  style={
-                    active
-                      ? {
-                          backgroundColor: 'var(--bento-live-soft)',
-                          borderColor: 'color-mix(in srgb, var(--bento-live) 45%, transparent)',
-                          color: 'var(--bento-live)',
-                        }
-                      : {
-                          backgroundColor: 'var(--bento-surface-2)',
-                          borderColor: 'var(--bento-border)',
-                          color: 'var(--bento-text-subtle)',
-                        }
-                  }
-                >
-                  {active ? 'ON' : 'OFF'}
-                </button>
+                  label={`${app.name} 默认归类开关`}
+                />
               </div>
             );
           })}
         </div>
       </section>
 
-      {/* Section 2: L1 / L2 Rules Table */}
+      {/* Section 2: Specific conversation / keyword rules */}
       <section className="space-y-1.5">
-        <h3 className="px-0.5 text-[12px] font-semibold" style={{ color: 'var(--bento-text-muted)' }}>
-          精确与关键词规则（L1 / L2）
-        </h3>
+        <div className="px-0.5 text-[12px] font-medium" style={{ color: 'var(--bento-text-muted)' }}>
+          已绑定的对话与关键词
+        </div>
 
         <div
           className="overflow-hidden rounded-[10px] border"
@@ -431,103 +359,55 @@ export const BindingRulesView: React.FC<BindingRulesViewProps> = ({ controller }
           }}
         >
           {orderedRules.length === 0 ? (
-            <div className="px-4 py-6 text-center text-[12px]" style={{ color: 'var(--bento-text-muted)' }}>
-              暂无 L1 / L2 规则。可在打开 AI HTML 时勾选「绑定此对话」，或点击上方「+ 规则」创建。
+            <div className="px-4 py-6 text-center text-[12.5px]" style={{ color: 'var(--bento-text-muted)' }}>
+              还没有对话绑定规则，保存 HTML 时勾选「记住此对话」即可自动创建
             </div>
           ) : (
             orderedRules.map((rule, idx) => {
               const catName = findCategoryName(state.categories, rule.categoryId);
-              const catColor = findCategoryColor(state.categories, rule.categoryId);
-              const patternSummary =
+              const detail =
                 rule.level === 'L1'
-                  ? `ID: ${rule.conversationKey ?? '—'}`
+                  ? `精确对话 · 自动存入「${catName}」`
                   : [
-                      rule.titleKeywords?.length ? `词: ${rule.titleKeywords.join('|')}` : null,
-                      rule.filenamePattern ? `文件: ${rule.filenamePattern}` : null,
-                      rule.urlContains ? `URL: ${rule.urlContains}` : null,
+                      rule.titleKeywords?.length ? `含「${rule.titleKeywords.join(' / ')}」` : null,
+                      rule.filenamePattern ? `文件名含「${rule.filenamePattern}」` : null,
+                      rule.urlContains ? `网址含「${rule.urlContains}」` : null,
                     ]
                       .filter(Boolean)
-                      .join(' · ') || rule.label;
+                      .join(' · ') + ` · 存入「${catName}」`;
 
               return (
                 <div
                   key={rule.id}
-                  className={`bento-row-cv space-y-1 px-3 py-2.5 ${idx > 0 ? 'border-t' : ''}`}
-                  style={{ borderColor: 'var(--bento-border)', opacity: rule.enabled ? 1 : 0.62 }}
+                  className={`bento-row-cv flex items-center gap-2.5 px-3.5 py-2.5 ${
+                    idx > 0 ? 'border-t' : ''
+                  }`}
+                  style={{ borderColor: 'var(--bento-border)', opacity: rule.enabled ? 1 : 0.58 }}
                 >
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className="bento-mono shrink-0 rounded-[4px] border px-1.5 py-px text-[9.5px] font-bold"
-                      style={
-                        rule.level === 'L1'
-                          ? {
-                              backgroundColor: 'var(--bento-accent-soft)',
-                              borderColor: 'color-mix(in srgb, var(--bento-accent) 40%, transparent)',
-                              color: 'var(--bento-accent)',
-                            }
-                          : {
-                              backgroundColor: 'var(--bento-surface-2)',
-                              borderColor: 'var(--bento-border-strong)',
-                              color: 'var(--bento-text)',
-                            }
-                      }
+                  <AiBadge appId={rule.appId} size="sm" live={rule.enabled} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-medium">{rule.label}</div>
+                    <div
+                      className="truncate text-[11.5px]"
+                      style={{ color: 'var(--bento-text-muted)' }}
                     >
-                      {rule.level}
-                    </span>
-                    <AiBadge appId={rule.appId} size="xs" />
-                    <span className="bento-mono min-w-0 flex-1 truncate text-[11.5px] font-medium">
-                      {patternSummary}
-                    </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={rule.enabled}
-                      onClick={() => void actions.toggleBindingEnabled(rule.id)}
-                      className="bento-mono h-[22px] shrink-0 rounded-[4px] border px-1.5 text-[9.5px] font-bold"
-                      style={
-                        rule.enabled
-                          ? {
-                              backgroundColor: 'var(--bento-live-soft)',
-                              borderColor: 'color-mix(in srgb, var(--bento-live) 45%, transparent)',
-                              color: 'var(--bento-live)',
-                            }
-                          : {
-                              backgroundColor: 'var(--bento-surface-2)',
-                              borderColor: 'var(--bento-border)',
-                              color: 'var(--bento-text-subtle)',
-                            }
-                      }
-                    >
-                      {rule.enabled ? 'ON' : 'OFF'}
-                    </button>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--bento-text-muted)' }}>
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className="h-1.5 w-1.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: catColor }}
-                      />
-                      <span className="truncate">→ {catName}</span>
-                      <span className="bento-mono tabular-nums shrink-0">
-                        · 命中 {rule.hitCount}
-                      </span>
-                      {rule.lastMatchedAt && (
-                        <span className="bento-mono tabular-nums shrink-0">
-                          · {formatRelativeTime(rule.lastMatchedAt)}
-                        </span>
-                      )}
+                      {detail}
                     </div>
-                    <button
-                      type="button"
-                      aria-label={`删除规则 ${rule.label}`}
-                      onClick={() => void actions.deleteBinding(rule.id)}
-                      className="shrink-0 rounded-[4px] p-1 opacity-70 hover:opacity-100"
-                      style={{ color: 'var(--bento-danger)' }}
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
                   </div>
+                  <SwitchPill
+                    checked={rule.enabled}
+                    onChange={() => void actions.toggleBindingEnabled(rule.id)}
+                    label={`启用规则 ${rule.label}`}
+                  />
+                  <button
+                    type="button"
+                    aria-label={`删除规则 ${rule.label}`}
+                    onClick={() => void actions.deleteBinding(rule.id)}
+                    className="shrink-0 rounded-[5px] p-1 opacity-55 hover:opacity-100"
+                    style={{ color: 'var(--bento-danger)' }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               );
             })

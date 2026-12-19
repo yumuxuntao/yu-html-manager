@@ -8,42 +8,54 @@ interface AiBadgeProps {
   title?: string;
 }
 
-const SIZE_MAP = {
-  xs: 'h-4 w-4 text-[8.5px] rounded-[4px]',
-  sm: 'h-5 w-5 text-[9.5px] rounded-[5px]',
-  md: 'h-6 w-6 text-[10.5px] rounded-[6px]',
-} as const;
-
 /**
- * Crisp 2-letter Swiss monogram badge derived solely from aiRegistry.
- * Optional live dot signals an active L3 session binding for this AI app.
+ * Quiet 6px source dot derived strictly from aiRegistry brand colors.
+ * No loud tinted squares or uppercase monograms.
  */
 export const AiBadge: React.FC<AiBadgeProps> = ({ appId, size = 'sm', live = false, title }) => {
   const app = getAppDescriptor(appId);
-  const bg = `color-mix(in srgb, ${app.brandColor} 15%, var(--bento-surface))`;
-  const border = `color-mix(in srgb, ${app.brandColor} 38%, var(--bento-border))`;
+  const dotSize = size === 'xs' ? 'h-[5px] w-[5px]' : size === 'md' ? 'h-[7px] w-[7px]' : 'h-[6px] w-[6px]';
 
   return (
     <span
       title={title ?? app.name}
-      className={`bento-mono relative inline-flex shrink-0 items-center justify-center border font-bold leading-none tracking-tight select-none ${SIZE_MAP[size]}`}
+      aria-hidden="true"
+      className={`inline-block shrink-0 rounded-full ${dotSize}`}
       style={{
-        backgroundColor: bg,
-        borderColor: border,
-        color: app.brandColor,
+        backgroundColor: live ? 'var(--bento-live)' : app.brandColor,
+      }}
+    />
+  );
+};
+
+interface SwitchPillProps {
+  checked: boolean;
+  onChange: () => void;
+  label: string;
+}
+
+/**
+ * Minimal Orca/iOS-style toggle switch. Emerald when active, calm neutral when off.
+ */
+export const SwitchPill: React.FC<SwitchPillProps> = ({ checked, onChange, label }) => {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={onChange}
+      className="relative inline-flex h-[20px] w-[34px] shrink-0 items-center rounded-full transition-colors"
+      style={{
+        backgroundColor: checked ? 'var(--bento-live)' : 'var(--bento-switch-off)',
       }}
     >
-      {app.shortCode}
-      {live && (
-        <span
-          aria-label="活跃置顶绑定"
-          className="absolute -right-[2.5px] -top-[2.5px] h-[6px] w-[6px] rounded-full"
-          style={{
-            backgroundColor: 'var(--bento-live)',
-            boxShadow: '0 0 0 1.5px var(--bento-surface)',
-          }}
-        />
-      )}
-    </span>
+      <span
+        className="h-[16px] w-[16px] rounded-full bg-white shadow-sm transition-transform"
+        style={{
+          transform: checked ? 'translateX(16px)' : 'translateX(2px)',
+        }}
+      />
+    </button>
   );
 };

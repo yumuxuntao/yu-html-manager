@@ -1,25 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <defs>
-    <linearGradient id="hv-bg" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1F5143"/>
-      <stop offset="100%" stop-color="#357F6B"/>
-    </linearGradient>
-    <linearGradient id="hv-sheet" x1="136" y1="96" x2="376" y2="416" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#EFECE4"/>
-    </linearGradient>
-  </defs>
-  <rect width="512" height="512" rx="116" fill="url(#hv-bg)"/>
-  <!-- Subtle back card -->
-  <rect x="132" y="120" width="248" height="296" rx="34" fill="#FFFFFF" fill-opacity="0.16" transform="rotate(-4 256 268)"/>
-  <!-- Main folded HTML sheet -->
-  <path d="M148 104H306L376 174V384C376 401.673 361.673 416 344 416H148C130.327 416 116 401.673 116 384V136C116 118.327 130.327 104 148 104Z" fill="url(#hv-sheet)"/>
-  <!-- Folded corner -->
-  <path d="M306 104V152C306 164.15 315.85 174 328 174H376L306 104Z" fill="#CFE3DC"/>
-  <!-- Bookmark ribbon accent -->
-  <path d="M160 104H204V162L182 146L160 162V104Z" fill="#2F7D66"/>
-  <!-- Crisp </> glyph -->
-  <path d="M214 252L172 288L214 324" stroke="#1E4D40" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M298 252L340 288L298 324" stroke="#1E4D40" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M268 238L244 338" stroke="#357F6B" stroke-width="20" stroke-linecap="round"/>
+  <rect width="512" height="512" rx="116" fill="#141416"/>
+  <rect x="14" y="14" width="484" height="484" rx="104" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="2"/>
+  <!-- Minimalist geometric sheet -->
+  <path d="M156 112H302L368 178V372C368 387.464 355.464 400 340 400H156C140.536 400 128 387.464 128 372V140C128 124.536 140.536 112 156 112Z" fill="#FAFAFA"/>
+  <path d="M302 112V156C302 168.15 311.85 178 324 178H368L302 112Z" fill="#D4D4D8"/>
+  <!-- Crisp monochrome </> glyph -->
+  <path d="M212 246L172 280L212 314" stroke="#141416" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M284 246L324 280L284 314" stroke="#141416" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M258 232L238 328" stroke="#52525B" stroke-width="18" stroke-linecap="round"/>
+  <!-- Single Orca-style active dot -->
+  <circle cx="176" cy="160" r="14" fill="#10B981"/>
 </svg>

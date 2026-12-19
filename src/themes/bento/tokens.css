@@ -1,84 +1,81 @@
-/* Scoped strictly to [data-scheme="bento"] so A/B/C theme switching has zero style leak. */
-/* Zero backdrop-filter by design: Swiss crisp 1px borders + surface steps for 60/120fps Android scrolling. */
+/* Scoped strictly to [data-scheme="bento"] — Orca-inspired neutral workspace palette. */
+/* Zero backdrop-filter, zero AI gradients, crisp 1px borders, emerald dot reserved for active bindings. */
 
 [data-scheme="bento"] {
-  /* Override shared --hv-* variables so shared modals/drawers inherit Bento Studio automatically */
-  --hv-bg: #f4f5f7;
+  --hv-bg: #f7f7f8;
   --hv-surface: #ffffff;
-  --hv-surface-2: #f1f3f6;
-  --hv-border: #e2e5eb;
-  --hv-text: #111827;
-  --hv-text-muted: #5b6472;
-  --hv-accent: #2563eb;
+  --hv-surface-2: #f1f1f3;
+  --hv-border: #e6e6e9;
+  --hv-text: #111113;
+  --hv-text-muted: #6e6e73;
+  --hv-accent: #18181b;
   --hv-accent-fg: #ffffff;
   --hv-danger: #dc2626;
   --hv-radius: 10px;
 
-  /* Bento Studio semantic tokens */
-  --bento-bg: #f4f5f7;
+  --bento-bg: #f7f7f8;
   --bento-surface: #ffffff;
-  --bento-surface-2: #f8f9fb;
-  --bento-surface-hover: #eceff4;
-  --bento-border: #e2e5eb;
-  --bento-border-strong: #c7cdd8;
-  --bento-text: #111827;
-  --bento-text-muted: #5b6472;
-  --bento-text-subtle: #858e9e;
-  --bento-accent: #2563eb;
-  --bento-accent-soft: #eff6ff;
+  --bento-surface-2: #f7f7f8;
+  --bento-surface-hover: #efeff1;
+  --bento-border: #e6e6e9;
+  --bento-border-strong: #d4d4d8;
+  --bento-text: #111113;
+  --bento-text-muted: #6e6e73;
+  --bento-text-subtle: #98989f;
+  --bento-accent: #18181b;
+  --bento-accent-soft: #f4f4f5;
   --bento-accent-fg: #ffffff;
-  --bento-live: #16a34a;
-  --bento-live-soft: #f0fdf4;
-  --bento-warn: #d97706;
-  --bento-warn-soft: #fffbeb;
+  --bento-live: #10b981;
+  --bento-live-soft: rgba(16, 185, 129, 0.1);
+  --bento-switch-off: #e4e4e7;
   --bento-danger: #dc2626;
-  --bento-danger-soft: #fef2f2;
-  --bento-scrim: rgba(15, 23, 42, 0.42);
-  --bento-shadow-sheet: 0 -1px 0 #e2e5eb, 0 -10px 28px rgba(15, 23, 42, 0.12);
-  --bento-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --bento-danger-soft: rgba(220, 38, 38, 0.08);
+  --bento-toast-bg: #18181b;
+  --bento-toast-fg: #f4f4f6;
+  --bento-toast-muted: #a1a1aa;
+  --bento-scrim: rgba(17, 17, 19, 0.36);
+  --bento-shadow-sheet: 0 -1px 0 #e6e6e9, 0 -8px 24px rgba(17, 17, 19, 0.08);
 }
 
 [data-scheme="bento"][data-color-mode="dark"],
 [data-color-mode="dark"] [data-scheme="bento"] {
-  --hv-bg: #0b0d10;
-  --hv-surface: #12151b;
-  --hv-surface-2: #191d26;
-  --hv-border: #232834;
-  --hv-text: #f3f4f6;
-  --hv-text-muted: #96a0b0;
-  --hv-accent: #3b82f6;
-  --hv-accent-fg: #ffffff;
+  --hv-bg: #0e0e10;
+  --hv-surface: #151518;
+  --hv-surface-2: #1c1c20;
+  --hv-border: #27272c;
+  --hv-text: #f4f4f6;
+  --hv-text-muted: #8e8e98;
+  --hv-accent: #f4f4f6;
+  --hv-accent-fg: #0e0e10;
   --hv-danger: #ef4444;
 
-  --bento-bg: #0b0d10;
-  --bento-surface: #12151b;
-  --bento-surface-2: #171b23;
-  --bento-surface-hover: #1f242e;
-  --bento-border: #232834;
-  --bento-border-strong: #374052;
-  --bento-text: #f3f4f6;
-  --bento-text-muted: #96a0b0;
-  --bento-text-subtle: #667085;
-  --bento-accent: #3b82f6;
-  --bento-accent-soft: #14223a;
-  --bento-accent-fg: #ffffff;
-  --bento-live: #22c55e;
-  --bento-live-soft: #0e2618;
-  --bento-warn: #f59e0b;
-  --bento-warn-soft: #291d08;
+  --bento-bg: #0e0e10;
+  --bento-surface: #151518;
+  --bento-surface-2: #1c1c20;
+  --bento-surface-hover: #222227;
+  --bento-border: #27272c;
+  --bento-border-strong: #36363d;
+  --bento-text: #f4f4f6;
+  --bento-text-muted: #8e8e98;
+  --bento-text-subtle: #63636b;
+  --bento-accent: #f4f4f6;
+  --bento-accent-soft: #1f1f24;
+  --bento-accent-fg: #0e0e10;
+  --bento-live: #10b981;
+  --bento-live-soft: rgba(16, 185, 129, 0.14);
+  --bento-switch-off: #2c2c32;
   --bento-danger: #ef4444;
-  --bento-danger-soft: #2d1215;
-  --bento-scrim: rgba(0, 0, 0, 0.62);
-  --bento-shadow-sheet: 0 -1px 0 #232834, 0 -10px 32px rgba(0, 0, 0, 0.52);
-}
-
-[data-scheme="bento"] .bento-mono {
-  font-family: var(--bento-mono);
+  --bento-danger-soft: rgba(239, 68, 68, 0.14);
+  --bento-toast-bg: #232328;
+  --bento-toast-fg: #f4f4f6;
+  --bento-toast-muted: #a1a1aa;
+  --bento-scrim: rgba(0, 0, 0, 0.58);
+  --bento-shadow-sheet: 0 -1px 0 #27272c, 0 -8px 28px rgba(0, 0, 0, 0.45);
 }
 
 [data-scheme="bento"] .bento-row-cv {
   content-visibility: auto;
-  contain-intrinsic-size: 54px;
+  contain-intrinsic-size: 56px;
 }
 
 @keyframes bento-countdown {
@@ -93,7 +90,7 @@
 @keyframes bento-slide-up {
   from {
     opacity: 0;
-    transform: translateY(14px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -111,7 +108,7 @@
 }
 
 [data-scheme="bento"] .bento-sheet-in {
-  animation: bento-slide-up 150ms cubic-bezier(0.2, 0, 0, 1) both;
+  animation: bento-slide-up 140ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 
 [data-scheme="bento"] .bento-fade-in {
