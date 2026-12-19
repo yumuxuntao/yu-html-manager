@@ -4,17 +4,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - 'src/**'
-      - 'public/**'
-      - 'index.html'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'capacitor.config.ts'
-      - 'android/**'
-      - '.github/workflows/build-android.yml'
-  tags:
-    - 'v*'
+    tags:
+      - 'v*'
 
 permissions:
   contents: write
@@ -40,7 +31,7 @@ jobs:
           java-version: '17'
 
       - name: Setup Gradle 8.2.1
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.2.1'
 
