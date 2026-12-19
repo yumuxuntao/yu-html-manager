@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Document Sheet -->
+    <path
+        android:fillColor="#F7F5F0"
+        android:pathData="M34,25 H62 L75,38 V78 C75,81.3 72.3,84 69,84 H34 C30.7,84 28,81.3 28,78 V31 C28,27.7 30.7,25 34,25 Z" />
+    <!-- Folded Corner -->
+    <path
+        android:fillColor="#C5DDD5"
+        android:pathData="M62,25 V35 C62,36.7 63.3,38 65,38 H75 Z" />
+    <!-- Bookmark Ribbon -->
+    <path
+        android:fillColor="#2F7D66"
+        android:pathData="M37,25 H46 V38 L41.5,34.5 L37,38 Z" />
+    <!-- Left Angle Bracket < -->
+    <path
+        android:pathData="M45,52 L37,59 L45,66"
+        android:strokeColor="#1E4D40"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Right Angle Bracket > -->
+    <path
+        android:pathData="M60,52 L68,59 L60,66"
+        android:strokeColor="#1E4D40"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Slash / -->
+    <path
+        android:pathData="M55,49 L50,69"
+        android:strokeColor="#357F6B"
+        android:strokeWidth="3.8"
+        android:strokeLineCap="round" />
+</vector>
