@@ -1,10 +1,12 @@
-# yu's html manager
+# yu-html-manager
 
-简洁克制的手机端 HTML 管理器（HTML Vault）：在任意 AI 应用、微信/QQ、浏览器或文件管理器中点击「用其他应用打开 / 分享」即可**立即查看并永久保存**，并支持**绑定各大 AI 应用对话实现下次自动归类**。
+> yu's html manager · 简洁克制的手机端 HTML 管理器
+
+在任意 AI 应用、微信/QQ、浏览器或文件管理器中点击「用其他应用打开 / 分享」即可**立即查看并永久保存**，并支持**绑定各大 AI 应用对话实现下次自动归类**。
 
 ## 下载安装
 
-前往右侧 **[Releases](https://github.com/yumuxuntao/yus-html-manager/releases)** 页面直接下载最新 Android 安装包（`.apk`）。
+前往右侧 **[Releases](https://github.com/yumuxuntao/yu-html-manager/releases)** 页面直接下载最新 Android 安装包（`.apk`）。
 
 ## 核心功能
 
