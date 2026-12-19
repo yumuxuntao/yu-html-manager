@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   extractMhtml,
   normalizeHtmlForSandbox,
+  prepareHtmlForViewing,
   sha256Hex,
   sniffAndDecodeHtml,
 } from '@/core/html';
@@ -201,6 +202,95 @@ describe('sniffAndDecodeHtml - encoding & sniffing', () => {
     expect(res.verdict).toBe('ok');
     expect(res.html).toContain('WeChat 文件');
   });
+
+  it('extracts untagged Markdown code fences containing HTML (doctype and fragment) while ignoring non-HTML untagged blocks', () => {
+    const mdFrag = [
+      '说明文字：',
+      '```',
+      'plain text without markup',
+      '```',
+      '示例：',
+      '```',
+      '<div>无语言标签片段</div>',
+      '```',
+    ].join('\n');
+    const fragRes = sniffAndDecodeHtml({ rawText: mdFrag, mimeType: 'text/plain' });
+    expect(fragRes.verdict).toBe('ok');
+    expect(fragRes.isFragment).toBe(true);
+    expect(fragRes.html).toBe('<div>无语言标签片段</div>');
+
+    const mdDoc = 'AI 输出：\n```\n<!doctype html><html><body><p>无标签完整文档</p></body></html>\n```';
+    const docRes = sniffAndDecodeHtml({ rawText: mdDoc, mimeType: 'text/plain' });
+    expect(docRes.verdict).toBe('ok');
+    expect(docRes.isFragment).toBe(false);
+    expect(docRes.html).toContain('无标签完整文档');
+    expect(docRes.html).not.toContain('AI 输出');
+  });
+
+  it('decodes data:text/html base64 and URL-encoded data URLs', () => {
+    const b64Html = '<!doctype html><html><body><h1>DataURL 中文</h1></body></html>';
+    const b64Url = `data:text/html;charset=utf-8;base64,${toBase64(utf8.encode(b64Html))}`;
+    const b64Res = sniffAndDecodeHtml({ rawText: b64Url });
+    expect(b64Res.verdict).toBe('ok');
+    expect(b64Res.isFragment).toBe(false);
+    expect(b64Res.html).toContain('DataURL 中文');
+
+    const uriUrl = `data:text/html;charset=utf-8,${encodeURIComponent('<div>URL 编码片段</div>')}`;
+    const uriRes = sniffAndDecodeHtml({ rawText: uriUrl });
+    expect(uriRes.verdict).toBe('ok');
+    expect(uriRes.isFragment).toBe(true);
+    expect(uriRes.html).toContain('URL 编码片段');
+  });
+
+  it('restores HTML-entity-escaped markup copied from chats/pages', () => {
+    const escaped =
+      '&lt;!doctype html&gt;&lt;html&gt;&lt;body&gt;&lt;h1&gt;转义恢复 &amp; 测试&lt;/h1&gt;&lt;/body&gt;&lt;/html&gt;';
+    const res = sniffAndDecodeHtml({ rawText: escaped, mimeType: 'text/plain' });
+    expect(res.verdict).toBe('ok');
+    expect(res.isFragment).toBe(false);
+    expect(res.html).toContain('<h1>转义恢复 & 测试</h1>');
+  });
+
+  it('accepts standalone SVG documents and wraps them centered in normalization', () => {
+    const svg = '<?xml version="1.0"?><!-- icon --><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>';
+    const sniff = sniffAndDecodeHtml({ rawText: svg, fileName: 'chart.svg', mimeType: 'image/svg+xml' });
+    expect(sniff.verdict).toBe('ok');
+    expect(sniff.isFragment).toBe(true);
+
+    const norm = normalizeHtmlForSandbox(sniff.html, { securityMode: 'compatible' });
+    expect(norm.isFragment).toBe(true);
+    expect(norm.normalizedHtml).toContain('align-items:center;justify-content:center');
+    expect(norm.normalizedHtml).toContain('<circle cx="5" cy="5" r="4"/>');
+  });
+
+  it('detects no-BOM UTF-16LE and UTF-16BE heuristically without rejecting NUL bytes', () => {
+    const html = '<!doctype html><html><head><title>NoBOM</title></head><body><h1>UTF16 启发式检测</h1></body></html>';
+    const leNoBom = encodeUtf16Bytes(html, true).slice(2);
+    const beNoBom = encodeUtf16Bytes(html, false).slice(2);
+
+    const leRes = sniffAndDecodeHtml({ rawBytes: leNoBom, fileName: 'nobom-le.html' });
+    expect(leRes.verdict).toBe('ok');
+    expect(leRes.encoding).toBe('utf-16le');
+    expect(leRes.html).toContain('UTF16 启发式检测');
+
+    const beRes = sniffAndDecodeHtml({ rawBytes: beNoBom, fileName: 'nobom-be.html' });
+    expect(beRes.verdict).toBe('ok');
+    expect(beRes.encoding).toBe('utf-16be');
+    expect(beRes.html).toContain('UTF16 启发式检测');
+  });
+
+  it('maps sjis charset alias to shift_jis and decodes authentic Shift_JIS bytes', () => {
+    // "日本語" in Shift_JIS: 93 FA 96 7B 8C EA
+    const bytes = concatBytes(
+      utf8.encode('<!doctype html><html><head><meta charset="sjis"></head><body>'),
+      [0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea],
+      utf8.encode('</body></html>')
+    );
+    const res = sniffAndDecodeHtml({ rawBytes: bytes, fileName: 'jp.html' });
+    expect(res.verdict).toBe('ok');
+    expect(res.encoding).toBe('shift_jis');
+    expect(res.html).toContain('日本語');
+  });
 });
 
 describe('extractMhtml - quoted-printable & base64', () => {
@@ -286,6 +376,61 @@ describe('extractMhtml - quoted-printable & base64', () => {
     const plain = '<!doctype html><html><body>plain</body></html>';
     expect(extractMhtml(plain)).toEqual({ html: plain, wasMhtml: false });
   });
+
+  it('recursively resolves CSS url(...) relative to main Content-Location, inlines JS/SVG, and preserves non-ASCII QP chars', () => {
+    const svgText = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8"/></svg>';
+    const svgB64 = toBase64(utf8.encode(svgText));
+    const jsText = 'window.__HV_OK__ = true;';
+    const jsB64 = toBase64(utf8.encode(jsText));
+    const cssText = '.hero{background-image:url(./img/bg.svg?v=1&t=2)}';
+    const cssB64 = toBase64(utf8.encode(cssText));
+    const htmlPart =
+      '<!doctype html><html><head><link rel="stylesheet" href="css/app.css"></head><body><p>中文 🎉 保留</p><img src="img/bg.svg?v=1&amp;t=2"><script src="js/app.js"></script></body></html>';
+
+    const mhtml = [
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/related; boundary="FULLBOUND"',
+      '',
+      '--FULLBOUND',
+      'Content-Type: text/html; charset=utf-8',
+      'Content-Transfer-Encoding: quoted-printable',
+      'Content-Location: https://example.com/app/index.html',
+      '',
+      htmlPart,
+      '--FULLBOUND',
+      'Content-Type: text/css; charset=utf-8',
+      'Content-Transfer-Encoding: base64',
+      'Content-Location: https://example.com/app/css/app.css',
+      '',
+      cssB64,
+      '--FULLBOUND',
+      'Content-Type: image/svg+xml',
+      'Content-Transfer-Encoding: base64',
+      'Content-Location: https://example.com/app/img/bg.svg?v=1&t=2',
+      '',
+      svgB64,
+      '--FULLBOUND',
+      'Content-Type: application/javascript',
+      'Content-Transfer-Encoding: base64',
+      'Content-Location: https://example.com/app/js/app.js',
+      '',
+      jsB64,
+      '--FULLBOUND--',
+    ].join('\r\n');
+
+    const res = extractMhtml(mhtml);
+    expect(res.wasMhtml).toBe(true);
+    expect(res.html).toContain('中文 🎉 保留');
+    expect(res.html).toContain(`src="data:image/svg+xml;base64,${svgB64}"`);
+    expect(res.html).toContain(`src="data:application/javascript;base64,${jsB64}"`);
+
+    const cssMatch = /href="data:text\/css;charset=utf-8;base64,([^"]+)"/.exec(res.html);
+    expect(cssMatch).not.toBeNull();
+    const decodedCss = new TextDecoder().decode(
+      Uint8Array.from(atob(cssMatch![1]), (c) => c.charCodeAt(0))
+    );
+    expect(decodedCss).toContain(`data:image/svg+xml;base64,${svgB64}`);
+  });
 });
 
 describe('normalizeHtmlForSandbox - safety, shims, tags & cover metadata', () => {
@@ -331,6 +476,7 @@ describe('normalizeHtmlForSandbox - safety, shims, tags & cover metadata', () =>
 
     expect(csp).not.toMatch(/frame-ancestors/i);
     expect(csp).toContain('worker-src blob:');
+    expect(csp).toContain("'wasm-unsafe-eval'");
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("connect-src 'none'");
     expect(csp).toContain("style-src 'unsafe-inline' data: blob:");
@@ -341,9 +487,14 @@ describe('normalizeHtmlForSandbox - safety, shims, tags & cover metadata', () =>
     const compatCsp = /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i.exec(compat.normalizedHtml)![1];
     expect(compatCsp).not.toMatch(/frame-ancestors/i);
     expect(compatCsp).toContain('worker-src blob:');
+    expect(compatCsp).toContain("'wasm-unsafe-eval'");
+    expect(compatCsp).toContain('frame-src');
+    expect(compatCsp).toContain('child-src');
+    expect(compatCsp).toContain('ws: wss:');
+    expect(compatCsp).toContain("base-uri https: http: 'self'");
   });
 
-  it('injects Storage Shim and hv:link-click interception script', () => {
+  it('injects full sandbox runtime shim (storage, cookie, history, window.open, clipboard copy) and hv:link-click', () => {
     const raw = '<div>fragment content</div>';
     const res = normalizeHtmlForSandbox(raw, { securityMode: 'strict-offline', titleFallback: '片段' });
 
@@ -353,8 +504,33 @@ describe('normalizeHtmlForSandbox - safety, shims, tags & cover metadata', () =>
     expect(res.normalizedHtml).toContain('localStorage');
     expect(res.normalizedHtml).toContain('sessionStorage');
     expect(res.normalizedHtml).toContain('makeMemoryStorage');
+    expect(res.normalizedHtml).toContain('document.cookie');
+    expect(res.normalizedHtml).toContain('pushState');
+    expect(res.normalizedHtml).toContain('replaceState');
+    expect(res.normalizedHtml).toContain('window.open');
     expect(res.normalizedHtml).toContain("type:'hv:link-click'");
+    expect(res.normalizedHtml).toContain("type:'hv:copy-text'");
+    expect(res.normalizedHtml).toContain("execCommand('copy')");
     expect(res.normalizedHtml).toContain('window.parent.postMessage');
+  });
+
+  it('prepareHtmlForViewing matches normalizeHtmlForSandbox output and stays fast on 50,000+ tags', () => {
+    const fiftyThousandTags = '<div>x</div>'.repeat(25_000); // 25k open + 25k close = 50,000 tags
+    const bigScript = `const arr=[${'<head>'.repeat(200)}];`;
+    const largeDoc = `<!doctype html><html><head><title>Large</title><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>${fiftyThousandTags}<script>${bigScript}</script></body></html>`;
+
+    expect(prepareHtmlForViewing(largeDoc, 'compatible')).toBe(
+      normalizeHtmlForSandbox(largeDoc, { securityMode: 'compatible' }).normalizedHtml
+    );
+    expect(prepareHtmlForViewing(largeDoc, 'strict-offline')).toBe(
+      normalizeHtmlForSandbox(largeDoc, { securityMode: 'strict-offline' }).normalizedHtml
+    );
+
+    const t0 = performance.now();
+    const out = prepareHtmlForViewing(largeDoc, 'compatible');
+    const elapsed = performance.now() - t0;
+    expect(out).toContain('data-hv-shim');
+    expect(elapsed).toBeLessThan(200);
   });
 
   it('preserves existing viewport meta without duplicating it', () => {

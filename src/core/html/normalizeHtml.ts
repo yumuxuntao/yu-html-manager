@@ -4,10 +4,10 @@ const MAX_SEARCH_TEXT_LENGTH = 100_000;
 const EXCERPT_LENGTH = 220;
 
 const COMPATIBLE_CSP =
-  "default-src 'self' https: http: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' https: http: data: blob:; style-src 'unsafe-inline' https: http: data: blob:; img-src https: http: data: blob:; font-src https: http: data: blob:; media-src https: http: data: blob:; worker-src blob:; connect-src https: http: data: blob:; object-src 'none'; base-uri 'none';";
+  "default-src 'self' https: http: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https: http: data: blob:; style-src 'unsafe-inline' https: http: data: blob:; img-src https: http: data: blob:; font-src https: http: data: blob:; media-src https: http: data: blob:; frame-src https: http: data: blob:; child-src https: http: data: blob:; worker-src blob:; connect-src https: http: ws: wss: data: blob:; object-src 'none'; base-uri https: http: 'self';";
 
 const STRICT_OFFLINE_CSP =
-  "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'unsafe-inline' data: blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; worker-src blob:; connect-src 'none'; form-action 'none'; base-uri 'none';";
+  "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline' data: blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; worker-src blob:; connect-src 'none'; form-action 'none'; base-uri 'none';";
 
 const FRAGMENT_BASE_STYLE = `<style data-hv-base>
 *,*::before,*::after{box-sizing:border-box}
@@ -16,6 +16,12 @@ img,svg,canvas,video{max-width:100%;height:auto}
 pre{overflow-x:auto;padding:12px;border-radius:8px;background:#f4f4f5}
 table{max-width:100%;display:block;overflow-x:auto;border-collapse:collapse}
 th,td{border:1px solid #e4e4e7;padding:6px 10px}
+</style>`;
+
+const SVG_WRAP_STYLE = `<style data-hv-base>
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;min-height:100vh;width:100%;display:flex;align-items:center;justify-content:center;padding:16px;background:#ffffff}
+svg{max-width:100%;height:auto;max-height:92vh}
 </style>`;
 
 const SANDBOX_SHIM_SCRIPT = `<script data-hv-shim>
@@ -35,17 +41,94 @@ const SANDBOX_SHIM_SCRIPT = `<script data-hv-shim>
     try{var s=window[name];if(!s)throw 0;var t='__hv__';s.setItem(t,'1');s.removeItem(t);}
     catch(e){try{Object.defineProperty(window,name,{configurable:true,value:makeMemoryStorage()});}catch(_){}}
   });
+  try{
+    var _ck=document.cookie;
+    document.cookie='__hv_t=1';
+    document.cookie='__hv_t=;max-age=0';
+    void _ck;
+  }catch(e){
+    var jar=Object.create(null);
+    try{
+      Object.defineProperty(document,'cookie',{
+        configurable:true,
+        get:function(){return Object.keys(jar).map(function(k){return k+'='+jar[k];}).join('; ');},
+        set:function(v){
+          var pair=String(v).split(';')[0]||'';
+          var eq=pair.indexOf('=');
+          if(eq>0){
+            var k=pair.slice(0,eq).trim();
+            var val=pair.slice(eq+1).trim();
+            if(/max-age\\s*=\\s*0/i.test(String(v)))delete jar[k];
+            else jar[k]=val;
+          }
+        }
+      });
+    }catch(_){}
+  }
+  ['pushState','replaceState'].forEach(function(fn){
+    try{
+      var orig=history[fn];
+      if(typeof orig==='function'){
+        history[fn]=function(){
+          try{return orig.apply(this,arguments);}catch(_){return undefined;}
+        };
+      }
+    }catch(_){}
+  });
+  function forwardLink(raw){
+    if(!raw||raw.charAt(0)==='#')return false;
+    if(/^(?:https?:)?\\/\\//i.test(raw)){
+      var href=raw.indexOf('//')===0?'https:'+raw:raw;
+      try{window.parent.postMessage({type:'hv:link-click',href:href},'*');}catch(_){}
+      return true;
+    }
+    return false;
+  }
+  try{
+    var origOpen=window.open;
+    window.open=function(url){
+      if(typeof url==='string'&&forwardLink(url))return null;
+      try{return origOpen?origOpen.apply(window,arguments):null;}catch(_){return null;}
+    };
+  }catch(_){}
+  function fallbackCopy(text){
+    try{window.parent.postMessage({type:'hv:copy-text',text:String(text)},'*');}catch(_){}
+    try{
+      var ta=document.createElement('textarea');
+      ta.value=String(text);
+      ta.setAttribute('readonly','');
+      ta.style.position='fixed';
+      ta.style.opacity='0';
+      ta.style.pointerEvents='none';
+      (document.body||document.documentElement).appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.parentNode&&ta.parentNode.removeChild(ta);
+    }catch(_){}
+  }
+  try{
+    var nav=window.navigator;
+    if(nav){
+      var cb=nav.clipboard;
+      if(cb&&typeof cb.writeText==='function'){
+        var origWrite=cb.writeText.bind(cb);
+        cb.writeText=function(text){
+          return origWrite(text).catch(function(){fallbackCopy(text);});
+        };
+      }else{
+        Object.defineProperty(nav,'clipboard',{
+          configurable:true,
+          value:{writeText:function(text){fallbackCopy(text);return Promise.resolve();}}
+        });
+      }
+    }
+  }catch(_){}
   document.addEventListener('click',function(ev){
     var el=ev.target;
     while(el&&el.tagName!=='A'){el=el.parentElement;}
     if(!el)return;
     var raw=el.getAttribute('href')||'';
-    if(!raw||raw.charAt(0)==='#')return;
-    if(/^(?:https?:)?\\/\\//i.test(raw)){
-      ev.preventDefault();
-      var href=raw.indexOf('//')===0?'https:'+raw:raw;
-      try{window.parent.postMessage({type:'hv:link-click',href:href},'*');}catch(_){}
-    }
+    if(forwardLink(raw))ev.preventDefault();
   },true);
 })();
 </script>`;
@@ -55,18 +138,48 @@ interface TagRange {
   end: number;
 }
 
-/** Finds tag bounds respecting quotes, skipping HTML comments and raw <script>/<style> bodies. */
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiTagNameChar(code: number): boolean {
+  return isAsciiAlpha(code) || (code >= 48 && code <= 57) || code === 45;
+}
+
+function startsWithIgnoreCase(src: string, pos: number, lowerLit: string): boolean {
+  const len = lowerLit.length;
+  if (pos + len > src.length) return false;
+  for (let i = 0; i < len; i++) {
+    let code = src.charCodeAt(pos + i);
+    if (code >= 65 && code <= 90) code += 32;
+    if (code !== lowerLit.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+function equalsIgnoreCase(src: string, start: number, end: number, lowerTarget: string): boolean {
+  const len = end - start;
+  if (len !== lowerTarget.length) return false;
+  for (let i = 0; i < len; i++) {
+    let code = src.charCodeAt(start + i);
+    if (code >= 65 && code <= 90) code += 32;
+    if (code !== lowerTarget.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+/** Zero-allocation tag closing scanner respecting single/double quoted attribute values. */
 function scanTagEnd(html: string, start: number): number {
   let pos = start;
   const len = html.length;
-  let quote: string | null = null;
+  let quote = 0;
   while (pos < len) {
-    const ch = html[pos];
-    if (quote) {
-      if (ch === quote) quote = null;
-    } else if (ch === '"' || ch === "'") {
+    const ch = html.charCodeAt(pos);
+    if (quote !== 0) {
+      if (ch === quote) quote = 0;
+    } else if (ch === 34 || ch === 39) {
       quote = ch;
-    } else if (ch === '>') {
+    } else if (ch === 62) {
       return pos;
     }
     pos++;
@@ -74,55 +187,91 @@ function scanTagEnd(html: string, start: number): number {
   return len - 1;
 }
 
+/** Zero-allocation search for closing </script> or </style> tag outside the head copy. */
+function findClosingRawTagEnd(html: string, lowerTag: string, from: number): number {
+  const len = html.length;
+  let pos = from;
+  while (pos < len) {
+    const lt = html.indexOf('<', pos);
+    if (lt === -1) return len;
+    if (
+      lt + 2 + lowerTag.length <= len &&
+      html.charCodeAt(lt + 1) === 47 &&
+      startsWithIgnoreCase(html, lt + 2, lowerTag)
+    ) {
+      const after = html.charCodeAt(lt + 2 + lowerTag.length);
+      if (
+        Number.isNaN(after) ||
+        after === 62 ||
+        after === 32 ||
+        after === 9 ||
+        after === 10 ||
+        after === 13 ||
+        after === 47
+      ) {
+        const gt = html.indexOf('>', lt + 2 + lowerTag.length);
+        return gt === -1 ? len : gt + 1;
+      }
+    }
+    pos = lt + 1;
+  }
+  return len;
+}
+
 /**
- * Single-pass tag finder that skips HTML comments, <script>, <style>, and quoted attribute values.
- * Prevents injecting CSP/shims inside JS template strings or comments (Neon P1 #7).
+ * Zero-allocation single-pass tag finder (no full-doc toLowerCase, no slice per tag).
+ * Skips HTML comments, doctypes, <script>, <style>, and quoted attribute values (Neon P1 #7).
  */
 function findRealTag(html: string, targetTag: string, startAt = 0, findClosing = false): TagRange | null {
-  const lower = html.toLowerCase();
   const target = targetTag.toLowerCase();
   const len = html.length;
   let i = startAt;
 
   while (i < len) {
-    const lt = lower.indexOf('<', i);
+    const lt = html.indexOf('<', i);
     if (lt === -1) return null;
 
-    if (lower.startsWith('<!--', lt)) {
-      const endComment = lower.indexOf('-->', lt + 4);
+    if (startsWithIgnoreCase(html, lt, '<!--')) {
+      const endComment = html.indexOf('-->', lt + 4);
       i = endComment === -1 ? len : endComment + 3;
       continue;
     }
 
-    if (lower.startsWith('<!doctype', lt)) {
-      const gt = lower.indexOf('>', lt + 9);
+    if (startsWithIgnoreCase(html, lt, '<!doctype')) {
+      const gt = html.indexOf('>', lt + 9);
       i = gt === -1 ? len : gt + 1;
       continue;
     }
 
-    const afterLt = lower.slice(lt + 1);
-    const nameMatch = /^\/?([a-z][a-z0-9-]*)/.exec(afterLt);
-    if (!nameMatch) {
+    let p = lt + 1;
+    const isClosing = p < len && html.charCodeAt(p) === 47;
+    if (isClosing) p++;
+
+    if (p >= len || !isAsciiAlpha(html.charCodeAt(p))) {
       i = lt + 1;
       continue;
     }
 
-    const isClosing = afterLt.startsWith('/');
-    const tagName = nameMatch[1];
-    const gt = scanTagEnd(html, lt + 1 + (isClosing ? 1 : 0) + tagName.length);
+    const nameStart = p;
+    p++;
+    while (p < len && isAsciiTagNameChar(html.charCodeAt(p))) p++;
+    const nameEnd = p;
 
-    if (isClosing === findClosing && tagName === target) {
+    const gt = scanTagEnd(html, nameEnd);
+
+    if (isClosing === findClosing && equalsIgnoreCase(html, nameStart, nameEnd, target)) {
       return { start: lt, end: gt + 1 };
     }
 
-    // Skip raw text bodies of <script> and <style>
-    if (!isClosing && (tagName === 'script' || tagName === 'style')) {
-      const closeTag = `</${tagName}`;
-      const closeIdx = lower.indexOf(closeTag, gt + 1);
-      if (closeIdx === -1) return null;
-      const closeEnd = lower.indexOf('>', closeIdx + closeTag.length);
-      i = closeEnd === -1 ? len : closeEnd + 1;
-      continue;
+    if (!isClosing) {
+      if (equalsIgnoreCase(html, nameStart, nameEnd, 'script')) {
+        i = findClosingRawTagEnd(html, 'script', gt + 1);
+        continue;
+      }
+      if (equalsIgnoreCase(html, nameStart, nameEnd, 'style')) {
+        i = findClosingRawTagEnd(html, 'style', gt + 1);
+        continue;
+      }
     }
 
     i = gt + 1;
@@ -132,45 +281,49 @@ function findRealTag(html: string, targetTag: string, startAt = 0, findClosing =
 
 /**
  * Rewrites legacy charset/content-type <meta> tags and detects viewport <meta> strictly on real
- * HTML tags inside <head>, leaving comments, <script>, and <style> contents untouched.
+ * HTML tags inside <head>, using zero-allocation character-code scanning.
  */
 function processHeadInner(headChunk: string): { headBody: string; hasViewport: boolean } {
-  const lower = headChunk.toLowerCase();
   const len = headChunk.length;
   let i = 0;
   let out = '';
   let hasViewport = false;
 
   while (i < len) {
-    const lt = lower.indexOf('<', i);
+    const lt = headChunk.indexOf('<', i);
     if (lt === -1) {
       out += headChunk.slice(i);
       break;
     }
     out += headChunk.slice(i, lt);
 
-    if (lower.startsWith('<!--', lt)) {
-      const endComment = lower.indexOf('-->', lt + 4);
+    if (startsWithIgnoreCase(headChunk, lt, '<!--')) {
+      const endComment = headChunk.indexOf('-->', lt + 4);
       const next = endComment === -1 ? len : endComment + 3;
       out += headChunk.slice(lt, next);
       i = next;
       continue;
     }
 
-    const afterLt = lower.slice(lt + 1);
-    const nameMatch = /^\/?([a-z][a-z0-9-]*)/.exec(afterLt);
-    if (!nameMatch) {
+    let p = lt + 1;
+    const isClosing = p < len && headChunk.charCodeAt(p) === 47;
+    if (isClosing) p++;
+
+    if (p >= len || !isAsciiAlpha(headChunk.charCodeAt(p))) {
       out += '<';
       i = lt + 1;
       continue;
     }
 
-    const isClosing = afterLt.startsWith('/');
-    const tagName = nameMatch[1];
-    const gt = scanTagEnd(headChunk, lt + 1 + (isClosing ? 1 : 0) + tagName.length);
-    const rawTag = headChunk.slice(lt, gt + 1);
+    const nameStart = p;
+    p++;
+    while (p < len && isAsciiTagNameChar(headChunk.charCodeAt(p))) p++;
+    const nameEnd = p;
 
-    if (!isClosing && tagName === 'meta') {
+    const gt = scanTagEnd(headChunk, nameEnd);
+
+    if (!isClosing && equalsIgnoreCase(headChunk, nameStart, nameEnd, 'meta')) {
+      const rawTag = headChunk.slice(lt, gt + 1);
       if (/name\s*=\s*["']?viewport["']?(?:[\s/>]|$)/i.test(rawTag)) {
         hasViewport = true;
       }
@@ -185,21 +338,152 @@ function processHeadInner(headChunk: string): { headBody: string; hasViewport: b
       continue;
     }
 
-    if (!isClosing && (tagName === 'script' || tagName === 'style')) {
-      const closeTag = `</${tagName}`;
-      const closeIdx = lower.indexOf(closeTag, gt + 1);
-      const closeEnd = closeIdx === -1 ? len - 1 : lower.indexOf('>', closeIdx + closeTag.length);
-      const next = closeEnd === -1 ? len : closeEnd + 1;
-      out += headChunk.slice(lt, next);
-      i = next;
-      continue;
+    if (!isClosing) {
+      if (equalsIgnoreCase(headChunk, nameStart, nameEnd, 'script')) {
+        const next = findClosingRawTagEnd(headChunk, 'script', gt + 1);
+        out += headChunk.slice(lt, next);
+        i = next;
+        continue;
+      }
+      if (equalsIgnoreCase(headChunk, nameStart, nameEnd, 'style')) {
+        const next = findClosingRawTagEnd(headChunk, 'style', gt + 1);
+        out += headChunk.slice(lt, next);
+        i = next;
+        continue;
+      }
     }
 
-    out += rawTag;
+    out += headChunk.slice(lt, gt + 1);
     i = gt + 1;
   }
 
   return { headBody: out, hasViewport };
+}
+
+function isStandaloneSvg(rawHtml: string): boolean {
+  const len = rawHtml.length;
+  let i = 0;
+  while (i < len) {
+    while (i < len && rawHtml.charCodeAt(i) <= 32) i++;
+    if (startsWithIgnoreCase(rawHtml, i, '<?xml')) {
+      const end = rawHtml.indexOf('?>', i + 5);
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (startsWithIgnoreCase(rawHtml, i, '<!--')) {
+      const end = rawHtml.indexOf('-->', i + 4);
+      i = end === -1 ? len : end + 3;
+      continue;
+    }
+    if (startsWithIgnoreCase(rawHtml, i, '<!doctype svg')) {
+      const end = rawHtml.indexOf('>', i + 13);
+      i = end === -1 ? len : end + 1;
+      continue;
+    }
+    break;
+  }
+  if (!startsWithIgnoreCase(rawHtml, i, '<svg')) return false;
+  const after = rawHtml.charCodeAt(i + 4);
+  return after <= 32 || after === 62 || after === 47;
+}
+
+function hasDoctypeHtmlPrefix(rawHtml: string): boolean {
+  const sampleEnd = Math.min(rawHtml.length, 2048);
+  return /<!doctype\s+html\b/i.test(rawHtml.slice(0, sampleEnd));
+}
+
+function injectIntoHtml(
+  rawHtml: string,
+  securityMode: SecurityMode
+): { normalizedHtml: string; isFragment: boolean } {
+  const csp = securityMode === 'strict-offline' ? STRICT_OFFLINE_CSP : COMPATIBLE_CSP;
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${csp}" />`;
+  const viewportMeta = `<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />`;
+
+  if (isStandaloneSvg(rawHtml)) {
+    return {
+      isFragment: true,
+      normalizedHtml: `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+${cspMeta}
+${viewportMeta}
+${SANDBOX_SHIM_SCRIPT}
+${SVG_WRAP_STYLE}
+</head>
+<body>
+${rawHtml}
+</body>
+</html>`,
+    };
+  }
+
+  const htmlTag = findRealTag(rawHtml, 'html');
+  const headTag = findRealTag(rawHtml, 'head');
+  const isFragment = !htmlTag && !headTag && !hasDoctypeHtmlPrefix(rawHtml);
+
+  if (isFragment) {
+    return {
+      isFragment: true,
+      normalizedHtml: `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+${cspMeta}
+${viewportMeta}
+${SANDBOX_SHIM_SCRIPT}
+${FRAGMENT_BASE_STYLE}
+</head>
+<body>
+${rawHtml}
+</body>
+</html>`,
+    };
+  }
+
+  if (headTag) {
+    const closeHeadTag = findRealTag(rawHtml, 'head', headTag.end, true);
+    const closeHeadStart = closeHeadTag ? closeHeadTag.start : -1;
+    const processed =
+      closeHeadStart !== -1
+        ? processHeadInner(rawHtml.slice(headTag.end, closeHeadStart))
+        : { headBody: '', hasViewport: false };
+    const inject = `\n<meta charset="UTF-8" />\n${cspMeta}\n${processed.hasViewport ? '' : `${viewportMeta}\n`}${SANDBOX_SHIM_SCRIPT}\n`;
+
+    return {
+      isFragment: false,
+      normalizedHtml:
+        closeHeadStart !== -1
+          ? rawHtml.slice(0, headTag.end) + inject + processed.headBody + rawHtml.slice(closeHeadStart)
+          : rawHtml.slice(0, headTag.end) + inject + rawHtml.slice(headTag.end),
+    };
+  }
+
+  if (htmlTag) {
+    const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(rawHtml.slice(0, Math.min(rawHtml.length, 4096)));
+    const synthHead = `\n<head>\n<meta charset="UTF-8" />\n${cspMeta}\n${hasViewport ? '' : `${viewportMeta}\n`}${SANDBOX_SHIM_SCRIPT}\n</head>\n`;
+    return {
+      isFragment: false,
+      normalizedHtml: rawHtml.slice(0, htmlTag.end) + synthHead + rawHtml.slice(htmlTag.end),
+    };
+  }
+
+  return {
+    isFragment: false,
+    normalizedHtml: `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+${cspMeta}
+${viewportMeta}
+${SANDBOX_SHIM_SCRIPT}
+</head>
+<body>
+${rawHtml}
+</body>
+</html>`,
+  };
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -309,7 +593,6 @@ function extractSemanticCover(
     features.push('Form');
   }
 
-  // Extract accent color from theme-color or CSS custom properties/rules
   let accentColor: string | null = null;
   const themeColor = /<meta[^>]+name=["']theme-color["'][^>]+content=["'](#[0-9a-fA-F]{3,6})["']/i.exec(sample);
   if (themeColor?.[1] && !isNeutralHex(themeColor[1])) accentColor = themeColor[1];
@@ -331,7 +614,6 @@ function extractSemanticCover(
     accentColor = FALLBACK_ACCENTS[hashString(title) % FALLBACK_ACCENTS.length];
   }
 
-  // Detect background tone
   let bgTone: SemanticCoverMeta['bgTone'] = 'light';
   const bodyBg = /body\s*\{[^}]*background(?:-color)?\s*:\s*(#[0-9a-fA-F]{3,6})/i.exec(sample);
   if (bodyBg?.[1]) {
@@ -378,20 +660,21 @@ export interface NormalizeHtmlResult {
 }
 
 /**
- * Prepares raw HTML for isolated iframe rendering (srcdoc or Blob URL) while preserving
- * CSS/JS/Canvas/SVG/KaTeX/ECharts interactivity and generating metadata for search & covers.
+ * Fast viewing path for already-ingested documents.
+ * Skips text stripping, title/excerpt/search indexing, and semantic cover extraction.
+ */
+export function prepareHtmlForViewing(rawHtml: string, securityMode: SecurityMode): string {
+  return injectIntoHtml(rawHtml, securityMode).normalizedHtml;
+}
+
+/**
+ * Full ingest normalization: injects CSP/shims/viewport and extracts metadata for search & covers.
  */
 export function normalizeHtmlForSandbox(
   rawHtml: string,
   options: NormalizeHtmlOptions
 ): NormalizeHtmlResult {
-  const csp = options.securityMode === 'strict-offline' ? STRICT_OFFLINE_CSP : COMPATIBLE_CSP;
-  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${csp}" />`;
-  const viewportMeta = `<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />`;
-
-  const htmlTag = findRealTag(rawHtml, 'html');
-  const headTag = findRealTag(rawHtml, 'head');
-  const isFragment = !htmlTag && !headTag && !/<!doctype\s+html\b/i.test(rawHtml.slice(0, 2048));
+  const { normalizedHtml, isFragment } = injectIntoHtml(rawHtml, options.securityMode);
 
   const stripped = stripHeavyParts(rawHtml);
   const title = extractTitle(stripped, options.titleFallback);
@@ -399,55 +682,6 @@ export function normalizeHtmlForSandbox(
   const excerpt = visibleText.slice(0, EXCERPT_LENGTH) || title;
   const searchText = `${title} ${visibleText}`.toLowerCase().slice(0, MAX_SEARCH_TEXT_LENGTH);
   const cover = extractSemanticCover(rawHtml, title, excerpt, isFragment);
-
-  let normalizedHtml: string;
-  if (isFragment) {
-    normalizedHtml = `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8" />
-${cspMeta}
-${viewportMeta}
-${SANDBOX_SHIM_SCRIPT}
-${FRAGMENT_BASE_STYLE}
-</head>
-<body>
-${rawHtml}
-</body>
-</html>`;
-  } else if (headTag) {
-    const closeHeadTag = findRealTag(rawHtml, 'head', headTag.end, true);
-    const closeHeadStart = closeHeadTag ? closeHeadTag.start : -1;
-    const processed =
-      closeHeadStart !== -1
-        ? processHeadInner(rawHtml.slice(headTag.end, closeHeadStart))
-        : { headBody: '', hasViewport: false };
-    const inject = `\n<meta charset="UTF-8" />\n${cspMeta}\n${processed.hasViewport ? '' : `${viewportMeta}\n`}${SANDBOX_SHIM_SCRIPT}\n`;
-
-    if (closeHeadStart !== -1) {
-      normalizedHtml =
-        rawHtml.slice(0, headTag.end) + inject + processed.headBody + rawHtml.slice(closeHeadStart);
-    } else {
-      normalizedHtml = rawHtml.slice(0, headTag.end) + inject + rawHtml.slice(headTag.end);
-    }
-  } else if (htmlTag) {
-    const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(rawHtml.slice(0, 4096));
-    const synthHead = `\n<head>\n<meta charset="UTF-8" />\n${cspMeta}\n${hasViewport ? '' : `${viewportMeta}\n`}${SANDBOX_SHIM_SCRIPT}\n</head>\n`;
-    normalizedHtml = rawHtml.slice(0, htmlTag.end) + synthHead + rawHtml.slice(htmlTag.end);
-  } else {
-    normalizedHtml = `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8" />
-${cspMeta}
-${viewportMeta}
-${SANDBOX_SHIM_SCRIPT}
-</head>
-<body>
-${rawHtml}
-</body>
-</html>`;
-  }
 
   return { normalizedHtml, title, excerpt, searchText, cover, isFragment };
 }

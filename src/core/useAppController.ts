@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { htmlIntentBridge, isNativeAndroid } from '../native/htmlIntentBridge';
 import {
   INBOX_CATEGORY_ID,
@@ -10,7 +10,7 @@ import {
   suggestBindingDefaults,
   upsertActiveSessionBinding,
 } from './binding';
-import { normalizeHtmlForSandbox, sha256Hex, sniffAndDecodeHtml } from './html';
+import { normalizeHtmlForSandbox, prepareHtmlForViewing, sha256Hex, sniffAndDecodeHtml } from './html';
 import { DEFAULT_SETTINGS, searchDocuments, vaultDb } from './storage';
 import type {
   AiConversationBinding,
@@ -46,7 +46,17 @@ interface UndoSnapshot {
   prevLastMatchedAt?: number;
 }
 
+interface PreviewCacheEntry {
+  docId: string;
+  rawHtml: string;
+  normalizedHtml: string;
+  sizeChars: number;
+}
+
 const SHARE_CACHE_NAME = 'hv-share-target-v1';
+const PREVIEW_LRU_MAX_ENTRIES = 8;
+const PREVIEW_LRU_MAX_CHARS = 12 * 1024 * 1024;
+const LAST_OPENED_DEBOUNCE_MS = 30_000;
 
 function makeId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -146,6 +156,9 @@ export function useAppController(): AppController {
   const bindingsRef = useRef<AiConversationBinding[]>([]);
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   const contentMapRef = useRef<Map<string, string>>(new Map());
+  const previewCacheRef = useRef<Map<string, PreviewCacheEntry>>(new Map());
+  const previewCharsRef = useRef(0);
+  const lastOpenedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const undoRef = useRef<UndoSnapshot | null>(null);
   const openReqRef = useRef(0);
   const incomingQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -154,6 +167,77 @@ export function useAppController(): AppController {
   categoriesRef.current = categories;
   bindingsRef.current = bindings;
   settingsRef.current = settings;
+
+  const getCachedPreview = useCallback((key: string): PreviewCacheEntry | undefined => {
+    const cache = previewCacheRef.current;
+    const hit = cache.get(key);
+    if (!hit) return undefined;
+    // Refresh insertion order to mark as most-recently-used.
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit;
+  }, []);
+
+  const invalidatePreviewCacheForDoc = useCallback((docId: string) => {
+    const cache = previewCacheRef.current;
+    for (const [key, entry] of cache.entries()) {
+      if (entry.docId === docId) {
+        cache.delete(key);
+        previewCharsRef.current -= entry.sizeChars;
+      }
+    }
+  }, []);
+
+  const clearPreviewCache = useCallback(() => {
+    previewCacheRef.current.clear();
+    previewCharsRef.current = 0;
+  }, []);
+
+  const setCachedPreview = useCallback((key: string, entry: PreviewCacheEntry) => {
+    if (entry.sizeChars > PREVIEW_LRU_MAX_CHARS) return;
+    const cache = previewCacheRef.current;
+    const existing = cache.get(key);
+    if (existing) {
+      cache.delete(key);
+      previewCharsRef.current -= existing.sizeChars;
+    }
+    cache.set(key, entry);
+    previewCharsRef.current += entry.sizeChars;
+    while (
+      cache.size > PREVIEW_LRU_MAX_ENTRIES ||
+      previewCharsRef.current > PREVIEW_LRU_MAX_CHARS
+    ) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      if (oldest) previewCharsRef.current -= oldest.sizeChars;
+    }
+  }, []);
+
+  const scheduleLastOpenedUpdate = useCallback((docId: string, openedAt: number) => {
+    if (lastOpenedTimerRef.current !== null) {
+      clearTimeout(lastOpenedTimerRef.current);
+    }
+    lastOpenedTimerRef.current = setTimeout(() => {
+      lastOpenedTimerRef.current = null;
+      const latest = docsRef.current.find((d) => d.id === docId);
+      if (!latest || openedAt <= latest.lastOpenedAt) return;
+      const touched: HtmlDocument = { ...latest, lastOpenedAt: openedAt };
+      void vaultDb.updateDocumentMeta(touched);
+      setDocuments((prev) => prev.map((item) => (item.id === docId ? touched : item)));
+    }, 150);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (lastOpenedTimerRef.current !== null) {
+        clearTimeout(lastOpenedTimerRef.current);
+        lastOpenedTimerRef.current = null;
+      }
+      clearPreviewCache();
+    };
+  }, [clearPreviewCache]);
 
   const showNotice = useCallback((text: string, tone: NoticeState['tone'] = 'info') => {
     setLastNotice({ id: makeId('ntc'), text, tone });
@@ -186,6 +270,22 @@ export function useAppController(): AppController {
       if (!doc) return;
 
       const reqId = ++openReqRef.current;
+      const securityMode = settingsRef.current.securityMode;
+      const cacheKey = `${doc.id}:${securityMode}:${doc.updatedAt}`;
+      const cached = getCachedPreview(cacheKey);
+      const now = Date.now();
+
+      if (cached) {
+        setActiveDocId(docId);
+        setActiveDocHtml(cached.rawHtml);
+        setActiveDocNormalizedHtml(cached.normalizedHtml);
+        setActiveDocLoading(false);
+        if (now - doc.lastOpenedAt > LAST_OPENED_DEBOUNCE_MS) {
+          scheduleLastOpenedUpdate(docId, now);
+        }
+        return;
+      }
+
       setActiveDocId(docId);
       setActiveDocLoading(true);
       setActiveDocHtml(null);
@@ -201,16 +301,21 @@ export function useAppController(): AppController {
           return;
         }
 
-        const norm = normalizeHtmlForSandbox(rawHtml, {
-          securityMode: settingsRef.current.securityMode,
-          titleFallback: doc.title,
+        const normalizedHtml = prepareHtmlForViewing(rawHtml, securityMode);
+        invalidatePreviewCacheForDoc(doc.id);
+        setCachedPreview(cacheKey, {
+          docId: doc.id,
+          rawHtml,
+          normalizedHtml,
+          sizeChars: rawHtml.length + normalizedHtml.length,
         });
-        setActiveDocHtml(rawHtml);
-        setActiveDocNormalizedHtml(norm.normalizedHtml);
 
-        const touched: HtmlDocument = { ...doc, lastOpenedAt: Date.now() };
-        setDocuments((prev) => prev.map((item) => (item.id === docId ? touched : item)));
-        void vaultDb.updateDocumentMeta(touched);
+        setActiveDocHtml(rawHtml);
+        setActiveDocNormalizedHtml(normalizedHtml);
+
+        if (now - doc.lastOpenedAt > LAST_OPENED_DEBOUNCE_MS) {
+          scheduleLastOpenedUpdate(docId, now);
+        }
       } catch {
         if (openReqRef.current === reqId) {
           showNotice('打开文档失败，请稍后重试', 'error');
@@ -221,7 +326,14 @@ export function useAppController(): AppController {
         }
       }
     },
-    [loadRawHtmlForDoc, showNotice]
+    [
+      getCachedPreview,
+      invalidatePreviewCacheForDoc,
+      loadRawHtmlForDoc,
+      scheduleLastOpenedUpdate,
+      setCachedPreview,
+      showNotice,
+    ]
   );
 
   const closeDocument = useCallback(() => {
@@ -345,6 +457,14 @@ export function useAppController(): AppController {
         contentMapRef.current.set(docId, norm.searchText);
         setDocuments((prev) => [newDoc, ...prev]);
 
+        // Seed LRU preview cache so switching away and back is 0ms instant.
+        setCachedPreview(`${docId}:${settingsRef.current.securityMode}:${now}`, {
+          docId,
+          rawHtml: decoded.html,
+          normalizedHtml: norm.normalizedHtml,
+          sizeChars: decoded.html.length + norm.normalizedHtml.length,
+        });
+
         // Render immediately without blocking on classification UI.
         openReqRef.current += 1;
         setActiveDocId(docId);
@@ -415,7 +535,7 @@ export function useAppController(): AppController {
         return null;
       }
     },
-    [nativeAndroid, openDocument, showNotice]
+    [nativeAndroid, openDocument, setCachedPreview, showNotice]
   );
 
   // Initial load + Android native cold/hot queue + PWA share-target handoff
@@ -742,8 +862,9 @@ export function useAppController(): AppController {
       updatedAt: Date.now(),
     };
     await vaultDb.updateDocumentMeta(updated);
+    invalidatePreviewCacheForDoc(docId);
     setDocuments((prev) => prev.map((item) => (item.id === docId ? updated : item)));
-  }, []);
+  }, [invalidatePreviewCacheForDoc]);
 
   const deleteDocument = useCallback(
     async (docId: string) => {
@@ -757,11 +878,12 @@ export function useAppController(): AppController {
       }
       await vaultDb.deleteDocument(docId);
       contentMapRef.current.delete(docId);
+      invalidatePreviewCacheForDoc(docId);
       setDocuments((prev) => prev.filter((item) => item.id !== docId));
       if (activeDocId === docId) closeDocument();
       showNotice('已删除文档', 'info');
     },
-    [activeDocId, closeDocument, nativeAndroid, showNotice]
+    [activeDocId, closeDocument, invalidatePreviewCacheForDoc, nativeAndroid, showNotice]
   );
 
   const exportDocumentHtml = useCallback(
@@ -1000,15 +1122,22 @@ export function useAppController(): AppController {
     async (securityMode: SecurityMode) => {
       await patchSettings({ securityMode });
       if (activeDocHtml) {
-        const doc = docsRef.current.find((d) => d.id === activeDocId);
-        const norm = normalizeHtmlForSandbox(activeDocHtml, {
-          securityMode,
-          titleFallback: doc?.title,
-        });
-        setActiveDocNormalizedHtml(norm.normalizedHtml);
+        const normalizedHtml = prepareHtmlForViewing(activeDocHtml, securityMode);
+        if (activeDocId) {
+          const doc = docsRef.current.find((d) => d.id === activeDocId);
+          if (doc) {
+            setCachedPreview(`${doc.id}:${securityMode}:${doc.updatedAt}`, {
+              docId: doc.id,
+              rawHtml: activeDocHtml,
+              normalizedHtml,
+              sizeChars: activeDocHtml.length + normalizedHtml.length,
+            });
+          }
+        }
+        setActiveDocNormalizedHtml(normalizedHtml);
       }
     },
-    [activeDocHtml, activeDocId, patchSettings]
+    [activeDocHtml, activeDocId, patchSettings, setCachedPreview]
   );
 
   const setDefaultViewport = useCallback(
@@ -1055,6 +1184,7 @@ export function useAppController(): AppController {
     async (jsonText: string, mode: 'merge' | 'replace') => {
       const counts = await vaultDb.importBackupJson(jsonText, mode);
       const loaded = await vaultDb.loadAll();
+      clearPreviewCache();
       contentMapRef.current = loaded.contentMap;
       setDocuments(loaded.docs);
       setCategories(loaded.categories);
@@ -1066,12 +1196,14 @@ export function useAppController(): AppController {
       );
       return counts;
     },
-    [showNotice]
+    [clearPreviewCache, showNotice]
   );
 
   const dismissNotice = useCallback(() => {
     setLastNotice(null);
   }, []);
+
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   const filteredDocuments = useMemo(() => {
     const base = documents.filter((doc) => {
@@ -1080,11 +1212,11 @@ export function useAppController(): AppController {
       if (onlyStarred && !doc.starred) return false;
       return true;
     });
-    const searched = searchDocuments(base, contentMapRef.current, searchQuery);
-    return searchQuery.trim()
+    const searched = searchDocuments(base, contentMapRef.current, deferredSearchQuery);
+    return deferredSearchQuery.trim()
       ? searched
       : [...searched].sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [documents, selectedCategoryId, selectedAppId, onlyStarred, searchQuery]);
+  }, [documents, selectedCategoryId, selectedAppId, onlyStarred, deferredSearchQuery]);
 
   const actions = useMemo(
     () => ({

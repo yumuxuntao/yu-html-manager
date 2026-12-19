@@ -7,13 +7,16 @@ const META_SLICE = 4096;
 
 const textEncoder = new TextEncoder();
 
-const HTML_EXT_RE = /\.(?:html|htm|xhtml|mhtml|mht)(?:\.\d+)?$/i;
+const HTML_EXT_RE = /\.(?:html|htm|xhtml|mhtml|mht|svg)(?:\.\d+)?$/i;
 const MHTML_EXT_RE = /\.(?:mhtml|mht)(?:\.\d+)?$/i;
 const HTML_DOC_RE = /<!doctype\s+html\b|<html[\s>]|<head[\s>]|<body[\s>]/i;
+const SVG_ROOT_RE = /^(?:\s*<\?xml[^>]*\?>)?(?:\s*<!--[\s\S]*?-->)*(?:\s*<!doctype\s+svg[^>]*>)?\s*<svg\b/i;
 const HTML_FRAGMENT_RE =
   /<(?:div|section|article|main|header|footer|nav|aside|table|thead|tbody|tr|td|form|button|input|select|textarea|svg|canvas|script|style|h[1-6]|p|ul|ol|li|pre|code|blockquote|figure|img|a|details|summary|iframe|template)\b[^>]*>/i;
-const FENCED_HTML_RE = /```(?:html|htm|xhtml|svg)\s*\r?\n([\s\S]*?)```/gi;
 const MHTML_HEADER_RE = /content-type\s*:[\s\S]{0,240}multipart\/related/i;
+const DATA_HTML_URL_RE = /^data:text\/html((?:;[^,]*)*),([\s\S]*)$/i;
+const ESCAPED_HTML_HINT_RE =
+  /&lt;!doctype\s+html\b|&lt;html\b[\s\S]*&lt;\/html&gt;|&lt;svg\b[\s\S]*&lt;\/svg&gt;|&lt;(?:div|section|article|table|script|style)\b[\s\S]*&lt;\/(?:div|section|article|table|script|style)&gt;/i;
 
 export interface SniffAndDecodeInput {
   rawBytes?: Uint8Array;
@@ -48,6 +51,12 @@ function normalizeCharsetLabel(raw?: string): string | null {
   }
   if (label === 'utf8' || label === 'utf-8') return 'utf-8';
   if (label === 'latin1' || label === 'iso-8859-1') return 'windows-1252';
+  if (label === 'sjis' || label === 'shift-jis' || label === 'shift_jis' || label === 'csshiftjis' || label === 'x-sjis') {
+    return 'shift_jis';
+  }
+  if (label === 'big5' || label === 'big5-hkscs' || label === 'csbig5') return 'big5';
+  if (label === 'euc-kr' || label === 'euckr' || label === 'ks_c_5601-1987' || label === 'korean') return 'euc-kr';
+  if (label === 'euc-jp' || label === 'eucjp' || label === 'cseucpkdfmtjapanese') return 'euc-jp';
   return label;
 }
 
@@ -64,28 +73,36 @@ function detectBomEncoding(bytes: Uint8Array): 'utf-8' | 'utf-16le' | 'utf-16be'
   return null;
 }
 
+/** Heuristic no-BOM UTF-16LE / UTF-16BE detection (requires strong odd-or-even NUL asymmetry). */
+function detectUtf16Heuristic(bytes: Uint8Array): 'utf-16le' | 'utf-16be' | null {
+  if (bytes.length < 16) return null;
+  const sampleLen = Math.min(bytes.length, 512) & ~1;
+  const half = sampleLen / 2;
+  let evenNuls = 0;
+  let oddNuls = 0;
+  for (let i = 0; i < sampleLen; i += 2) {
+    if (bytes[i] === 0x00) evenNuls++;
+    if (bytes[i + 1] === 0x00) oddNuls++;
+  }
+  if (oddNuls / half > 0.35 && evenNuls / half < 0.05) return 'utf-16le';
+  if (evenNuls / half > 0.35 && oddNuls / half < 0.05) return 'utf-16be';
+  return null;
+}
+
 function hasBinaryMagic(bytes: Uint8Array): boolean {
   if (bytes.length < 4) return false;
   const b0 = bytes[0];
   const b1 = bytes[1];
   const b2 = bytes[2];
   const b3 = bytes[3];
-  // PDF: %PDF
-  if (b0 === 0x25 && b1 === 0x50 && b2 === 0x44 && b3 === 0x46) return true;
-  // PNG: 89 50 4E 47
-  if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47) return true;
-  // ZIP / APK / DOCX: PK 03 04
-  if (b0 === 0x50 && b1 === 0x4b && b2 === 0x03 && b3 === 0x04) return true;
-  // JPEG: FF D8 FF
-  if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) return true;
-  // GIF: GIF8
-  if (b0 === 0x47 && b1 === 0x49 && b2 === 0x46 && b3 === 0x38) return true;
-  // GZIP: 1F 8B
-  if (b0 === 0x1f && b1 === 0x8b) return true;
-  // ELF: 7F ELF
-  if (b0 === 0x7f && b1 === 0x45 && b2 === 0x4c && b3 === 0x46) return true;
-  // RIFF (WEBP / WAV / AVI)
-  if (b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46) return true;
+  if (b0 === 0x25 && b1 === 0x50 && b2 === 0x44 && b3 === 0x46) return true; // %PDF
+  if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47) return true; // PNG
+  if (b0 === 0x50 && b1 === 0x4b && b2 === 0x03 && b3 === 0x04) return true; // ZIP/APK/DOCX
+  if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) return true; // JPEG
+  if (b0 === 0x47 && b1 === 0x49 && b2 === 0x46 && b3 === 0x38) return true; // GIF
+  if (b0 === 0x1f && b1 === 0x8b) return true; // GZIP
+  if (b0 === 0x7f && b1 === 0x45 && b2 === 0x4c && b3 === 0x46) return true; // ELF
+  if (b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46) return true; // RIFF
   return false;
 }
 
@@ -116,12 +133,17 @@ function sniffMetaCharset(bytes: Uint8Array): string | null {
 
 /**
  * Strict encoding detection order mandated by Neon review P0 #3:
- * BOM -> strict UTF-8 (fatal: true) -> <meta charset> (gbk/gb2312 -> gb18030) -> gb18030 fallback.
+ * BOM -> UTF-16 heuristic (no BOM) -> strict UTF-8 (fatal: true) -> <meta charset> -> gb18030 fallback.
  */
 function decodeBytes(bytes: Uint8Array): { text: string; encoding: string } {
   const bom = detectBomEncoding(bytes);
   if (bom) {
     return { text: new TextDecoder(bom).decode(bytes), encoding: bom };
+  }
+
+  const utf16Hint = detectUtf16Heuristic(bytes);
+  if (utf16Hint) {
+    return { text: new TextDecoder(utf16Hint, { fatal: false }).decode(bytes), encoding: utf16Hint };
   }
 
   try {
@@ -156,15 +178,87 @@ function decodeBytes(bytes: Uint8Array): { text: string; encoding: string } {
   }
 }
 
-function extractFencedHtmlBlock(text: string): string | null {
-  let best: string | null = null;
-  FENCED_HTML_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = FENCED_HTML_RE.exec(text)) !== null) {
-    const candidate = match[1].trim();
-    if (candidate.length > (best?.length ?? 0) && (HTML_DOC_RE.test(candidate) || HTML_FRAGMENT_RE.test(candidate))) {
-      best = candidate;
+function decodeDataHtmlUrl(raw: string): { html: string; encoding: string } | null {
+  const match = DATA_HTML_URL_RE.exec(raw);
+  if (!match) return null;
+  const meta = match[1] ?? '';
+  const body = match[2] ?? '';
+  const isBase64 = /;\s*base64\b/i.test(meta);
+
+  if (isBase64) {
+    try {
+      const bin = atob(body.replace(/\s+/g, ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      const decoded = decodeBytes(bytes);
+      return { html: decoded.text, encoding: decoded.encoding };
+    } catch {
+      return null;
     }
+  }
+
+  try {
+    return { html: decodeURIComponent(body), encoding: 'utf-8' };
+  } catch {
+    return { html: body, encoding: 'utf-8' };
+  }
+}
+
+function unescapeHtmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&#x27;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&');
+}
+
+function extractFencedHtmlBlock(text: string): string | null {
+  const lines = text.split(/\r?\n/);
+  let inFence = false;
+  let fenceLang = '';
+  let buf: string[] = [];
+  let best: string | null = null;
+
+  for (const line of lines) {
+    const trimmedLine = line.trim();
+    if (!inFence) {
+      const openMatch = /^```([a-zA-Z0-9_+-]*)[ \t]*$/.exec(trimmedLine);
+      if (openMatch) {
+        inFence = true;
+        fenceLang = openMatch[1].toLowerCase();
+        buf = [];
+      }
+      continue;
+    }
+
+    if (trimmedLine === '```') {
+      const isHtmlLang =
+        fenceLang === 'html' || fenceLang === 'htm' || fenceLang === 'xhtml' || fenceLang === 'svg';
+      const isUntagged = fenceLang === '';
+      if (isHtmlLang || isUntagged) {
+        const candidate = buf.join('\n').trim();
+        const looksLikeHtml =
+          candidate.length > 0 &&
+          (HTML_DOC_RE.test(candidate) ||
+            SVG_ROOT_RE.test(candidate) ||
+            (isHtmlLang
+              ? HTML_FRAGMENT_RE.test(candidate)
+              : candidate.startsWith('<') && HTML_FRAGMENT_RE.test(candidate)));
+        if (looksLikeHtml && candidate.length > (best?.length ?? 0)) {
+          best = candidate;
+        }
+      }
+      inFence = false;
+      fenceLang = '';
+      buf = [];
+      continue;
+    }
+
+    buf.push(line);
   }
   return best;
 }
@@ -188,7 +282,9 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
       return { verdict: 'too-large', html: '', encoding: 'utf-8', isMhtml: false, isFragment: false, byteLength, reason: '文件超过 50 MB 安全限制' };
     }
     const bom = detectBomEncoding(input.rawBytes);
-    if (hasBinaryMagic(input.rawBytes) || (bom !== 'utf-16le' && bom !== 'utf-16be' && hasExcessiveNulBytes(input.rawBytes))) {
+    const utf16Hint = bom ? null : detectUtf16Heuristic(input.rawBytes);
+    const isUtf16 = bom === 'utf-16le' || bom === 'utf-16be' || utf16Hint !== null;
+    if (hasBinaryMagic(input.rawBytes) || (!isUtf16 && hasExcessiveNulBytes(input.rawBytes))) {
       return { verdict: 'non-html', html: '', encoding: 'binary', isMhtml: false, isFragment: false, byteLength, reason: '检测到二进制文件，已跳过入库' };
     }
     const decoded = decodeBytes(input.rawBytes);
@@ -208,6 +304,23 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
   }
 
   const trimmed = text.trim();
+
+  // Support data:text/html;base64,... and URL-encoded data:text/html,...
+  if (/^data:text\/html/i.test(trimmed)) {
+    const decodedDataUrl = decodeDataHtmlUrl(trimmed);
+    if (decodedDataUrl && decodedDataUrl.html.trim()) {
+      const inner = decodedDataUrl.html;
+      return {
+        verdict: 'ok',
+        html: inner,
+        encoding: decodedDataUrl.encoding,
+        isMhtml: false,
+        isFragment: !HTML_DOC_RE.test(inner.slice(0, 4096)),
+        byteLength,
+      };
+    }
+  }
+
   const isLikelyMhtml =
     hasMhtmlExt ||
     mime === 'multipart/related' ||
@@ -228,7 +341,7 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
     }
   }
 
-  // Prefer Markdown fenced HTML extraction when text doesn't start as raw HTML (Neon P0 #4).
+  // Prefer Markdown fenced HTML extraction (tagged or untagged) when text doesn't start as raw HTML (Neon P0 #4).
   if (!trimmed.startsWith('<') && trimmed.includes('```')) {
     const fenced = extractFencedHtmlBlock(trimmed);
     if (fenced) {
@@ -255,7 +368,21 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
     };
   }
 
-  // Fallback fenced extraction (e.g. prose wrapped inside leading angle brackets)
+  // Standalone SVG document (will be wrapped into a centered responsive page during normalization).
+  if (SVG_ROOT_RE.test(headSample) || mime === 'image/svg+xml') {
+    if (SVG_ROOT_RE.test(headSample)) {
+      return {
+        verdict: 'ok',
+        html: text,
+        encoding,
+        isMhtml: false,
+        isFragment: true,
+        byteLength,
+      };
+    }
+  }
+
+  // Fallback fenced extraction when leading prose happens to start with '<'
   if (trimmed.includes('```')) {
     const fenced = extractFencedHtmlBlock(trimmed);
     if (fenced) {
@@ -279,6 +406,22 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
       isFragment: true,
       byteLength,
     };
+  }
+
+  // Support HTML-entity-escaped markup copied from chats or web pages (&lt;!doctype html&gt;, etc.)
+  if (ESCAPED_HTML_HINT_RE.test(trimmed.slice(0, 65_536))) {
+    const unescaped = unescapeHtmlEntities(text);
+    const unHead = unescaped.trim().slice(0, SNIFF_SLICE);
+    if (HTML_DOC_RE.test(unHead) || SVG_ROOT_RE.test(unHead) || HTML_FRAGMENT_RE.test(unescaped)) {
+      return {
+        verdict: 'ok',
+        html: unescaped,
+        encoding,
+        isMhtml: false,
+        isFragment: !HTML_DOC_RE.test(unHead),
+        byteLength,
+      };
+    }
   }
 
   if (hasHtmlExt || mime === 'text/html' || mime === 'application/xhtml+xml') {

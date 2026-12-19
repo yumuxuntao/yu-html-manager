@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebSettings
 import android.webkit.WebView
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.BridgeWebViewClient
@@ -15,20 +16,35 @@ class MainActivity : BridgeActivity() {
         registerPlugin(HtmlIntentBridgePlugin::class.java)
         super.onCreate(savedInstanceState)
 
-        // Recover gracefully if an untrusted heavy Canvas/JS HTML crashes WebView renderer
-        bridge?.webView?.webViewClient = object : BridgeWebViewClient(bridge) {
-            override fun onRenderProcessGone(
-                view: WebView?,
-                detail: RenderProcessGoneDetail?
-            ): Boolean {
-                val crashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    detail?.didCrash() == true
-                } else {
-                    true
+        bridge?.webView?.apply {
+            settings.apply {
+                domStorageEnabled = true
+                @Suppress("DEPRECATION")
+                databaseEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                setSupportZoom(true)
+                builtInZoomControls = true
+                displayZoomControls = false
+                useWideViewPort = true
+                loadWithOverviewMode = true
+            }
+
+            // Recover gracefully if an untrusted heavy Canvas/JS HTML crashes WebView renderer
+            webViewClient = object : BridgeWebViewClient(bridge) {
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    val crashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        detail?.didCrash() == true
+                    } else {
+                        true
+                    }
+                    Log.w(TAG, "WebView render process gone (didCrash=$crashed); recreating activity.")
+                    recreate()
+                    return true
                 }
-                Log.w(TAG, "WebView render process gone (didCrash=$crashed); recreating activity.")
-                recreate()
-                return true
             }
         }
 

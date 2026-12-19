@@ -1,9 +1,17 @@
 const MAX_SINGLE_RESOURCE_BYTES = 4 * 1024 * 1024;
 const MAX_TOTAL_INLINED_BYTES = 25 * 1024 * 1024;
+const textEncoder = new TextEncoder();
 
 interface MimePart {
   headers: Map<string, string>;
   body: string;
+}
+
+interface DecodedResource {
+  part: MimePart;
+  bytes: Uint8Array;
+  mime: string;
+  charset?: string;
 }
 
 function normalizeCharset(raw?: string): string | null {
@@ -15,6 +23,10 @@ function normalizeCharset(raw?: string): string | null {
   }
   if (lower === 'utf8' || lower === 'utf-8') return 'utf-8';
   if (lower === 'latin1' || lower === 'iso-8859-1') return 'windows-1252';
+  if (lower === 'sjis' || lower === 'shift-jis' || lower === 'shift_jis') return 'shift_jis';
+  if (lower === 'big5' || lower === 'big5-hkscs') return 'big5';
+  if (lower === 'euc-kr' || lower === 'euckr') return 'euc-kr';
+  if (lower === 'euc-jp' || lower === 'eucjp') return 'euc-jp';
   return lower;
 }
 
@@ -61,6 +73,10 @@ function extractHeaderParam(headerValue: string, paramName: string): string | un
   return (m?.[1] ?? m?.[2])?.trim();
 }
 
+/**
+ * Decodes quoted-printable while safely preserving already-decoded UTF-8 non-ASCII characters
+ * (using TextEncoder instead of truncating code units via & 0xff).
+ */
 function quotedPrintableToBytes(body: string): Uint8Array {
   const unfolded = body.replace(/=\r?\n/g, '');
   const out: number[] = [];
@@ -74,7 +90,17 @@ function quotedPrintableToBytes(body: string): Uint8Array {
         continue;
       }
     }
-    out.push(ch & 0xff);
+    if (ch <= 0x7f) {
+      out.push(ch);
+    } else {
+      const cp = unfolded.codePointAt(i);
+      const str = cp !== undefined ? String.fromCodePoint(cp) : unfolded[i];
+      if (cp !== undefined && cp > 0xffff) i++; // skip low surrogate
+      const encoded = textEncoder.encode(str);
+      for (let j = 0; j < encoded.length; j++) {
+        out.push(encoded[j]);
+      }
+    }
   }
   return new Uint8Array(out);
 }
@@ -122,7 +148,7 @@ function parseMultipartParts(body: string, boundary: string): MimePart[] {
   const parts: MimePart[] = [];
   for (let i = 1; i < rawChunks.length; i++) {
     let chunk = rawChunks[i];
-    if (chunk.startsWith('--')) break; // closing boundary
+    if (chunk.startsWith('--')) break;
     chunk = chunk.replace(/^\r?\n/, '').replace(/\r?\n$/, '');
     if (!chunk) continue;
     const [h, b] = splitHeaderAndBody(chunk);
@@ -131,7 +157,7 @@ function parseMultipartParts(body: string, boundary: string): MimePart[] {
   return parts;
 }
 
-function decodePartContent(part: MimePart): { bytes: Uint8Array; mime: string; charset?: string } | null {
+function decodePartContent(part: MimePart): DecodedResource | null {
   const contentType = part.headers.get('content-type') ?? 'application/octet-stream';
   const mime = contentType.split(';')[0].trim().toLowerCase() || 'application/octet-stream';
   const charset = extractHeaderParam(contentType, 'charset');
@@ -143,35 +169,84 @@ function decodePartContent(part: MimePart): { bytes: Uint8Array; mime: string; c
   } else if (cte === 'base64') {
     bytes = base64ToBytes(part.body);
   } else {
-    bytes = new TextEncoder().encode(part.body);
+    bytes = textEncoder.encode(part.body);
   }
   if (!bytes) return null;
-  return { bytes, mime, charset };
+  return { part, bytes, mime, charset };
 }
 
-function registerResourceKeys(map: Map<string, string>, part: MimePart, dataUrl: string): void {
+function addKeyVariants(map: Map<string, string>, rawKey: string, dataUrl: string): void {
+  if (!rawKey) return;
+  map.set(rawKey, dataUrl);
+  map.set(rawKey.toLowerCase(), dataUrl);
+  if (rawKey.includes('&')) {
+    const escaped = rawKey.replace(/&/g, '&amp;');
+    map.set(escaped, dataUrl);
+    map.set(escaped.toLowerCase(), dataUrl);
+  }
+}
+
+function registerResourceKeys(
+  map: Map<string, string>,
+  part: MimePart,
+  dataUrl: string,
+  baseLocation?: string
+): void {
   const cid = part.headers.get('content-id')?.trim().replace(/^<|>$/g, '');
   if (cid) {
-    map.set(`cid:${cid}`, dataUrl);
-    map.set(`cid:${cid.toLowerCase()}`, dataUrl);
+    addKeyVariants(map, `cid:${cid}`, dataUrl);
   }
   const location = part.headers.get('content-location')?.trim();
-  if (location) {
-    map.set(location, dataUrl);
-    map.set(location.toLowerCase(), dataUrl);
-    try {
-      const parsed = new URL(location);
-      if (parsed.pathname && parsed.pathname !== '/') {
-        map.set(parsed.pathname, dataUrl);
+  if (!location) return;
+
+  addKeyVariants(map, location, dataUrl);
+  try {
+    const parsed = new URL(location);
+    if (parsed.pathname && parsed.pathname !== '/') {
+      const pathAndQuery = `${parsed.pathname}${parsed.search}`;
+      addKeyVariants(map, pathAndQuery, dataUrl);
+      if (parsed.pathname.startsWith('/')) {
+        addKeyVariants(map, `.${pathAndQuery}`, dataUrl);
+        addKeyVariants(map, pathAndQuery.slice(1), dataUrl);
       }
-    } catch {
-      // Relative location already registered above.
+    }
+    if (baseLocation) {
+      const base = new URL(baseLocation);
+      if (base.origin === parsed.origin) {
+        const baseDir = base.pathname.slice(0, base.pathname.lastIndexOf('/') + 1);
+        if (parsed.pathname.startsWith(baseDir)) {
+          const rel = `${parsed.pathname.slice(baseDir.length)}${parsed.search}`;
+          if (rel) {
+            addKeyVariants(map, rel, dataUrl);
+            addKeyVariants(map, `./${rel}`, dataUrl);
+          }
+        }
+      }
+    }
+  } catch {
+    if (location.startsWith('./')) {
+      addKeyVariants(map, location.slice(2), dataUrl);
     }
   }
 }
 
 function escapeAttrRegex(key: string): string {
   return key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function replaceCssUrls(css: string, resourceMap: Map<string, string>): string {
+  if (resourceMap.size === 0 || !/url\s*\(/i.test(css)) return css;
+  const entries = Array.from(resourceMap.entries()).sort((a, b) => b[0].length - a[0].length);
+  let out = css;
+  for (const [key, dataUrl] of entries) {
+    if (!key) continue;
+    const escaped = escapeAttrRegex(key);
+    out = out.replace(
+      new RegExp(`(url\\(\\s*["']?)${escaped}(["']?\\s*\\))`, 'gi'),
+      (_, prefix: string, suffix: string) => `${prefix}${dataUrl}${suffix}`
+    );
+  }
+  return out;
 }
 
 function looksLikeMhtmlHeader(raw: string): boolean {
@@ -182,8 +257,22 @@ function looksLikeMhtmlHeader(raw: string): boolean {
   );
 }
 
+function isInlineableAssetMime(mime: string): boolean {
+  return (
+    mime.startsWith('image/') ||
+    mime === 'text/javascript' ||
+    mime === 'application/javascript' ||
+    mime === 'application/x-javascript' ||
+    mime.startsWith('font/') ||
+    mime === 'application/font-woff2' ||
+    mime === 'application/x-font-woff'
+  );
+}
+
 /**
- * Lightweight RFC 2557 MHTML/MHT extractor with 4 MB per-resource and 25 MB total inline guardrails.
+ * Full-fidelity RFC 2557 MHTML/MHT extractor (Chrome/Edge/WeChat):
+ * inlines images, SVG, JS, fonts, and recursively resolves CSS url(...) before inlining CSS.
+ * Guardrails: 4 MB per resource, 25 MB total inlined payload.
  */
 export function extractMhtml(raw: string): { html: string; wasMhtml: boolean } {
   if (!looksLikeMhtmlHeader(raw)) {
@@ -204,8 +293,9 @@ export function extractMhtml(raw: string): { html: string; wasMhtml: boolean } {
 
   const parts = parseMultipartParts(topBody, boundary);
   let mainHtml = '';
-  const resourceMap = new Map<string, string>();
-  let totalInlinedBytes = 0;
+  let mainLocation: string | undefined;
+  const cssParts: DecodedResource[] = [];
+  const assetParts: DecodedResource[] = [];
 
   for (const part of parts) {
     const decoded = decodePartContent(part);
@@ -213,36 +303,53 @@ export function extractMhtml(raw: string): { html: string; wasMhtml: boolean } {
 
     if (!mainHtml && (decoded.mime === 'text/html' || decoded.mime === 'application/xhtml+xml')) {
       mainHtml = decodePartBytes(decoded.bytes, decoded.charset);
+      mainLocation = part.headers.get('content-location')?.trim();
       continue;
     }
 
-    const canInlineMime =
-      decoded.mime.startsWith('image/') ||
-      decoded.mime === 'text/css' ||
-      decoded.mime.startsWith('font/') ||
-      decoded.mime === 'application/font-woff2' ||
-      decoded.mime === 'application/x-font-woff';
-
-    if (!canInlineMime) continue;
-    if (decoded.bytes.byteLength > MAX_SINGLE_RESOURCE_BYTES) continue;
-    if (totalInlinedBytes + decoded.bytes.byteLength > MAX_TOTAL_INLINED_BYTES) continue;
-
-    totalInlinedBytes += decoded.bytes.byteLength;
-    const base64 = bytesToBase64(decoded.bytes);
-    const dataUrl = `data:${decoded.mime};base64,${base64}`;
-    registerResourceKeys(resourceMap, part, dataUrl);
+    if (decoded.mime === 'text/css') {
+      cssParts.push(decoded);
+    } else if (isInlineableAssetMime(decoded.mime)) {
+      assetParts.push(decoded);
+    }
   }
 
   if (!mainHtml) {
     return { html: raw, wasMhtml: false };
   }
 
+  const assetMap = new Map<string, string>();
+  const resourceMap = new Map<string, string>();
+  let totalInlinedBytes = 0;
+
+  // 1) Inline images / SVG / fonts / JS first so CSS can reference them
+  for (const asset of assetParts) {
+    if (asset.bytes.byteLength > MAX_SINGLE_RESOURCE_BYTES) continue;
+    if (totalInlinedBytes + asset.bytes.byteLength > MAX_TOTAL_INLINED_BYTES) continue;
+    totalInlinedBytes += asset.bytes.byteLength;
+    const dataUrl = `data:${asset.mime};base64,${bytesToBase64(asset.bytes)}`;
+    registerResourceKeys(assetMap, asset.part, dataUrl, mainLocation);
+    registerResourceKeys(resourceMap, asset.part, dataUrl, mainLocation);
+  }
+
+  // 2) Recursively resolve url(...) inside each CSS part before turning CSS into data URL
+  for (const cssRes of cssParts) {
+    if (cssRes.bytes.byteLength > MAX_SINGLE_RESOURCE_BYTES) continue;
+    const cssText = decodePartBytes(cssRes.bytes, cssRes.charset);
+    const resolvedCss = replaceCssUrls(cssText, assetMap);
+    const resolvedBytes = textEncoder.encode(resolvedCss);
+    if (resolvedBytes.byteLength > MAX_SINGLE_RESOURCE_BYTES) continue;
+    if (totalInlinedBytes + resolvedBytes.byteLength > MAX_TOTAL_INLINED_BYTES) continue;
+    totalInlinedBytes += resolvedBytes.byteLength;
+    const dataUrl = `data:text/css;charset=utf-8;base64,${bytesToBase64(resolvedBytes)}`;
+    registerResourceKeys(resourceMap, cssRes.part, dataUrl, mainLocation);
+  }
+
+  // 3) Replace references inside main HTML (attributes and inline <style> url(...))
   let result = mainHtml;
-  const seenKeys = new Set<string>();
   const entries = Array.from(resourceMap.entries()).sort((a, b) => b[0].length - a[0].length);
   for (const [key, dataUrl] of entries) {
-    if (!key || seenKeys.has(key)) continue;
-    seenKeys.add(key);
+    if (!key) continue;
     const escaped = escapeAttrRegex(key);
     result = result.replace(
       new RegExp(`((?:src|href|poster)\\s*=\\s*["'])${escaped}(["'])`, 'gi'),

@@ -304,6 +304,34 @@ describe('matchBinding - L1 > L2 > L3 priority & relay red-line', () => {
     expect(result.binding?.id).toBe('b-ds-l1');
   });
 
+  it('RED LINE: low-confidence stale referrerPackage yields to uriAuthority (prevents singleTask hot-start L3 hijack)', () => {
+    const deepSeekL3 = makeBinding({
+      id: 'b-ds-hot',
+      appId: 'deepseek',
+      categoryId: 'cat-work',
+      level: 'L3',
+      label: '本机 DeepSeek 置顶',
+      isActive: true,
+    });
+
+    const fp = resolveFingerprint(
+      {
+        captureId: 'hot-start-1',
+        receivedAt: now,
+        action: 'VIEW',
+        displayName: 'shared.html',
+        referrerPackage: 'com.deepseek.chat', // stale cold-start referrer
+        referrerConfidence: 'low',
+        uriAuthority: 'com.tencent.mm.external.fileprovider',
+      },
+      '<!doctype html><html><head><meta name="generator" content="chat.deepseek.com"><title>微信热启动件</title></head><body>x</body></html>'
+    );
+
+    expect(fp.relayAppId).toBe('wechat');
+    expect(fp.appId).toBe('deepseek');
+    expect(matchBinding(fp, [deepSeekL3], CATEGORIES).matched).toBe(false);
+  });
+
   it('enforces at most one active L3 session per appId via upsertActiveSessionBinding', () => {
     const dsOld = makeBinding({ id: 'ds-1', appId: 'deepseek', categoryId: 'cat-work', level: 'L3', label: '旧 DS', updatedAt: now });
     const gpActive = makeBinding({ id: 'gp-1', appId: 'chatgpt', categoryId: 'cat-study', level: 'L3', label: 'GP', updatedAt: now });

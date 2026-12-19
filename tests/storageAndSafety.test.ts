@@ -105,12 +105,28 @@ describe('vaultDb - CRUD & JSON backup/restore', () => {
     expect(settingsSnap.settings.securityMode).toBe('strict-offline');
     expect(settingsSnap.settings.scheme).toBe('bento');
 
-    // Export backup
-    const backupJson = await vaultDb.exportBackupJson();
-    const parsedBackup = JSON.parse(backupJson) as { format: string; schemaVersion: number; documents: HtmlDocument[] };
+    // Default settings align with AndroidManifest fallbackAlias enabled=true
+    expect(DEFAULT_SETTINGS.fallbackAliasEnabled).toBe(true);
+
+    // Export backup (with Android-style resolveRawHtml hydration for records missing rawHtml)
+    const nativeOnlyDoc = makeDoc({ id: 'doc-native-only', title: 'Android 原生文件' });
+    await vaultDb.saveDocument(nativeOnlyDoc, { docId: nativeOnlyDoc.id, searchText: 'android 原生文件' });
+    const backupJson = await vaultDb.exportBackupJson({
+      resolveRawHtml: async (d) =>
+        d.id === nativeOnlyDoc.id ? '<html><body>native-vault-content</body></html>' : null,
+    });
+    const parsedBackup = JSON.parse(backupJson) as {
+      format: string;
+      schemaVersion: number;
+      documents: HtmlDocument[];
+      contents: Array<{ docId: string; rawHtml?: string }>;
+    };
     expect(parsedBackup.format).toBe('html-vault-backup');
     expect(parsedBackup.schemaVersion).toBe(1);
     expect(parsedBackup.documents.some((d) => d.id === doc.id)).toBe(true);
+    expect(parsedBackup.contents.find((c) => c.docId === nativeOnlyDoc.id)?.rawHtml).toBe(
+      '<html><body>native-vault-content</body></html>'
+    );
 
     // Reject invalid backup format
     await expect(
@@ -208,7 +224,7 @@ describe('SandboxFrame - static and runtime security assertions', () => {
     expect(normalizeCode).toContain('worker-src blob:');
   });
 
-  it('renders secure iframe attributes, desktop 1280px mode, and >10MB guardrail via SSR', () => {
+  it('renders secure iframe attributes, desktop 1280px mode, and 40MB soft guardrail via SSR', () => {
     const mobileMarkup = renderToStaticMarkup(
       React.createElement(SandboxFrame, {
         html: '<!doctype html><html><body>ok</body></html>',
@@ -232,7 +248,7 @@ describe('SandboxFrame - static and runtime security assertions', () => {
     );
     expect(desktopMarkup).toContain('width:1280px');
 
-    const oversizedHtml = 'a'.repeat(10 * 1024 * 1024 + 10);
+    const oversizedHtml = 'a'.repeat(40_000_010);
     const guardrailMarkup = renderToStaticMarkup(
       React.createElement(SandboxFrame, {
         html: oversizedHtml,
@@ -241,10 +257,11 @@ describe('SandboxFrame - static and runtime security assertions', () => {
       })
     );
     expect(guardrailMarkup).not.toContain('<iframe');
-    expect(guardrailMarkup).toContain('10 MB');
+    expect(guardrailMarkup).toContain('继续渲染此页面');
+    expect(guardrailMarkup).toContain('MB');
   });
 
-  it('handles hv:link-click confirmation safely and revokes Blob URLs for >2MB docs', () => {
+  it('handles hv:link-click & hv:copy-text safely and revokes Blob URLs for >1.5M-char docs', async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
     const createObjectURL = vi.fn().mockReturnValue('blob:https://localhost/mock-id');
@@ -252,14 +269,20 @@ describe('SandboxFrame - static and runtime security assertions', () => {
     Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true, writable: true });
     Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true, writable: true });
 
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
     const onOpenExternalUrl = vi.fn();
 
     try {
-      // >2MB triggers Blob URL path
-      const largeHtml = 'x'.repeat(2 * 1024 * 1024 + 32);
+      // >1.5M chars triggers Blob URL path
+      const largeHtml = 'x'.repeat(1_500_032);
       act(() => {
         root.render(
           React.createElement(SandboxFrame, {
@@ -277,7 +300,7 @@ describe('SandboxFrame - static and runtime security assertions', () => {
       expect(iframe?.getAttribute('src')).toBe('blob:https://localhost/mock-id');
       expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts allow-forms allow-modals allow-downloads');
 
-      // Ignore spoofed message source
+      // Ignore spoofed message source for both link-click and copy-text
       act(() => {
         window.dispatchEvent(
           new MessageEvent('message', {
@@ -285,8 +308,28 @@ describe('SandboxFrame - static and runtime security assertions', () => {
             source: window,
           })
         );
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'hv:copy-text', text: 'spoofed' },
+            source: window,
+          })
+        );
       });
       expect(container.textContent).not.toContain('evil.example.com');
+      expect(writeText).not.toHaveBeenCalled();
+
+      // Valid copy-text from iframe.contentWindow copies via navigator.clipboard
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'hv:copy-text', text: 'copied-from-sandbox' },
+            source: iframe!.contentWindow,
+          })
+        );
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledWith('copied-from-sandbox');
+      expect(container.textContent).toContain('已复制到剪贴板');
 
       // Ignore javascript: protocol even from iframe.contentWindow
       act(() => {
@@ -324,6 +367,54 @@ describe('SandboxFrame - static and runtime security assertions', () => {
         root.unmount();
       });
       expect(revokeObjectURL).toHaveBeenCalledWith('blob:https://localhost/mock-id');
+    } finally {
+      container.remove();
+    }
+  });
+
+  it('allows bypassing the >40MB soft guardrail by clicking 继续渲染此页面 while keeping sandbox intact', () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const createObjectURL = vi.fn().mockReturnValue('blob:https://localhost/mock-40mb');
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true, writable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true, writable: true });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      const oversizedHtml = 'a'.repeat(40_000_010);
+      act(() => {
+        root.render(
+          React.createElement(SandboxFrame, {
+            html: oversizedHtml,
+            title: '超大文件',
+            viewportMode: 'mobile',
+          })
+        );
+      });
+
+      expect(container.querySelector('iframe')).toBeNull();
+      const continueBtn = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent === '继续渲染此页面'
+      );
+      expect(continueBtn).toBeDefined();
+
+      act(() => {
+        continueBtn!.click();
+      });
+
+      const iframe = container.querySelector('iframe');
+      expect(iframe).not.toBeNull();
+      expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts allow-forms allow-modals allow-downloads');
+      expect(iframe?.getAttribute('src')).toBe('blob:https://localhost/mock-40mb');
+
+      act(() => {
+        root.unmount();
+      });
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:https://localhost/mock-40mb');
     } finally {
       container.remove();
     }
