@@ -8,6 +8,7 @@ import { PaperAutoToast } from './PaperAutoToast';
 import { PaperCategoriesView } from './PaperCategoriesView';
 import { PaperLibraryView } from './PaperLibraryView';
 import { PaperViewerOverlay } from './PaperViewerOverlay';
+import type { SwitcherPillAnim } from './ZenHomeSwitcherBar';
 import './zen.css';
 
 function useIsDesktop(): boolean {
@@ -33,6 +34,8 @@ const VIEW_META: Record<HomePrimaryView, { label: string; Icon: React.FC<{ class
   folders: { label: '文件夹', Icon: Folder },
 };
 
+type PageFlipDir = 'from-right' | 'from-left';
+
 const FIXED_BOTTOM_TABS: HomePrimaryView[] = ['docs', 'folders'];
 
 export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
@@ -43,16 +46,69 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const [libraryBatchMode, setLibraryBatchMode] = useState(false);
   const [folderBatchMode, setFolderBatchMode] = useState(false);
   const [quickImportCategoryId, setQuickImportCategoryId] = useState<string | null>(null);
+  const [pageAnim, setPageAnim] = useState<{ dir: PageFlipDir; nonce: number } | null>(null);
+  const [pillAnim, setPillAnim] = useState<SwitcherPillAnim | null>(null);
+  const [swapSpinNonce, setSwapSpinNonce] = useState(0);
+  const [dragOffsetX, setDragOffsetX] = useState(0);
+  const [isRebounding, setIsRebounding] = useState(false);
   const didAutoSelectRef = useRef(false);
   const didSyncInitialViewRef = useRef(false);
   const userNavigatedRef = useRef(false);
   const folderReturnViewRef = useRef<HomePrimaryView>('folders');
+  const animTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pillTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const swapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const swapSpinCounterRef = useRef(0);
+  const reboundTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const visibleDocIdsRef = useRef<string[]>([]);
 
   const hasCategoryDetail = Boolean(
     state.selectedCategoryId || state.onlyStarred || state.selectedAppId
   );
+
+  useEffect(() => {
+    return () => {
+      if (animTimerRef.current) clearTimeout(animTimerRef.current);
+      if (pillTimerRef.current) clearTimeout(pillTimerRef.current);
+      if (swapTimerRef.current) clearTimeout(swapTimerRef.current);
+      if (reboundTimerRef.current) clearTimeout(reboundTimerRef.current);
+    };
+  }, []);
+
+  const triggerPillSlide = useCallback((dir: 'to-right' | 'to-left') => {
+    setPillAnim((prev) => ({ dir, nonce: (prev?.nonce ?? 0) + 1 }));
+    if (pillTimerRef.current) clearTimeout(pillTimerRef.current);
+    pillTimerRef.current = setTimeout(() => {
+      setPillAnim(null);
+      pillTimerRef.current = null;
+    }, 260);
+  }, []);
+
+  const triggerSwapSpin = useCallback(() => {
+    swapSpinCounterRef.current += 1;
+    setSwapSpinNonce(swapSpinCounterRef.current);
+    if (swapTimerRef.current) clearTimeout(swapTimerRef.current);
+    swapTimerRef.current = setTimeout(() => {
+      setSwapSpinNonce(0);
+      swapTimerRef.current = null;
+    }, 280);
+  }, []);
+
+  const triggerPageFlip = useCallback((dir: PageFlipDir) => {
+    if (reboundTimerRef.current) {
+      clearTimeout(reboundTimerRef.current);
+      reboundTimerRef.current = null;
+    }
+    setIsRebounding(false);
+    setDragOffsetX(0);
+    setPageAnim((prev) => ({ dir, nonce: (prev?.nonce ?? 0) + 1 }));
+    if (animTimerRef.current) clearTimeout(animTimerRef.current);
+    animTimerRef.current = setTimeout(() => {
+      setPageAnim(null);
+      animTimerRef.current = null;
+    }, 280);
+  }, []);
 
   // Sync initial home tab with persisted homePrimaryView once IndexedDB finishes loading
   useEffect(() => {
@@ -68,8 +124,11 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   }, []);
 
   const handleSelectMobileView = useCallback(
-    (view: HomePrimaryView) => {
+    (view: HomePrimaryView, explicitDir?: PageFlipDir) => {
       userNavigatedRef.current = true;
+      const leavingSubView = Boolean(
+        quickImportCategoryId || state.selectedCategoryId || state.onlyStarred || state.selectedAppId
+      );
       if (quickImportCategoryId) {
         setQuickImportCategoryId(null);
         actions.setSearchQuery('');
@@ -80,14 +139,41 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
         actions.setOnlyStarred(false);
         actions.setSearchQuery('');
       }
+      const ordered: HomePrimaryView[] =
+        primaryView === 'docs' ? ['docs', 'folders'] : ['folders', 'docs'];
+      const fromIdx = ordered.indexOf(activeMobileView);
+      const toIdx = ordered.indexOf(view);
+      if (!leavingSubView && view !== activeMobileView) {
+        triggerPillSlide(toIdx > fromIdx ? 'to-right' : 'to-left');
+      }
+      if (explicitDir) {
+        triggerPageFlip(explicitDir);
+      } else if (leavingSubView) {
+        triggerPageFlip('from-left');
+      } else if (view !== activeMobileView) {
+        triggerPageFlip(toIdx > fromIdx ? 'from-right' : 'from-left');
+      }
       setActiveMobileView(view);
     },
-    [actions, quickImportCategoryId, state.onlyStarred, state.selectedAppId, state.selectedCategoryId]
+    [
+      actions,
+      activeMobileView,
+      primaryView,
+      quickImportCategoryId,
+      state.onlyStarred,
+      state.selectedAppId,
+      state.selectedCategoryId,
+      triggerPageFlip,
+      triggerPillSlide,
+    ]
   );
 
   const handleSwapHomeOrder = useCallback(() => {
     const nextPrimary: HomePrimaryView = primaryView === 'docs' ? 'folders' : 'docs';
     userNavigatedRef.current = true;
+    const leavingSubView = Boolean(
+      quickImportCategoryId || state.selectedCategoryId || state.onlyStarred || state.selectedAppId
+    );
     if (quickImportCategoryId) {
       setQuickImportCategoryId(null);
       actions.setSearchQuery('');
@@ -98,15 +184,31 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       actions.setOnlyStarred(false);
       actions.setSearchQuery('');
     }
+    triggerSwapSpin();
+    if (!leavingSubView && activeMobileView === nextPrimary) {
+      // User was on slot 1 (right) and swapped it to slot 0 (left) — animate pill sliding left
+      triggerPillSlide('to-left');
+    } else {
+      if (pillTimerRef.current) {
+        clearTimeout(pillTimerRef.current);
+        pillTimerRef.current = null;
+      }
+      setPillAnim(null);
+      triggerPageFlip('from-right');
+    }
     setActiveMobileView(nextPrimary);
     void actions.setHomePrimaryView(nextPrimary);
   }, [
     actions,
+    activeMobileView,
     primaryView,
     quickImportCategoryId,
     state.onlyStarred,
     state.selectedAppId,
     state.selectedCategoryId,
+    triggerPageFlip,
+    triggerPillSlide,
+    triggerSwapSpin,
   ]);
 
   const handleStartQuickImport = useCallback(
@@ -116,17 +218,19 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       actions.setSelectedAppId(null);
       actions.setOnlyStarred(false);
       actions.setSearchQuery('');
+      triggerPageFlip('from-right');
       setQuickImportCategoryId(categoryId);
       setActiveMobileView('docs');
     },
-    [actions]
+    [actions, triggerPageFlip]
   );
 
   const handleFinishQuickImport = useCallback(() => {
     actions.setSearchQuery('');
+    triggerPageFlip('from-left');
     setQuickImportCategoryId(null);
     setActiveMobileView('folders');
-  }, [actions]);
+  }, [actions, triggerPageFlip]);
 
   // Guard against a deleted quick-import target category
   useEffect(() => {
@@ -145,9 +249,10 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       actions.setOnlyStarred(false);
       actions.setSelectedAppId(null);
       actions.setSelectedCategoryId(categoryId);
+      triggerPageFlip('from-right');
       setActiveMobileView('docs');
     },
-    [actions]
+    [actions, triggerPageFlip]
   );
 
   const handleExitFolderDetail = useCallback(() => {
@@ -155,8 +260,9 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     actions.setSelectedAppId(null);
     actions.setOnlyStarred(false);
     actions.setSearchQuery('');
+    triggerPageFlip('from-left');
     setActiveMobileView(folderReturnViewRef.current);
-  }, [actions]);
+  }, [actions, triggerPageFlip]);
 
   // Back inside a folder detail returns to the folder overview instead of exiting the app
   useBackHandler(
@@ -168,7 +274,11 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   // Back on the secondary home view returns to the user's primary home view
   useBackHandler(
     !isDesktop && !quickImportCategoryId && !hasCategoryDetail && activeMobileView !== primaryView,
-    () => setActiveMobileView(primaryView),
+    () => {
+      triggerPillSlide('to-left');
+      triggerPageFlip('from-left');
+      setActiveMobileView(primaryView);
+    },
     BACK_PRIORITY.TAB
   );
 
@@ -184,11 +294,76 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     !state.guideModalOpen &&
     !state.importingUrl;
 
+  const handleDragMove = useCallback((offsetX: number) => {
+    if (animTimerRef.current) {
+      clearTimeout(animTimerRef.current);
+      animTimerRef.current = null;
+    }
+    setPageAnim(null);
+    if (reboundTimerRef.current) {
+      clearTimeout(reboundTimerRef.current);
+      reboundTimerRef.current = null;
+    }
+    setIsRebounding(false);
+    setDragOffsetX(offsetX);
+  }, []);
+
+  const handleDragEnd = useCallback((committed: boolean) => {
+    if (committed) {
+      if (reboundTimerRef.current) {
+        clearTimeout(reboundTimerRef.current);
+        reboundTimerRef.current = null;
+      }
+      setIsRebounding(false);
+      setDragOffsetX(0);
+      return;
+    }
+    setIsRebounding(true);
+    setDragOffsetX(0);
+    if (reboundTimerRef.current) clearTimeout(reboundTimerRef.current);
+    reboundTimerRef.current = setTimeout(() => {
+      setIsRebounding(false);
+      reboundTimerRef.current = null;
+    }, 210);
+  }, []);
+
   const swipeHandlers = useHorizontalSwipe({
     enabled: swipeEnabled,
-    onSwipeLeft: () => handleSelectMobileView(activeMobileView === 'docs' ? 'folders' : 'docs'),
-    onSwipeRight: () => handleSelectMobileView(activeMobileView === 'docs' ? 'folders' : 'docs'),
+    onDragMove: handleDragMove,
+    onDragEnd: handleDragEnd,
+    onSwipeLeft: () =>
+      handleSelectMobileView(activeMobileView === 'docs' ? 'folders' : 'docs', 'from-right'),
+    onSwipeRight: () =>
+      handleSelectMobileView(activeMobileView === 'docs' ? 'folders' : 'docs', 'from-left'),
   });
+
+  const pageAnimClass =
+    dragOffsetX !== 0 || isRebounding
+      ? isRebounding
+        ? 'zp-page-rebound'
+        : ''
+      : pageAnim
+        ? pageAnim.dir === 'from-right'
+          ? pageAnim.nonce % 2 === 0
+            ? 'zp-page-from-right'
+            : 'zp-page-from-right-alt'
+          : pageAnim.nonce % 2 === 0
+            ? 'zp-page-from-left'
+            : 'zp-page-from-left-alt'
+        : '';
+
+  const pageDragStyle: React.CSSProperties | undefined =
+    dragOffsetX !== 0
+      ? {
+          transform: `translate3d(${dragOffsetX}px, 0, 0)`,
+          opacity: Math.max(0.76, 1 - Math.abs(dragOffsetX) / 560),
+        }
+      : isRebounding
+        ? {
+            transform: 'translate3d(0, 0, 0)',
+            opacity: 1,
+          }
+        : undefined;
 
   const foldersCount = useMemo(() => {
     const customCount = state.categories.filter(
@@ -359,34 +534,52 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       ) : (
         /* ==================== MOBILE: Clean Single-Pane Orca Layout ==================== */
         <>
-          <main className="flex-1" {...swipeHandlers}>
-            {activeMobileView === 'docs' || hasCategoryDetail || Boolean(quickImportCategoryId) ? (
-              <PaperLibraryView
-                controller={controller}
-                variant="mobile-page"
-                primaryView={primaryView}
-                activeView={activeMobileView}
-                foldersCount={foldersCount}
-                onSelectView={handleSelectMobileView}
-                onSwapOrder={handleSwapHomeOrder}
-                onExitFolderDetail={handleExitFolderDetail}
-                onBatchModeChange={setLibraryBatchMode}
-                quickImportCategoryId={quickImportCategoryId}
-                onFinishQuickImport={handleFinishQuickImport}
-              />
-            ) : (
-              <PaperCategoriesView
-                controller={controller}
-                primaryView={primaryView}
-                activeView={activeMobileView}
-                foldersCount={foldersCount}
-                onSelectView={handleSelectMobileView}
-                onSwapOrder={handleSwapHomeOrder}
-                onOpenCategoryInLibrary={handleOpenCategory}
-                onStartQuickImport={handleStartQuickImport}
-                onBatchModeChange={setFolderBatchMode}
-              />
-            )}
+          <main className="zp-page-stage flex-1" {...swipeHandlers}>
+            <div
+              className={`min-h-[100dvh] ${pageAnimClass}`}
+              style={pageDragStyle}
+              onAnimationEnd={(e) => {
+                if (e.target === e.currentTarget) {
+                  setPageAnim(null);
+                  if (animTimerRef.current) {
+                    clearTimeout(animTimerRef.current);
+                    animTimerRef.current = null;
+                  }
+                }
+              }}
+            >
+              {activeMobileView === 'docs' || hasCategoryDetail || Boolean(quickImportCategoryId) ? (
+                <PaperLibraryView
+                  controller={controller}
+                  variant="mobile-page"
+                  primaryView={primaryView}
+                  activeView={activeMobileView}
+                  foldersCount={foldersCount}
+                  onSelectView={handleSelectMobileView}
+                  onSwapOrder={handleSwapHomeOrder}
+                  pillAnim={pillAnim}
+                  swapSpinNonce={swapSpinNonce}
+                  onExitFolderDetail={handleExitFolderDetail}
+                  onBatchModeChange={setLibraryBatchMode}
+                  quickImportCategoryId={quickImportCategoryId}
+                  onFinishQuickImport={handleFinishQuickImport}
+                />
+              ) : (
+                <PaperCategoriesView
+                  controller={controller}
+                  primaryView={primaryView}
+                  activeView={activeMobileView}
+                  foldersCount={foldersCount}
+                  onSelectView={handleSelectMobileView}
+                  onSwapOrder={handleSwapHomeOrder}
+                  pillAnim={pillAnim}
+                  swapSpinNonce={swapSpinNonce}
+                  onOpenCategoryInLibrary={handleOpenCategory}
+                  onStartQuickImport={handleStartQuickImport}
+                  onBatchModeChange={setFolderBatchMode}
+                />
+              )}
+            </div>
           </main>
 
           <nav

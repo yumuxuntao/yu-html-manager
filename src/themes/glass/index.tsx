@@ -27,12 +27,41 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const [activeTab, setActiveTab] = useState<GlassTab>('gallery');
   const [menuOpen, setMenuOpen] = useState(false);
   const [quickCatDocId, setQuickCatDocId] = useState<string | null>(null);
+  const [pageAnim, setPageAnim] = useState<{ dir: 'from-right' | 'from-left'; nonce: number } | null>(null);
   const filterOriginTabRef = useRef<GlassTab>('gallery');
+  const pageAnimTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isViewing = Boolean(state.activeDocId);
   const hasCategoryFilter = Boolean(
     state.selectedCategoryId || state.selectedAppId || state.onlyStarred
   );
+
+  useEffect(() => {
+    return () => {
+      if (pageAnimTimerRef.current) clearTimeout(pageAnimTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isViewing) {
+      if (pageAnimTimerRef.current) {
+        clearTimeout(pageAnimTimerRef.current);
+        pageAnimTimerRef.current = null;
+      }
+      setPageAnim(null);
+    }
+  }, [isViewing]);
+
+  const switchTab = useCallback((next: GlassTab, dir?: 'from-right' | 'from-left') => {
+    const resolvedDir = dir ?? (next === 'spaces' ? 'from-right' : 'from-left');
+    setPageAnim((prev) => ({ dir: resolvedDir, nonce: (prev?.nonce ?? 0) + 1 }));
+    if (pageAnimTimerRef.current) clearTimeout(pageAnimTimerRef.current);
+    pageAnimTimerRef.current = setTimeout(() => {
+      setPageAnim(null);
+      pageAnimTimerRef.current = null;
+    }, 260);
+    setActiveTab(next);
+  }, []);
 
   const handleExitCategoryFilter = useCallback(() => {
     actions.setSelectedCategoryId(null);
@@ -41,8 +70,8 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     if (filterOriginTabRef.current === 'spaces') {
       actions.setSearchQuery('');
     }
-    setActiveTab(filterOriginTabRef.current);
-  }, [actions]);
+    switchTab(filterOriginTabRef.current, 'from-left');
+  }, [actions, switchTab]);
 
   useEffect(() => {
     setQuickCatDocId(null);
@@ -61,7 +90,7 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   );
   useBackHandler(
     !isViewing && !hasCategoryFilter && activeTab !== 'gallery',
-    () => setActiveTab('gallery'),
+    () => switchTab('gallery', 'from-left'),
     BACK_PRIORITY.TAB
   );
   useBackHandler(menuOpen, () => setMenuOpen(false), BACK_PRIORITY.SHEET);
@@ -72,22 +101,47 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   );
 
   return (
-    <div className="sg-root">
-      {!isViewing && activeTab === 'gallery' && (
-        <GalleryTab
-          controller={controller}
-          onOpenMenu={() => setMenuOpen(true)}
-          onExitCategoryFilter={handleExitCategoryFilter}
-        />
-      )}
-      {!isViewing && activeTab === 'spaces' && (
-        <SpacesTab
-          controller={controller}
-          onJumpToGallery={() => {
-            filterOriginTabRef.current = 'spaces';
-            setActiveTab('gallery');
+    <div className="sg-root sg-page-stage">
+      {!isViewing && (
+        <div
+          className={
+            pageAnim
+              ? pageAnim.dir === 'from-right'
+                ? pageAnim.nonce % 2 === 0
+                  ? 'sg-page-from-right'
+                  : 'sg-page-from-right-alt'
+                : pageAnim.nonce % 2 === 0
+                  ? 'sg-page-from-left'
+                  : 'sg-page-from-left-alt'
+              : ''
+          }
+          onAnimationEnd={(e) => {
+            if (e.target === e.currentTarget) {
+              setPageAnim(null);
+              if (pageAnimTimerRef.current) {
+                clearTimeout(pageAnimTimerRef.current);
+                pageAnimTimerRef.current = null;
+              }
+            }
           }}
-        />
+        >
+          {activeTab === 'gallery' && (
+            <GalleryTab
+              controller={controller}
+              onOpenMenu={() => setMenuOpen(true)}
+              onExitCategoryFilter={handleExitCategoryFilter}
+            />
+          )}
+          {activeTab === 'spaces' && (
+            <SpacesTab
+              controller={controller}
+              onJumpToGallery={() => {
+                filterOriginTabRef.current = 'spaces';
+                switchTab('gallery', 'from-right');
+              }}
+            />
+          )}
+        </div>
       )}
 
       {/* Clean flat frosted bottom tab bar */}
@@ -119,7 +173,9 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                       actions.setSelectedAppId(null);
                       actions.setOnlyStarred(false);
                     }
-                    setActiveTab(id);
+                    if (id !== activeTab) {
+                      switchTab(id);
+                    }
                   }}
                   className="flex flex-1 flex-col items-center justify-center gap-1 py-1 text-[12px] font-medium transition-colors"
                   style={{ color: active ? 'var(--sg-text)' : 'var(--sg-text-muted)' }}

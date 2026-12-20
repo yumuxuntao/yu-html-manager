@@ -14,7 +14,7 @@ import { INBOX_CATEGORY_ID } from '../../core/binding/aiRegistry';
 import type { AppController, Category, HomePrimaryView } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useLongPress } from '../../shared/useLongPress';
-import { ZenHomeSwitcherBar } from './ZenHomeSwitcherBar';
+import { ZenHomeSwitcherBar, type SwitcherPillAnim } from './ZenHomeSwitcherBar';
 import { ZEN_CATEGORY_SWATCHES, ZEN_ICON_KEYS, formatShortTime, renderCategoryIcon } from './helpers';
 
 interface PaperCategoriesViewProps {
@@ -24,6 +24,8 @@ interface PaperCategoriesViewProps {
   foldersCount: number;
   onSelectView: (view: HomePrimaryView) => void;
   onSwapOrder: () => void;
+  pillAnim?: SwitcherPillAnim | null;
+  swapSpinNonce?: number;
   onOpenCategoryInLibrary: (categoryId: string) => void;
   onStartQuickImport: (categoryId: string) => void;
   onBatchModeChange?: (active: boolean) => void;
@@ -36,6 +38,8 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   foldersCount,
   onSelectView,
   onSwapOrder,
+  pillAnim = null,
+  swapSpinNonce = 0,
   onOpenCategoryInLibrary,
   onStartQuickImport,
   onBatchModeChange,
@@ -326,6 +330,8 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               foldersCount={foldersCount}
               onSelectView={onSelectView}
               onSwapOrder={onSwapOrder}
+              pillAnim={pillAnim}
+              swapSpinNonce={swapSpinNonce}
             />
           </>
         )}

@@ -41,12 +41,16 @@ describe('useHorizontalSwipe', () => {
     enabled?: boolean;
     onSwipeLeft: () => void;
     onSwipeRight: () => void;
+    onDragMove?: (offsetX: number) => void;
+    onDragEnd?: (committed: boolean) => void;
   }) {
     const Area: React.FC = () => {
       const handlers = useHorizontalSwipe({
         enabled: opts.enabled ?? true,
         onSwipeLeft: opts.onSwipeLeft,
         onSwipeRight: opts.onSwipeRight,
+        onDragMove: opts.onDragMove,
+        onDragEnd: opts.onDragEnd,
       });
       return (
         <div data-testid="area" {...handlers}>
@@ -157,5 +161,90 @@ describe('useHorizontalSwipe', () => {
     dispatchTouch(disabledArea, 'touchend', [{ clientX: 250, clientY: 200 }]);
     expect(onLeft2).not.toHaveBeenCalled();
     expect(onRight2).not.toHaveBeenCalled();
+  });
+
+  it('emits damped onDragMove and distinguishes committed vs rebound onDragEnd', () => {
+    const onSwipeLeft = vi.fn();
+    const onSwipeRight = vi.fn();
+    const onDragMove = vi.fn();
+    const onDragEnd = vi.fn();
+    const { area } = renderArea({ onSwipeLeft, onSwipeRight, onDragMove, onDragEnd });
+
+    // Short horizontal drag -> rebounds (committed=false)
+    dispatchTouch(area, 'touchstart', [{ clientX: 200, clientY: 200 }]);
+    dispatchTouch(area, 'touchmove', [{ clientX: 170, clientY: 202 }]);
+    expect(onDragMove).toHaveBeenCalled();
+    expect(onDragMove.mock.calls[0][0]).toBeLessThan(0);
+    dispatchTouch(area, 'touchend', [{ clientX: 170, clientY: 202 }]);
+    expect(onDragEnd).toHaveBeenLastCalledWith(false);
+    expect(onSwipeLeft).not.toHaveBeenCalled();
+
+    // Vertical drag locks vertical axis -> never emits horizontal drag or swipe
+    onDragMove.mockClear();
+    onDragEnd.mockClear();
+    dispatchTouch(area, 'touchstart', [{ clientX: 200, clientY: 200 }]);
+    dispatchTouch(area, 'touchmove', [{ clientX: 204, clientY: 230 }]);
+    dispatchTouch(area, 'touchmove', [{ clientX: 110, clientY: 232 }]);
+    dispatchTouch(area, 'touchend', [{ clientX: 110, clientY: 232 }]);
+    expect(onDragMove).not.toHaveBeenCalled();
+    expect(onSwipeLeft).not.toHaveBeenCalled();
+
+    // Committed horizontal drag -> onDragEnd(true) then onSwipeLeft
+    dispatchTouch(area, 'touchstart', [{ clientX: 240, clientY: 200 }]);
+    dispatchTouch(area, 'touchmove', [{ clientX: 140, clientY: 204 }]);
+    dispatchTouch(area, 'touchend', [{ clientX: 140, clientY: 204 }]);
+    expect(onDragEnd).toHaveBeenLastCalledWith(true);
+    expect(onSwipeLeft).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases active horizontal drag cleanly on touchcancel, multi-touch, and disabling mid-gesture', () => {
+    const onSwipeLeft = vi.fn();
+    const onSwipeRight = vi.fn();
+    const onDragMove = vi.fn();
+    const onDragEnd = vi.fn();
+
+    const Area: React.FC<{ enabled: boolean }> = ({ enabled }) => {
+      const handlers = useHorizontalSwipe({
+        enabled,
+        onSwipeLeft,
+        onSwipeRight,
+        onDragMove,
+        onDragEnd,
+      });
+      return <div data-testid="area" {...handlers} />;
+    };
+
+    act(() => {
+      root.render(<Area enabled={true} />);
+    });
+    const area = container.querySelector('[data-testid="area"]')!;
+
+    // 1. touchcancel mid-horizontal-drag -> onDragEnd(false)
+    dispatchTouch(area, 'touchstart', [{ clientX: 200, clientY: 200 }]);
+    dispatchTouch(area, 'touchmove', [{ clientX: 165, clientY: 201 }]);
+    dispatchTouch(area, 'touchcancel', [{ clientX: 165, clientY: 201 }]);
+    expect(onDragEnd).toHaveBeenCalledTimes(1);
+    expect(onDragEnd).toHaveBeenLastCalledWith(false);
+
+    // 2. second finger enters mid-horizontal-drag -> onDragEnd(false)
+    dispatchTouch(area, 'touchstart', [{ clientX: 200, clientY: 200 }]);
+    dispatchTouch(area, 'touchmove', [{ clientX: 165, clientY: 201 }]);
+    dispatchTouch(area, 'touchmove', [
+      { clientX: 160, clientY: 201 },
+      { clientX: 250, clientY: 240 },
+    ]);
+    expect(onDragEnd).toHaveBeenCalledTimes(2);
+    expect(onDragEnd).toHaveBeenLastCalledWith(false);
+
+    // 3. enabled flips true -> false mid-horizontal-drag -> onDragEnd(false)
+    dispatchTouch(area, 'touchstart', [{ clientX: 200, clientY: 200 }]);
+    dispatchTouch(area, 'touchmove', [{ clientX: 165, clientY: 201 }]);
+    act(() => {
+      root.render(<Area enabled={false} />);
+    });
+    expect(onDragEnd).toHaveBeenCalledTimes(3);
+    expect(onDragEnd).toHaveBeenLastCalledWith(false);
+    expect(onSwipeLeft).not.toHaveBeenCalled();
+    expect(onSwipeRight).not.toHaveBeenCalled();
   });
 });

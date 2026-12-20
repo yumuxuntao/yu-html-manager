@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   CheckSquare,
@@ -26,7 +27,7 @@ import type { AppController, Category, HomePrimaryView, HtmlDocument } from '../
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useLongPress } from '../../shared/useLongPress';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
-import { ZenHomeSwitcherBar } from './ZenHomeSwitcherBar';
+import { ZenHomeSwitcherBar, type SwitcherPillAnim } from './ZenHomeSwitcherBar';
 import { ZEN_CATEGORY_SWATCHES, formatShortTime, groupDocumentsByTime, renderCategoryIcon } from './helpers';
 
 interface PaperLibraryViewProps {
@@ -38,6 +39,8 @@ interface PaperLibraryViewProps {
   foldersCount?: number;
   onSelectView?: (view: HomePrimaryView) => void;
   onSwapOrder?: () => void;
+  pillAnim?: SwitcherPillAnim | null;
+  swapSpinNonce?: number;
   onExitFolderDetail?: () => void;
   onBatchModeChange?: (active: boolean) => void;
   quickImportCategoryId?: string | null;
@@ -53,6 +56,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   foldersCount = 0,
   onSelectView,
   onSwapOrder,
+  pillAnim = null,
+  swapSpinNonce = 0,
   onExitFolderDetail,
   onBatchModeChange,
   quickImportCategoryId = null,
@@ -1305,6 +1310,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             foldersCount={foldersCount}
             onSelectView={onSelectView}
             onSwapOrder={onSwapOrder}
+            pillAnim={pillAnim}
+            swapSpinNonce={swapSpinNonce}
           />
         )}
 
@@ -1542,48 +1549,52 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
         )}
       </div>
 
-      {inQuickImport && quickImportCategory && (
-        <div
-          data-no-swipe="true"
-          className="fixed inset-x-0 bottom-0 z-40 flex items-center border-t px-4 py-2.5 zp-anim-fade"
-          style={{
-            backgroundColor: 'var(--zp-surface-elevated)',
-            borderColor: 'var(--zp-border)',
-            paddingBottom: 'calc(10px + var(--hv-safe-bottom))',
-          }}
-        >
-          <button
-            type="button"
-            disabled={quickImportSelectedIds.size === 0 || quickImportBusy}
-            onClick={async () => {
-              if (quickImportBusy) return;
-              const ids = Array.from(quickImportSelectedIds);
-              if (ids.length === 0) return;
-              setQuickImportBusy(true);
-              try {
-                await actions.batchMoveDocuments(ids, quickImportCategory.id);
-              } finally {
-                setQuickImportBusy(false);
-                onFinishQuickImport?.();
-              }
-            }}
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl px-4 text-[15.5px] font-semibold transition-opacity active:opacity-90 disabled:opacity-40"
+      {inQuickImport &&
+        quickImportCategory &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-no-swipe="true"
+            className="fixed inset-x-0 bottom-0 z-40 flex items-center border-t px-4 py-2.5 zp-anim-fade"
             style={{
-              backgroundColor: 'var(--zp-accent)',
-              color: 'var(--zp-accent-fg)',
+              backgroundColor: 'var(--zp-surface-elevated)',
+              borderColor: 'var(--zp-border)',
+              paddingBottom: 'calc(10px + var(--hv-safe-bottom))',
             }}
           >
-            <FolderInput className="h-5 w-5 shrink-0" />
-            <span className="truncate">
-              {quickImportBusy
-                ? '正在导入…'
-                : quickImportSelectedIds.size > 0
-                  ? `导入 ${quickImportSelectedIds.size} 篇到「${quickImportCategory.name}」`
-                  : '请选择要导入的 HTML'}
-            </span>
-          </button>
-        </div>
-      )}
+            <button
+              type="button"
+              disabled={quickImportSelectedIds.size === 0 || quickImportBusy}
+              onClick={async () => {
+                if (quickImportBusy) return;
+                const ids = Array.from(quickImportSelectedIds);
+                if (ids.length === 0) return;
+                setQuickImportBusy(true);
+                try {
+                  await actions.batchMoveDocuments(ids, quickImportCategory.id);
+                } finally {
+                  setQuickImportBusy(false);
+                  onFinishQuickImport?.();
+                }
+              }}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl px-4 text-[15.5px] font-semibold transition-opacity active:opacity-90 disabled:opacity-40"
+              style={{
+                backgroundColor: 'var(--zp-accent)',
+                color: 'var(--zp-accent-fg)',
+              }}
+            >
+              <FolderInput className="h-5 w-5 shrink-0" />
+              <span className="truncate">
+                {quickImportBusy
+                  ? '正在导入…'
+                  : quickImportSelectedIds.size > 0
+                    ? `导入 ${quickImportSelectedIds.size} 篇到「${quickImportCategory.name}」`
+                    : '请选择要导入的 HTML'}
+              </span>
+            </button>
+          </div>,
+          document.body
+        )}
 
       {batchMode && !inQuickImport && (
         <div

@@ -70,7 +70,7 @@
   min-height: 100dvh;
   background-color: var(--sg-bg);
   color: var(--sg-text);
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 /* Crisp flat neutral card — ZERO backdrop-filter for locked 60/120fps scrolling */
@@ -170,4 +170,77 @@
 
 .sg-feed-bottom-pad {
   padding-bottom: calc(76px + var(--hv-safe-bottom));
+}
+
+@keyframes sg-page-from-right {
+  from {
+    opacity: 0.55;
+    transform: translate3d(24%, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes sg-page-from-right-alt {
+  from {
+    opacity: 0.55;
+    transform: translate3d(24%, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes sg-page-from-left {
+  from {
+    opacity: 0.55;
+    transform: translate3d(-24%, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes sg-page-from-left-alt {
+  from {
+    opacity: 0.55;
+    transform: translate3d(-24%, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.sg-page-stage {
+  overflow-x: clip;
+}
+
+.sg-page-from-right {
+  animation: sg-page-from-right 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.sg-page-from-right-alt {
+  animation: sg-page-from-right-alt 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.sg-page-from-left {
+  animation: sg-page-from-left 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.sg-page-from-left-alt {
+  animation: sg-page-from-left-alt 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sg-page-from-right,
+  .sg-page-from-right-alt,
+  .sg-page-from-left,
+  .sg-page-from-left-alt {
+    animation-duration: 1ms !important;
+  }
 }

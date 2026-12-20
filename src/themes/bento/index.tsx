@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   FolderOpen,
@@ -33,17 +33,41 @@ const SCHEME_OPTIONS: Array<{ id: ThemeScheme; label: string; desc: string }> = 
   { id: 'bento', label: '工作台看板', desc: '常用分类与最近文档直达' },
 ];
 
+const BENTO_TAB_ORDER: BentoTab[] = ['dashboard', 'index', 'more'];
+
 export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const { state, actions } = controller;
   const [tab, setTab] = useState<BentoTab>('dashboard');
   const [indexMode, setIndexMode] = useState<'categories' | 'channels'>('categories');
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pageAnim, setPageAnim] = useState<{ dir: 'from-right' | 'from-left'; nonce: number } | null>(null);
+  const pageAnimTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const viewerOpen = state.activeDocId !== null;
 
+  useEffect(() => {
+    return () => {
+      if (pageAnimTimerRef.current) clearTimeout(pageAnimTimerRef.current);
+    };
+  }, []);
+
+  const switchTab = (next: BentoTab) => {
+    if (next === tab) return;
+    const fromIdx = BENTO_TAB_ORDER.indexOf(tab);
+    const toIdx = BENTO_TAB_ORDER.indexOf(next);
+    const dir = toIdx > fromIdx ? 'from-right' : 'from-left';
+    setPageAnim((prev) => ({ dir, nonce: (prev?.nonce ?? 0) + 1 }));
+    if (pageAnimTimerRef.current) clearTimeout(pageAnimTimerRef.current);
+    pageAnimTimerRef.current = setTimeout(() => {
+      setPageAnim(null);
+      pageAnimTimerRef.current = null;
+    }, 260);
+    setTab(next);
+  };
+
   useBackHandler(
     !viewerOpen && tab !== 'dashboard',
-    () => setTab('dashboard'),
+    () => switchTab('dashboard'),
     BACK_PRIORITY.TAB
   );
   useBackHandler(paletteOpen, () => setPaletteOpen(false), BACK_PRIORITY.MODAL);
@@ -56,7 +80,7 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     actions.setOnlyStarred(false);
     actions.setSelectedCategoryId(filter?.categoryId ?? null);
     actions.setSelectedAppId(filter?.appId ?? null);
-    setTab('index');
+    switchTab('index');
   };
 
   return (
@@ -119,9 +143,31 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
 
       {/* Main content area */}
       <main
-        className="mx-auto w-full max-w-2xl flex-1"
+        className="bento-page-stage mx-auto w-full max-w-2xl flex-1"
         style={{ paddingBottom: 'calc(56px + var(--hv-safe-bottom))' }}
       >
+        <div
+          className={
+            pageAnim
+              ? pageAnim.dir === 'from-right'
+                ? pageAnim.nonce % 2 === 0
+                  ? 'bento-page-from-right'
+                  : 'bento-page-from-right-alt'
+                : pageAnim.nonce % 2 === 0
+                  ? 'bento-page-from-left'
+                  : 'bento-page-from-left-alt'
+              : ''
+          }
+          onAnimationEnd={(e) => {
+            if (e.target === e.currentTarget) {
+              setPageAnim(null);
+              if (pageAnimTimerRef.current) {
+                clearTimeout(pageAnimTimerRef.current);
+                pageAnimTimerRef.current = null;
+              }
+            }
+          }}
+        >
         {tab === 'dashboard' && (
           <DashboardView
             controller={controller}
@@ -308,6 +354,7 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
             </section>
           </div>
         )}
+        </div>
       </main>
 
       {/* Solid 3-slot bottom tab bar */}
@@ -333,7 +380,7 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
               <button
                 key={id}
                 type="button"
-                onClick={() => setTab(id)}
+                onClick={() => switchTab(id)}
                 className="relative flex flex-col items-center justify-center gap-1 text-[12px] font-medium transition-colors"
                 style={{
                   color: active ? 'var(--bento-text)' : 'var(--bento-text-muted)',
