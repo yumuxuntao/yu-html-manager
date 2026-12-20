@@ -117,9 +117,11 @@ object HtmlUrlFetcher {
         "g.co",
         "bard.google.com",
         "claude.ai",
+        "claude.site",
         "claudeusercontent.com",
         "chatgpt.com",
         "chat.openai.com",
+        "oaiusercontent.com",
         "chat.deepseek.com",
         "kimi.moonshot.cn",
         "kimi.com",
@@ -127,6 +129,9 @@ object HtmlUrlFetcher {
         "tongyi.aliyun.com",
         "qianwen.com",
         "yuanbao.tencent.com",
+        "yb.tencent.com",
+        "yuanbao.qq.com",
+        "hunyuan.tencent.com",
         "yiyan.baidu.com",
         "poe.com",
         "perplexity.ai",
@@ -141,7 +146,9 @@ object HtmlUrlFetcher {
     private val ARTIFACT_IFRAME_HOST_HINTS = listOf(
         "scf.usercontent.goog",
         "usercontent.goog",
+        "frame.claudeusercontent.com",
         "claudeusercontent.com",
+        "web-sandbox.oaiusercontent.com",
         "oaiusercontent.com",
         "cdpn.io",
         "csb.app",
@@ -777,31 +784,47 @@ object HtmlUrlFetcher {
     }
 
     /**
-     * Ensures extracted HTML is genuine user content and NOT Gemini's own outer Angular/Wiz shell
-     * or interstitial warning dialog ("此应用是由其他用户创建的" / "This app was created by another user").
+     * Universal anti-bot / AI warning interstitial detector (safe for BOTH AI and non-AI pages).
      */
+    private fun isChallengeOrInterstitial(html: String): Boolean {
+        return html.contains("此应用是由其他用户创建的") ||
+            html.contains("This app was created by another user", ignoreCase = true) ||
+            html.contains("应用可能不安全") ||
+            html.contains("Apps may not be safe", ignoreCase = true) ||
+            html.contains("This artifact was created by a user", ignoreCase = true) ||
+            html.contains("Anthropic does not endorse", ignoreCase = true) ||
+            html.contains("cf-challenge") ||
+            html.contains("challenge-platform") ||
+            html.contains("Checking if the site connection is secure", ignoreCase = true)
+    }
+
+    /**
+     * Strict AI host outer SPA shell detector (used ONLY for AI/artifact extraction so normal
+     * Next.js / Remix / React Router websites can still be snapshotted cleanly).
+     */
+    private fun isAiWarningOrShell(html: String): Boolean {
+        return isChallengeOrInterstitial(html) ||
+            html.contains("AF_initDataCallback") ||
+            html.contains("WIZ_global_data") ||
+            html.contains("boq_assistant-bard-web-server") ||
+            html.contains("id=\"__NEXT_DATA__\"") ||
+            html.contains("self.__next_f.push(") ||
+            html.contains("__reactRouterContext") ||
+            html.contains("__remixContext")
+    }
+
     private fun isCleanUserHtmlDocument(html: String): Boolean {
         if (html.length < 100) return false
-        if (isGeminiWarningOrShell(html)) return false
+        if (isAiWarningOrShell(html)) return false
         val lower = html.lowercase()
         return lower.contains("<!doctype html") ||
             (lower.contains("<html") && lower.contains("</html>")) ||
             (lower.contains("<svg") && lower.contains("</svg>"))
     }
 
-    private fun isGeminiWarningOrShell(html: String): Boolean {
-        return html.contains("此应用是由其他用户创建的") ||
-            html.contains("This app was created by another user", ignoreCase = true) ||
-            html.contains("应用可能不安全") ||
-            html.contains("Apps may not be safe", ignoreCase = true) ||
-            html.contains("AF_initDataCallback") ||
-            html.contains("WIZ_global_data") ||
-            html.contains("boq_assistant-bard-web-server")
-    }
-
     private fun isSubstantialArtifactHtml(html: String): Boolean {
         if (!looksLikeUsableHtml(html)) return false
-        if (isGeminiWarningOrShell(html)) return false
+        if (isAiWarningOrShell(html)) return false
         val lower = html.lowercase()
         if (lower.contains("<svg") || lower.contains("<canvas") || lower.contains("<table")) {
             return true
@@ -829,6 +852,19 @@ object HtmlUrlFetcher {
             val fromAf = extractFromAfInitDataCallbacks(rawBody)
             if (fromAf != null && isCleanUserHtmlDocument(fromAf)) {
                 best = fromAf
+            }
+        }
+
+        // 1b. Direct Next.js (__NEXT_DATA__ / __next_f), React Router / Remix (ChatGPT), and SPA initial state scan
+        if (rawBody.contains("__NEXT_DATA__") ||
+            rawBody.contains("__next_f.push") ||
+            rawBody.contains("streamController.enqueue") ||
+            rawBody.contains("__remixContext") ||
+            rawBody.contains("__INITIAL_STATE__")
+        ) {
+            val fromSsr = extractFromNextAndRouterScripts(rawBody)
+            if (fromSsr != null && isCleanUserHtmlDocument(fromSsr) && fromSsr.length > (best?.length ?: 120)) {
+                best = fromSsr
             }
         }
 
@@ -911,6 +947,182 @@ object HtmlUrlFetcher {
                 best = candidate
             }
         }
+        return best
+    }
+
+    /**
+     * Fast Stage-1 SSR payload extractor for:
+     * - Claude (`__NEXT_DATA__` and Next.js App Router `self.__next_f.push([1, "..."])` streams)
+     * - ChatGPT (`window.__reactRouterContext.streamController.enqueue("...")` and `__remixContext`)
+     * - Tencent Yuanbao (`window.__INITIAL_STATE__ = {...}`)
+     */
+    private fun extractFromNextAndRouterScripts(rawBody: String): String? {
+        var best: String? = null
+
+        fun consider(candidate: String?) {
+            if (candidate != null && isCleanUserHtmlDocument(candidate) && candidate.length > (best?.length ?: 120)) {
+                best = candidate
+            }
+        }
+
+        // A. <script id="__NEXT_DATA__" ...>{...}</script>
+        val nextDataAttr = Regex("id\\s*=\\s*[\"']__NEXT_DATA__[\"']", RegexOption.IGNORE_CASE).find(rawBody)
+        if (nextDataAttr != null) {
+            val gt = rawBody.indexOf('>', nextDataAttr.range.last)
+            val end = if (gt > 0) rawBody.indexOf("</script>", gt, ignoreCase = true) else -1
+            if (gt > 0 && end > gt + 20 && end - gt < 4 * 1024 * 1024) {
+                val json = rawBody.substring(gt + 1, end).trim()
+                if (json.startsWith("{")) {
+                    val parsed = try { JSONTokener(json).nextValue() } catch (_: Exception) { null }
+                    consider(unwrapJsonEmbeddedHtml(parsed, depth = 0))
+                }
+            }
+        }
+
+        // B. Next.js RSC flight chunks: self.__next_f.push([1, "..."]) (incl. T-prefixed raw multiline HTML chunks)
+        if (rawBody.contains("__next_f.push(")) {
+            val rscCombined = StringBuilder()
+            var searchFrom = 0
+            var chunks = 0
+            while (chunks < 160) {
+                val idx = rawBody.indexOf("__next_f.push(", searchFrom)
+                if (idx < 0) break
+                chunks++
+                val startArr = idx + "__next_f.push(".length
+                searchFrom = startArr
+                val scriptEnd = rawBody.indexOf("</script>", startArr, ignoreCase = true)
+                val limitEnd = if (scriptEnd > startArr) scriptEnd else minOf(rawBody.length, startArr + 512_000)
+                if (limitEnd - startArr < 8 || limitEnd - startArr > 4 * 1024 * 1024) continue
+                val parsed = try {
+                    JSONTokener(rawBody.substring(startArr, limitEnd)).nextValue() as? JSONArray
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                if (parsed.length() >= 2 && parsed.optInt(0, -1) == 1) {
+                    val chunkStr = parsed.optString(1, "")
+                    if (chunkStr.isNotEmpty() && rscCombined.length + chunkStr.length <= 4 * 1024 * 1024) {
+                        rscCombined.append(chunkStr)
+                    }
+                }
+            }
+            if (rscCombined.length >= 120) {
+                val combinedStr = rscCombined.toString()
+                consider(unwrapJsonEmbeddedHtml(combinedStr, depth = 0))
+                // Scan RSC text records: `<hexId>:T<hexLen>,<rawPayload>` (used by Claude App Router for large artifacts)
+                val rscTextRe = Regex("(?:^|\\n)[0-9a-fA-F]{1,8}:T([0-9a-fA-F]{2,8}),")
+                for (m in rscTextRe.findAll(combinedStr)) {
+                    val byteLen = m.groupValues[1].toIntOrNull(16) ?: continue
+                    if (byteLen < 100 || byteLen > 4 * 1024 * 1024) continue
+                    val startPos = m.range.last + 1
+                    if (startPos >= combinedStr.length) continue
+                    val approxEnd = minOf(combinedStr.length, startPos + byteLen)
+                    val slice = combinedStr.substring(startPos, approxEnd)
+                    val trimmedSlice = slice.trimStart()
+                    val low = trimmedSlice.lowercase()
+                    if (low.startsWith("<!doctype html") || low.startsWith("<html")) {
+                        val closeIdx = low.lastIndexOf("</html>")
+                        if (closeIdx > 0) {
+                            consider(trimmedSlice.substring(0, closeIdx + 7))
+                        }
+                    } else if (low.startsWith("<svg")) {
+                        val closeIdx = low.lastIndexOf("</svg>")
+                        if (closeIdx > 0) {
+                            consider(trimmedSlice.substring(0, closeIdx + 6))
+                        }
+                    } else {
+                        consider(unwrapJsonEmbeddedHtml(slice, depth = 0))
+                    }
+                }
+                for (line in combinedStr.lineSequence()) {
+                    val colon = line.indexOf(':')
+                    if (colon in 1..16 && colon + 1 < line.length) {
+                        val payload = line.substring(colon + 1).trim()
+                        if (payload.length >= 120 && (payload.startsWith("[") || payload.startsWith("{") || payload.startsWith("\""))) {
+                            val parsed = try { JSONTokener(payload).nextValue() } catch (_: Exception) { null }
+                            consider(unwrapJsonEmbeddedHtml(parsed, depth = 0))
+                        }
+                    }
+                }
+            }
+        }
+
+        // C. ChatGPT React Router v7 stream: concatenate multi-chunk streamController.enqueue("...") + parse lines
+        if (rawBody.contains("streamController.enqueue(")) {
+            val enqueueCombined = StringBuilder()
+            var searchFrom = 0
+            var calls = 0
+            while (calls < 160) {
+                val idx = rawBody.indexOf("streamController.enqueue(", searchFrom)
+                if (idx < 0) break
+                calls++
+                var p = idx + "streamController.enqueue(".length
+                while (p < rawBody.length && rawBody[p].isWhitespace()) p++
+                searchFrom = p + 1
+                if (p >= rawBody.length || (rawBody[p] != '"' && rawBody[p] != '\'')) continue
+                val q = rawBody[p]
+                val endQ = findStringLiteralEnd(rawBody, p, q)
+                if (endQ <= p || endQ - p > 4 * 1024 * 1024) continue
+                val decoded = decodeJsOrJsonStringLiteral(rawBody.substring(p, endQ + 1), q) ?: continue
+                if (enqueueCombined.length + decoded.length <= 4 * 1024 * 1024) {
+                    enqueueCombined.append(decoded)
+                }
+                consider(unwrapJsonEmbeddedHtml(decoded, depth = 0))
+            }
+            if (enqueueCombined.length >= 120) {
+                val fullStream = enqueueCombined.toString()
+                consider(unwrapJsonEmbeddedHtml(fullStream, depth = 0))
+                for (line in fullStream.lineSequence()) {
+                    val trimmedLine = line.trim()
+                    if (trimmedLine.length < 120) continue
+                    val startIdx = trimmedLine.indexOfFirst { it == '[' || it == '{' }
+                    if (startIdx >= 0 && startIdx <= 16) {
+                        val parsed = try { JSONTokener(trimmedLine.substring(startIdx)).nextValue() } catch (_: Exception) { null }
+                        consider(unwrapJsonEmbeddedHtml(parsed, depth = 0))
+                    }
+                }
+            }
+        }
+
+        // D. window.__INITIAL_STATE__ / window.__remixContext inline JSON objects (handles guard checks & JSON.parse("..."))
+        for (marker in listOf("window.__INITIAL_STATE__", "window.__remixContext")) {
+            var searchFrom = 0
+            var attempts = 0
+            while (attempts < 8) {
+                val idx = rawBody.indexOf(marker, searchFrom)
+                if (idx < 0) break
+                attempts++
+                searchFrom = idx + marker.length
+                var p = searchFrom
+                while (p < rawBody.length && rawBody[p].isWhitespace()) p++
+                if (p >= rawBody.length || rawBody[p] != '=' || (p + 1 < rawBody.length && rawBody[p + 1] == '=')) {
+                    continue
+                }
+                p++
+                while (p < rawBody.length && rawBody[p].isWhitespace()) p++
+                val scriptEnd = rawBody.indexOf("</script>", p, ignoreCase = true)
+                val blockEnd = if (scriptEnd > p) scriptEnd else minOf(rawBody.length, p + 1_048_576)
+                if (p >= blockEnd || blockEnd - p > 4 * 1024 * 1024) continue
+
+                if (rawBody.regionMatches(p, "JSON.parse(", 0, 11)) {
+                    var qs = p + 11
+                    while (qs < blockEnd && rawBody[qs].isWhitespace()) qs++
+                    if (qs < blockEnd && (rawBody[qs] == '"' || rawBody[qs] == '\'')) {
+                        val q = rawBody[qs]
+                        val qe = findStringLiteralEnd(rawBody, qs, q)
+                        if (qe > qs && qe < blockEnd) {
+                            val decoded = decodeJsOrJsonStringLiteral(rawBody.substring(qs, qe + 1), q)
+                            if (decoded != null) {
+                                consider(unwrapJsonEmbeddedHtml(decoded, depth = 0))
+                            }
+                        }
+                    }
+                } else if (rawBody[p] == '{' || rawBody[p] == '[') {
+                    val parsed = try { JSONTokener(rawBody.substring(p, blockEnd)).nextValue() } catch (_: Exception) { null }
+                    consider(unwrapJsonEmbeddedHtml(parsed, depth = 0))
+                }
+            }
+        }
+
         return best
     }
 
@@ -1010,33 +1222,51 @@ object HtmlUrlFetcher {
     }
 
     /**
-     * Recursively unwraps JSON-in-JSON strings (e.g. Gemini AF_initDataCallback / wrb.fr) and
-     * Markdown ```html fences strictly via JSONTokener — never corrupting valid JS escapes.
+     * Recursively unwraps JSON-in-JSON strings (e.g. Gemini AF_initDataCallback / wrb.fr,
+     * ChatGPT 5000-entry turbo-stream arrays, Claude RSC, Yuanbao JSON) and Markdown ```html
+     * fences strictly via JSONTokener — using a 25k node-visit budget instead of a tiny array cap.
      */
-    private fun unwrapJsonEmbeddedHtml(value: Any?, depth: Int): String? {
-        if (depth > 14 || value == null) return null
+    private fun unwrapJsonEmbeddedHtml(
+        value: Any?,
+        depth: Int,
+        budget: IntArray = intArrayOf(25_000)
+    ): String? {
+        if (depth > 14 || value == null || budget[0] <= 0) return null
+        budget[0]--
         when (value) {
             is String -> {
                 val trimmed = value.trim()
                 if (trimmed.length < 100) return null
                 val lower = trimmed.lowercase()
-                if ((lower.startsWith("<!doctype html") || lower.startsWith("<html")) && lower.contains("</html>")) {
+                if (((lower.startsWith("<!doctype html") || lower.startsWith("<html")) && lower.contains("</html>")) ||
+                    (lower.startsWith("<svg") && lower.contains("</svg>"))
+                ) {
                     return trimmed
                 }
-                val fencedMatch = Regex("```(?:html|htm|xhtml|svg)?\\s*\\r?\\n([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
-                    .find(trimmed)
-                if (fencedMatch != null) {
-                    val inner = fencedMatch.groupValues[1].trim()
-                    val innerLow = inner.lowercase()
-                    if ((innerLow.startsWith("<!doctype html") || innerLow.startsWith("<html") || innerLow.startsWith("<svg")) &&
-                        (innerLow.contains("</html>") || innerLow.contains("</svg>"))
-                    ) {
-                        return inner
+                // Match ALL fenced blocks in order to preserve fence pairing across preceding ```python/```css/```js blocks
+                if (trimmed.contains("```")) {
+                    val fencedRegex = Regex("```([a-zA-Z0-9_+-]*)[ \\t]*\\r?\\n([\\s\\S]*?)```")
+                    var bestFenced: String? = null
+                    for (m in fencedRegex.findAll(trimmed)) {
+                        val lang = m.groupValues[1].trim().lowercase()
+                        if (lang.isNotEmpty() && lang != "html" && lang != "htm" && lang != "xhtml" && lang != "svg") {
+                            continue
+                        }
+                        val inner = m.groupValues[2].trim()
+                        val innerLow = inner.lowercase()
+                        val isFullDoc = (innerLow.startsWith("<!doctype html") || innerLow.startsWith("<html")) && innerLow.contains("</html>")
+                        val isFullSvg = innerLow.startsWith("<svg") && innerLow.contains("</svg>")
+                        if ((isFullDoc || isFullSvg) && isCleanUserHtmlDocument(inner) && inner.length >= (bestFenced?.length ?: 100)) {
+                            bestFenced = inner
+                        }
+                    }
+                    if (bestFenced != null) {
+                        return bestFenced
                     }
                 }
                 if ((trimmed.startsWith("[") || trimmed.startsWith("{") || trimmed.startsWith("\"")) &&
                     trimmed.length < 4 * 1024 * 1024 &&
-                    (lower.contains("doctype html") || lower.contains("<html") || lower.contains("u003c") || lower.contains("x3c"))
+                    (lower.contains("doctype html") || lower.contains("<html") || lower.contains("<svg") || lower.contains("u003c") || lower.contains("x3c"))
                 ) {
                     val parsed = try {
                         JSONTokener(trimmed).nextValue()
@@ -1044,7 +1274,7 @@ object HtmlUrlFetcher {
                         null
                     }
                     if (parsed != null && parsed != value) {
-                        return unwrapJsonEmbeddedHtml(parsed, depth + 1)
+                        return unwrapJsonEmbeddedHtml(parsed, depth + 1, budget)
                     }
                 }
                 return null
@@ -1052,10 +1282,14 @@ object HtmlUrlFetcher {
 
             is JSONArray -> {
                 var best: String? = null
-                val limit = minOf(value.length(), 200)
+                val limit = minOf(value.length(), 8_000)
                 for (i in 0 until limit) {
-                    val found = unwrapJsonEmbeddedHtml(value.opt(i), depth + 1)
-                    if (found != null && found.length > (best?.length ?: 0)) {
+                    if (budget[0] <= 0) break
+                    val elem = value.opt(i) ?: continue
+                    if (elem is String && elem.length < 100) continue
+                    if (elem is Number || elem is Boolean) continue
+                    val found = unwrapJsonEmbeddedHtml(elem, depth + 1, budget)
+                    if (found != null && found.length >= (best?.length ?: 0)) {
                         best = found
                     }
                 }
@@ -1066,10 +1300,13 @@ object HtmlUrlFetcher {
                 var best: String? = null
                 val keys = value.keys()
                 var count = 0
-                while (keys.hasNext() && count < 80) {
+                while (keys.hasNext() && count < 400 && budget[0] > 0) {
                     count++
-                    val found = unwrapJsonEmbeddedHtml(value.opt(keys.next()), depth + 1)
-                    if (found != null && found.length > (best?.length ?: 0)) {
+                    val elem = value.opt(keys.next()) ?: continue
+                    if (elem is String && elem.length < 100) continue
+                    if (elem is Number || elem is Boolean) continue
+                    val found = unwrapJsonEmbeddedHtml(elem, depth + 1, budget)
+                    if (found != null && found.length >= (best?.length ?: 0)) {
                         best = found
                     }
                 }
@@ -1194,7 +1431,7 @@ object HtmlUrlFetcher {
                 return@post
             }
 
-            fun tryResolveWithFallbacks(loginWallDetected: Boolean) {
+            fun tryResolveWithFallbacks(loginWallDetected: Boolean, challengeWallDetected: Boolean = false) {
                 if (localFinished.get() || !isJobActive(job) || !fallbackStarted.compareAndSet(false, true)) return
                 val hookBest = capturedByHook.get()
                 if (hookBest != null && isCleanUserHtmlDocument(hookBest.html)) {
@@ -1260,13 +1497,23 @@ object HtmlUrlFetcher {
                         return@execute
                     }
 
+                    if (challengeWallDetected) {
+                        finishBranchError("该分享链接受站点人机验证限制，无法自动抓取。可在原应用中复制 HTML 代码后一键粘贴导入。")
+                        return@execute
+                    }
+
                     if (loginWallDetected) {
                         finishBranchError("该链接需要登录才能访问。请在原应用开启「公开分享」再试，或直接复制 HTML 代码粘贴导入。")
                         return@execute
                     }
 
                     val snap = latestSnapshot.get()
-                    if (snap != null && looksLikeUsableHtml(snap.html) && !isGeminiWarningOrShell(snap.html)) {
+                    val snapBlocked = if (isAiHost) {
+                        snap != null && isAiWarningOrShell(snap.html)
+                    } else {
+                        snap != null && isChallengeOrInterstitial(snap.html)
+                    }
+                    if (snap != null && looksLikeUsableHtml(snap.html) && !snapBlocked) {
                         finishBranchSuccess(snap)
                         return@execute
                     }
@@ -1451,7 +1698,7 @@ object HtmlUrlFetcher {
                                 when (status) {
                                     "hook-html", "srcdoc", "blob-html", "same-origin-iframe", "code-html" -> {
                                         val extracted = obj.optString("html")
-                                        if (extracted.isNotBlank() && !isGeminiWarningOrShell(extracted)) {
+                                        if (extracted.isNotBlank() && !isAiWarningOrShell(extracted)) {
                                             finishBranchSuccess(
                                                 FetchResult(
                                                     html = extracted,
@@ -1521,11 +1768,17 @@ object HtmlUrlFetcher {
                                         return@evaluateJavascript
                                     }
 
+                                    "challenge-wall" -> {
+                                        tryResolveWithFallbacks(loginWallDetected = false, challengeWallDetected = true)
+                                        return@evaluateJavascript
+                                    }
+
                                     "snapshot" -> {
                                         val html = obj.optString("html")
                                         val textLen = obj.optInt("textLen", 0)
                                         val isAiHost = obj.optBoolean("isAiHost", false)
-                                        if (html.isNotBlank() && !isGeminiWarningOrShell(html)) {
+                                        val blocked = if (isAiHost) isAiWarningOrShell(html) else isChallengeOrInterstitial(html)
+                                        if (html.isNotBlank() && !blocked) {
                                             latestSnapshot.set(
                                                 FetchResult(
                                                     html = ensureBaseHref(html, finalUrl),
@@ -1730,9 +1983,9 @@ object HtmlUrlFetcher {
 
           var hostNow = String(location.hostname || '').toLowerCase();
           var aiHosts = [
-            'gemini.google.com','g.co','bard.google.com','claude.ai','chatgpt.com',
-            'chat.openai.com','chat.deepseek.com','kimi.moonshot.cn','kimi.com',
-            'doubao.com','tongyi.aliyun.com','qianwen.com','yuanbao.tencent.com',
+            'gemini.google.com','g.co','bard.google.com','claude.ai','claude.site','claudeusercontent.com',
+            'chatgpt.com','chat.openai.com','oaiusercontent.com','chat.deepseek.com','kimi.moonshot.cn','kimi.com',
+            'doubao.com','tongyi.aliyun.com','qianwen.com','yuanbao.tencent.com','yb.tencent.com','yuanbao.qq.com','hunyuan.tencent.com',
             'yiyan.baidu.com','poe.com','perplexity.ai','codepen.io','jsfiddle.net',
             'stackblitz.com','codesandbox.io','v0.dev','bolt.new'
           ];
@@ -1742,8 +1995,16 @@ object HtmlUrlFetcher {
             return s.indexOf('AF_initDataCallback') !== -1 ||
               s.indexOf('WIZ_global_data') !== -1 ||
               s.indexOf('boq_assistant-bard-web-server') !== -1 ||
+              s.indexOf('id="__NEXT_DATA__"') !== -1 ||
+              s.indexOf('self.__next_f.push(') !== -1 ||
+              s.indexOf('__reactRouterContext') !== -1 ||
+              s.indexOf('__remixContext') !== -1 ||
+              s.indexOf('cf-challenge') !== -1 ||
+              s.indexOf('challenge-platform') !== -1 ||
               s.indexOf('此应用是由其他用户创建的') !== -1 ||
               s.indexOf('This app was created by another user') !== -1 ||
+              s.indexOf('This artifact was created by a user') !== -1 ||
+              s.indexOf('Anthropic does not endorse') !== -1 ||
               s.indexOf('应用可能不安全') !== -1 ||
               s.indexOf('Apps may not be safe') !== -1;
           }
@@ -1774,57 +2035,98 @@ object HtmlUrlFetcher {
             } catch (_) {}
           }
 
-          function unwrapFenced(str) {
-            var m = /```(?:html|htm|xhtml|svg)?\s*\r?\n([\s\S]*?)```/i.exec(str);
-            return m && m[1] ? m[1].trim() : null;
+          function findBestFencedHtml(str) {
+            if (str.indexOf('```') === -1) return null;
+            var re = /```([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)```/g;
+            var best = null;
+            var m;
+            while ((m = re.exec(str)) !== null) {
+              var lang = String(m[1] || '').trim().toLowerCase();
+              if (lang && lang !== 'html' && lang !== 'htm' && lang !== 'xhtml' && lang !== 'svg') continue;
+              var inner = m[2] ? m[2].trim() : '';
+              if (inner.length >= 120 && isStandaloneHtml(inner) && (!best || inner.length >= best.length)) {
+                best = inner;
+              }
+            }
+            return best;
           }
 
-          function scanValue(val, kind, depth) {
-            if (depth > 16 || val == null) return;
+          function scanValueBest(val, depth, state) {
+            if (depth > 16 || val == null || state.budget <= 0) return;
+            state.budget--;
             if (typeof val === 'string') {
               if (val.length < 120) return;
               if (isStandaloneHtml(val)) {
-                report(val, kind);
+                var t = val.trim();
+                if (!state.best || t.length >= state.best.length) state.best = t;
                 return;
               }
-              var fenced = unwrapFenced(val);
-              if (fenced && isStandaloneHtml(fenced)) {
-                report(fenced, kind);
+              var fenced = findBestFencedHtml(val);
+              if (fenced) {
+                if (!state.best || fenced.length >= state.best.length) state.best = fenced;
                 return;
               }
               if ((val.charAt(0) === '[' || val.charAt(0) === '{' || val.charAt(0) === '"') &&
                   val.length < 4000000 &&
-                  (/doctype\s+html|<html|u003c!doctype|u003chtml/i.test(val))) {
+                  (/doctype\s+html|<html|<svg|u003c!doctype|u003chtml|u003csvg/i.test(val))) {
                 try {
-                  scanValue(JSON.parse(val), kind, depth + 1);
+                  scanValueBest(JSON.parse(val), depth + 1, state);
                 } catch (_) {}
               }
               return;
             }
             if (Array.isArray(val)) {
-              for (var i = 0; i < val.length && i < 200; i++) scanValue(val[i], kind, depth + 1);
+              for (var i = 0; i < val.length && i < 8000 && state.budget > 0; i++) {
+                var el = val[i];
+                if (el == null || typeof el === 'number' || typeof el === 'boolean') continue;
+                if (typeof el === 'string' && el.length < 120) continue;
+                scanValueBest(el, depth + 1, state);
+              }
               return;
             }
             if (typeof val === 'object') {
               var keys = Object.keys(val);
-              for (var j = 0; j < keys.length && j < 80; j++) {
-                try { scanValue(val[keys[j]], kind, depth + 1); } catch (_) {}
+              for (var j = 0; j < keys.length && j < 400 && state.budget > 0; j++) {
+                try {
+                  var prop = val[keys[j]];
+                  if (prop == null || typeof prop === 'number' || typeof prop === 'boolean') continue;
+                  if (typeof prop === 'string' && prop.length < 120) continue;
+                  scanValueBest(prop, depth + 1, state);
+                } catch (_) {}
               }
             }
           }
 
+          function scanValue(val, kind, depth) {
+            var state = { best: null, budget: 25000 };
+            scanValueBest(val, depth || 0, state);
+            if (state.best) report(state.best, kind);
+          }
+
           function scanRawNetworkText(text, kind) {
             if (typeof text !== 'string' || text.length < 160 || text.length > 6000000) return;
-            if (!(/doctype\s+html|<html|u003c!doctype|u003chtml/i.test(text))) return;
-            var cleaned = text.replace(/^\)\]\}'\s*/, '');
+            if (!(/doctype\s+html|<html|<svg|u003c!doctype|u003chtml|u003csvg/i.test(text))) return;
+            var cleaned = text.replace(/^\)\]\}'\s*/, '').trim();
+            var state = { best: null, budget: 25000 };
+            // 1. Try whole-document JSON parse first (handles standard & multi-line JSON from Yuanbao, ChatGPT, Claude)
+            if (cleaned.charAt(0) === '{' || cleaned.charAt(0) === '[') {
+              try {
+                scanValueBest(JSON.parse(cleaned), 0, state);
+                if (state.best) report(state.best, kind);
+                return;
+              } catch (_) {}
+            }
+            // 2. Fallback: line-by-line JSON & SSE `data: {...}` streams (Gemini batchexecute / streaming APIs)
             var lines = cleaned.split(/\r?\n/);
-            for (var i = 0; i < lines.length; i++) {
+            for (var i = 0; i < lines.length && state.budget > 0; i++) {
               var line = lines[i].trim();
+              if (line.indexOf('data:') === 0) line = line.slice(5).trim();
               if (line.length < 120) continue;
               if (line.charAt(0) === '[' || line.charAt(0) === '{') {
-                try { scanValue(JSON.parse(line), kind, 0); } catch (_) {}
+                try { scanValueBest(JSON.parse(line), 0, state); } catch (_) {}
               }
             }
+            if (state.best) report(state.best, kind);
           }
 
           // 1. Hook Window.prototype.postMessage & MessagePort.prototype.postMessage
@@ -1912,7 +2214,7 @@ object HtmlUrlFetcher {
                 return origFetch.apply(this, arguments).then(function(resp) {
                   try {
                     var ct = (resp.headers && resp.headers.get('content-type')) || '';
-                    if (/json|text|javascript/i.test(ct)) {
+                    if (!ct || /json|text|javascript|event-stream/i.test(ct)) {
                       resp.clone().text().then(function(t) { scanRawNetworkText(t, 'xhr'); }).catch(function(){});
                     }
                   } catch (_) {}
@@ -2027,10 +2329,41 @@ object HtmlUrlFetcher {
             } catch (_) {}
           }
 
-          // 6. Main frame on AI hosts: zero-delay MutationObserver auto-clicker for Gemini warning dialog
+          // 6. Main frame on AI hosts: zero-delay MutationObserver auto-clicker with strict per-platform rules
+          //    (never clicks "打开应用" on Yuanbao banners or triggers external Universal Link redirects)
           if (!isSubframe && isAiHost) {
             try {
-              var continueRe = /^(?:继续|Continue|Proceed|打开应用|Open app|Run|运行|続行|계속|Continuer|Weiter)$/i;
+              var interstitialRules = [
+                {
+                  check: function(t) {
+                    return t.indexOf('此应用是由其他用户创建的') !== -1 ||
+                      t.indexOf('This app was created by another user') !== -1 ||
+                      t.indexOf('应用可能不安全') !== -1 ||
+                      t.indexOf('Apps may not be safe') !== -1;
+                  },
+                  btnRe: /^(?:继续|Continue|Proceed|打开应用|Open app|Run|运行|続行|계속|Continuer|Weiter)$/i
+                },
+                {
+                  check: function(t) {
+                    return t.indexOf('This artifact was created by a user') !== -1 ||
+                      t.indexOf('Anthropic does not endorse') !== -1 ||
+                      t.indexOf('not created by Anthropic') !== -1;
+                  },
+                  btnRe: /^(?:Continue|Proceed|Continue to artifact|View artifact|Open artifact|Accept & continue)$/i
+                },
+                {
+                  check: function(t) {
+                    return t.indexOf('在元宝中打开') !== -1 || t.indexOf('打开腾讯元宝') !== -1;
+                  },
+                  btnRe: /^(?:留在网页|网页版查看|继续浏览|继续访问|继续查看)$/i
+                },
+                {
+                  check: function(t) {
+                    return t.indexOf('Stay logged out') !== -1 || t.indexOf('保持注销状态') !== -1;
+                  },
+                  btnRe: /^(?:Stay logged out|保持注销状态)$/i
+                }
+              ];
               var clickTimer = null;
               var autoObserver = null;
 
@@ -2065,12 +2398,14 @@ object HtmlUrlFetcher {
                 }
                 if (!document.body) return;
                 var bodyTxt = document.body.innerText || '';
-                var hasWarn =
-                  bodyTxt.indexOf('此应用是由其他用户创建的') !== -1 ||
-                  bodyTxt.indexOf('This app was created by another user') !== -1 ||
-                  bodyTxt.indexOf('应用可能不安全') !== -1 ||
-                  bodyTxt.indexOf('Apps may not be safe') !== -1;
-                if (!hasWarn) return;
+                var matchedRule = null;
+                for (var r = 0; r < interstitialRules.length; r++) {
+                  if (interstitialRules[r].check(bodyTxt)) {
+                    matchedRule = interstitialRules[r];
+                    break;
+                  }
+                }
+                if (!matchedRule) return;
 
                 var nowTs = Date.now();
                 var lastTs = Number(window.__hvLastContinueTs || 0);
@@ -2084,7 +2419,7 @@ object HtmlUrlFetcher {
                   if (el.offsetWidth <= 0 && el.offsetHeight <= 0) continue;
                   var txt = String(el.innerText || el.textContent || '').trim();
                   var aria = String(el.getAttribute('aria-label') || '').trim();
-                  if (continueRe.test(txt) || continueRe.test(aria)) {
+                  if (matchedRule.btnRe.test(txt) || matchedRule.btnRe.test(aria)) {
                     window.__hvContinueClicks = clicks + 1;
                     window.__hvLastContinueTs = nowTs;
                     fireClick(el);
@@ -2136,18 +2471,32 @@ object HtmlUrlFetcher {
             var skipUrls = Array.isArray(window.__hvSkipUrls) ? window.__hvSkipUrls : [];
             var elapsedMs = Number(window.__hvElapsedMs || 0);
             var aiHosts = [
-              'gemini.google.com','g.co','bard.google.com','claude.ai','chatgpt.com',
-              'chat.openai.com','chat.deepseek.com','kimi.moonshot.cn','kimi.com',
-              'doubao.com','tongyi.aliyun.com','qianwen.com','yuanbao.tencent.com',
+              'gemini.google.com','g.co','bard.google.com','claude.ai','claude.site','claudeusercontent.com',
+              'chatgpt.com','chat.openai.com','oaiusercontent.com','chat.deepseek.com','kimi.moonshot.cn','kimi.com',
+              'doubao.com','tongyi.aliyun.com','qianwen.com','yuanbao.tencent.com','yb.tencent.com','yuanbao.qq.com','hunyuan.tencent.com',
               'yiyan.baidu.com','poe.com','perplexity.ai','codepen.io','jsfiddle.net',
               'stackblitz.com','codesandbox.io','v0.dev','bolt.new'
             ];
             var isAiHost = aiHosts.some(function(h){ return host === h || host.endsWith('.' + h); });
 
+            var bodyTextNow = (document.body && document.body.innerText) ? document.body.innerText : '';
+            var hasCfInterstitial =
+              !!document.querySelector('#challenge-running, #cf-challenge-running, #challenge-stage') ||
+              (/(?:just a moment|请稍候)/i.test(title) &&
+                !!document.documentElement &&
+                (document.documentElement.innerHTML.indexOf('challenge-platform') !== -1 ||
+                  document.documentElement.innerHTML.indexOf('challenges.cloudflare.com') !== -1)) ||
+              (!!document.querySelector('iframe[src*="challenges.cloudflare.com"]') &&
+                bodyTextNow.trim().length < 300 &&
+                !document.querySelector('pre code, iframe[srcdoc], .cm-content'));
+            if (hasCfInterstitial) {
+              return JSON.stringify({ status: 'challenge-wall', finalUrl: href, title: title });
+            }
+
             if (
               host === 'accounts.google.com' ||
               host === 'consent.google.com' ||
-              (isAiHost && /^\/(?:ServiceLogin|signin|login)(?:\/|$)/i.test(pathname))
+              (isAiHost && /^\/(?:ServiceLogin|signin|login|auth\/login)(?:\/|$)/i.test(pathname))
             ) {
               return JSON.stringify({ status: 'login-wall', finalUrl: href, title: title });
             }
@@ -2179,41 +2528,77 @@ object HtmlUrlFetcher {
               try { el.click(); } catch (_) {}
             }
 
-            // Backup check for Gemini / AI third-party app warning modal (throttled with MutationObserver)
-            var bodyTextNow = (document.body && document.body.innerText) ? document.body.innerText : '';
-            var hasInterstitial =
-              bodyTextNow.indexOf('此应用是由其他用户创建的') !== -1 ||
-              bodyTextNow.indexOf('This app was created by another user') !== -1 ||
-              bodyTextNow.indexOf('应用可能不安全') !== -1 ||
-              bodyTextNow.indexOf('Apps may not be safe') !== -1;
-
-            if (hasInterstitial) {
-              var btns = [];
-              collectAll(document, 'button, [role="button"], a[role="button"]', btns);
-              var continueRe = /^(?:继续|Continue|Proceed|打开应用|Open app|Run|运行|続行|계속|Continuer|Weiter)$/i;
-              var continueBtn = null;
-              for (var b = 0; b < btns.length; b++) {
-                var el = btns[b];
-                if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-                if (el.offsetWidth <= 0 && el.offsetHeight <= 0) continue;
-                var txt = String(el.innerText || el.textContent || '').trim();
-                var aria = String(el.getAttribute('aria-label') || '').trim();
-                if (continueRe.test(txt) || continueRe.test(aria)) {
-                  continueBtn = el;
+            // Backup check for AI host warning & soft-wall dialogs (strictly guarded by isAiHost + per-platform rules)
+            if (isAiHost) {
+              var domRules = [
+                {
+                  blocking: true,
+                  check: function(t) {
+                    return t.indexOf('此应用是由其他用户创建的') !== -1 ||
+                      t.indexOf('This app was created by another user') !== -1 ||
+                      t.indexOf('应用可能不安全') !== -1 ||
+                      t.indexOf('Apps may not be safe') !== -1;
+                  },
+                  btnRe: /^(?:继续|Continue|Proceed|打开应用|Open app|Run|运行|続行|계속|Continuer|Weiter)$/i
+                },
+                {
+                  blocking: true,
+                  check: function(t) {
+                    return t.indexOf('This artifact was created by a user') !== -1 ||
+                      t.indexOf('Anthropic does not endorse') !== -1 ||
+                      t.indexOf('not created by Anthropic') !== -1;
+                  },
+                  btnRe: /^(?:Continue|Proceed|Continue to artifact|View artifact|Open artifact|Accept & continue)$/i
+                },
+                {
+                  blocking: false,
+                  check: function(t) {
+                    return t.indexOf('在元宝中打开') !== -1 || t.indexOf('打开腾讯元宝') !== -1;
+                  },
+                  btnRe: /^(?:留在网页|网页版查看|继续浏览|继续访问|继续查看)$/i
+                },
+                {
+                  blocking: false,
+                  check: function(t) {
+                    return t.indexOf('Stay logged out') !== -1 || t.indexOf('保持注销状态') !== -1;
+                  },
+                  btnRe: /^(?:Stay logged out|保持注销状态)$/i
+                }
+              ];
+              var activeRule = null;
+              for (var r = 0; r < domRules.length; r++) {
+                if (domRules[r].check(bodyTextNow)) {
+                  activeRule = domRules[r];
                   break;
                 }
               }
-              if (continueBtn) {
-                var nowTs = Date.now();
-                var clickCount = Number(window.__hvContinueClicks || 0);
-                var lastClickTs = Number(window.__hvLastContinueTs || 0);
-                if (clickCount < 4 && (nowTs - lastClickTs) >= 800) {
-                  window.__hvContinueClicks = clickCount + 1;
-                  window.__hvLastContinueTs = nowTs;
-                  clickEl(continueBtn);
+              if (activeRule) {
+                var btns = [];
+                collectAll(document, 'button, [role="button"], a[role="button"]', btns);
+                var continueBtn = null;
+                for (var b = 0; b < btns.length; b++) {
+                  var el = btns[b];
+                  if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+                  if (el.offsetWidth <= 0 && el.offsetHeight <= 0) continue;
+                  var txt = String(el.innerText || el.textContent || '').trim();
+                  var aria = String(el.getAttribute('aria-label') || '').trim();
+                  if (activeRule.btnRe.test(txt) || activeRule.btnRe.test(aria)) {
+                    continueBtn = el;
+                    break;
+                  }
                 }
-                if (clickCount < 4 || (nowTs - lastClickTs) < 1200) {
-                  return JSON.stringify({ status: 'pending', finalUrl: href, title: title });
+                if (continueBtn) {
+                  var nowTs = Date.now();
+                  var clickCount = Number(window.__hvContinueClicks || 0);
+                  var lastClickTs = Number(window.__hvLastContinueTs || 0);
+                  if (clickCount < 4 && (nowTs - lastClickTs) >= 800) {
+                    window.__hvContinueClicks = clickCount + 1;
+                    window.__hvLastContinueTs = nowTs;
+                    clickEl(continueBtn);
+                  }
+                  if (activeRule.blocking && (clickCount < 4 || (nowTs - lastClickTs) < 1200)) {
+                    return JSON.stringify({ status: 'pending', finalUrl: href, title: title });
+                  }
                 }
               }
             }
@@ -2234,7 +2619,10 @@ object HtmlUrlFetcher {
             }
 
             // Priority 2: visible same-origin iframe or artifact iframe src / blob: / data:
-            var artifactHints = ['scf.usercontent.goog','usercontent.goog','claudeusercontent.com','oaiusercontent.com','cdpn.io','csb.app','stackblitz','webcontainer','sandbox','artifact','preview','canvas'];
+            var artifactHints = ['scf.usercontent.goog','usercontent.goog','frame.claudeusercontent.com','claudeusercontent.com','web-sandbox.oaiusercontent.com','oaiusercontent.com','cdpn.io','csb.app','stackblitz','webcontainer','sandbox','artifact','preview','canvas'];
+            if (isAiHost) {
+              artifactHints.push('myqcloud.com', 'qcloudcdn.com');
+            }
             window.__hvFailedBlobs = window.__hvFailedBlobs || {};
             window.__hvPendingBlobs = window.__hvPendingBlobs || {};
             for (var k = 0; k < iframes.length; k++) {
@@ -2277,36 +2665,85 @@ object HtmlUrlFetcher {
               }
             }
 
-            // Priority 3: On AI share hosts, look for a rendered full HTML/SVG code block
+            // Priority 3: On AI share hosts, look for a rendered COMPLETE HTML/SVG code block (incl. CodeMirror & Monaco editors)
             if (isAiHost) {
-              var codeNodes = [];
-              collectAll(document, 'pre code, code, pre, textarea', codeNodes);
               var bestCode = '';
-              for (var c = 0; c < codeNodes.length; c++) {
-                var txt = (codeNodes[c].value || codeNodes[c].textContent || '').trim();
-                if (txt.length < 80 || txt.length <= bestCode.length) continue;
-                var isFullHtml = /<!doctype\s+html\b/i.test(txt) || (/<html\b/i.test(txt) && /<\/html>/i.test(txt));
-                var isFullSvg = /^<svg\b/i.test(txt) && /<\/svg>\s*$/i.test(txt);
-                if (isFullHtml || isFullSvg) {
+              function considerCodeText(raw) {
+                var txt = String(raw || '').trim();
+                if (txt.length < 80 || txt.length < bestCode.length) return;
+                var isCompleteHtml = (/^<!doctype\s+html\b/i.test(txt) || /^<html\b/i.test(txt)) && /<\/html>/i.test(txt);
+                var isCompleteSvg = /^<svg\b/i.test(txt) && /<\/svg>\s*$/i.test(txt);
+                if (isCompleteHtml || isCompleteSvg) {
                   bestCode = txt;
                 }
               }
+
+              var codeEls = [];
+              collectAll(document, 'pre code, code, textarea', codeEls);
+              for (var c = 0; c < codeEls.length; c++) {
+                considerCodeText(codeEls[c].value != null ? codeEls[c].value : codeEls[c].textContent);
+              }
+              var preEls = [];
+              collectAll(document, 'pre', preEls);
+              for (var pIdx = 0; pIdx < preEls.length; pIdx++) {
+                if (preEls[pIdx].querySelector('code')) continue;
+                considerCodeText(preEls[pIdx].textContent);
+              }
+              var cmEls = [];
+              collectAll(document, '.cm-content', cmEls);
+              for (var cm = 0; cm < cmEls.length; cm++) {
+                var cmLines = cmEls[cm].querySelectorAll('.cm-line');
+                if (cmLines.length > 0) {
+                  var joinedCm = [];
+                  for (var li = 0; li < cmLines.length; li++) joinedCm.push(cmLines[li].textContent || '');
+                  considerCodeText(joinedCm.join('\n'));
+                } else {
+                  considerCodeText(cmEls[cm].textContent);
+                }
+              }
+              var monacoEls = [];
+              collectAll(document, '.monaco-editor .view-lines', monacoEls);
+              for (var mo = 0; mo < monacoEls.length; mo++) {
+                var viewLines = Array.prototype.slice.call(monacoEls[mo].querySelectorAll('.view-line'));
+                viewLines.sort(function(a, b) {
+                  return (parseFloat(a.style && a.style.top) || 0) - (parseFloat(b.style && b.style.top) || 0);
+                });
+                var joinedMo = [];
+                for (var ml = 0; ml < viewLines.length; ml++) {
+                  joinedMo.push(String(viewLines[ml].textContent || '').replace(/\u00A0/g, ' '));
+                }
+                considerCodeText(joinedMo.join('\n'));
+              }
+
               if (bestCode) {
                 return JSON.stringify({ status: 'code-html', html: bestCode, title: title, finalUrl: href });
               }
 
-              // If nothing captured after 2.5s on Gemini/AI share page, try clicking "代码 / Code" toggle tab once
-              if (elapsedMs >= 2500 && !window.__hvClickedCodeTab) {
+              // If nothing captured after 2.2s on Gemini/ChatGPT/Claude/Yuanbao share page, prefer clicking inactive Code tab first, then Preview/Artifact
+              if (elapsedMs >= 2200 && !window.__hvClickedCodeTab) {
                 window.__hvClickedCodeTab = true;
                 var tabBtns = [];
                 collectAll(document, 'button, [role="tab"], [role="button"]', tabBtns);
-                var codeTabRe = /^(?:代码|查看代码|源码|Code|View code|Source)$/i;
+                var codeOnlyRe = /^(?:代码|查看代码|展开代码|源码|Code|View code|Source)$/i;
+                var previewFallbackRe = /^(?:预览|运行|Preview|View artifact|Open artifact)$/i;
+                var pickedCodeBtn = null;
+                var pickedPreviewBtn = null;
                 for (var t = 0; t < tabBtns.length; t++) {
-                  var label = String(tabBtns[t].innerText || tabBtns[t].textContent || tabBtns[t].getAttribute('aria-label') || '').trim();
-                  if (codeTabRe.test(label)) {
-                    clickEl(tabBtns[t]);
-                    break;
+                  var tb = tabBtns[t];
+                  if (tb.disabled || tb.getAttribute('aria-disabled') === 'true') continue;
+                  if (tb.getAttribute('aria-selected') === 'true' || tb.getAttribute('data-state') === 'active') continue;
+                  if (tb.offsetWidth <= 0 && tb.offsetHeight <= 0) continue;
+                  var label = String(tb.innerText || tb.textContent || tb.getAttribute('aria-label') || '').trim();
+                  if (!pickedCodeBtn && codeOnlyRe.test(label)) {
+                    pickedCodeBtn = tb;
+                  } else if (!pickedPreviewBtn && previewFallbackRe.test(label)) {
+                    pickedPreviewBtn = tb;
                   }
+                }
+                if (pickedCodeBtn) {
+                  clickEl(pickedCodeBtn);
+                } else if (pickedPreviewBtn) {
+                  clickEl(pickedPreviewBtn);
                 }
               }
               return JSON.stringify({ status: 'pending', finalUrl: href, title: title });

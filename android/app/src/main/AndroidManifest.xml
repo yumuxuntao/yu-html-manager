@@ -16,6 +16,7 @@
         <package android:name="com.moonshot.kimichat" />
         <package android:name="com.aliyun.tongyi" />
         <package android:name="com.tencent.hunyuan.app.chat" />
+        <package android:name="com.tencent.yuanbao" />
         <package android:name="com.baidu.newapp" />
         <package android:name="com.poe.android" />
         <package android:name="ai.perplexity.app.android" />

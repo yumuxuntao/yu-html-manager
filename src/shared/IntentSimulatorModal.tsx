@@ -249,7 +249,7 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
           <form onSubmit={handleUrlSubmit} className="space-y-2.5 border-t pt-4" style={{ borderColor: 'var(--hv-border)' }}>
             <label className="flex items-center gap-1.5 text-[14px] font-medium">
               <Globe className="h-4 w-4 opacity-70" />
-              链接导入（支持 Gemini 等分享链接）
+              链接导入（Gemini / 元宝 / GPT / Claude）
             </label>
             <div className="flex gap-2">
               <input
@@ -257,7 +257,7 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
                 inputMode="url"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="粘贴 Gemini 分享链接或网页链接…"
+                placeholder="粘贴 Gemini、元宝、ChatGPT、Claude 分享链接…"
                 className="h-11 min-w-0 flex-1 rounded-xl border px-3.5 text-[14.5px] outline-none"
                 style={{ background: 'var(--hv-bg)', borderColor: 'var(--hv-border)' }}
               />

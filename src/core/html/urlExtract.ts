@@ -1,5 +1,5 @@
 const HTTP_URL_RE = /https?:\/\/[^\s<>"'\u3000-\u303f\uff00-\uffef]+/i;
-const TRAILING_PUNCT_RE = /[.,;)\]>"']+$/;
+const TRAILING_PUNCT_RE = /[.,;)\]}>"'`|~]+$/;
 const RAW_HTML_OR_FENCE_RE =
   /(?:<!doctype\s+html\b|<html[\s>]|<head[\s>]|<body[\s>]|<svg\b|<div\b|<section\b|<article\b|<main\b|<header\b|<footer\b|<table\b|<form\b|<ul\b|<ol\b|<p[\s>]|<h[1-6][\s>]|<a\s+href\s*=|<img\b|<script\b|<style\b|<canvas\b|```(?:html|htm|xhtml|svg)?\s*\r?\n|&lt;!doctype\s+html\b|&lt;html\b|^data:text\/html)/i;
 
@@ -40,10 +40,23 @@ export function inferSourceAppIdFromUrl(url: string): string {
     if (host === 'gemini.google.com' || host.endsWith('.gemini.google.com') || (host === 'g.co' && path.startsWith('/gemini'))) {
       return 'gemini';
     }
-    if (host === 'chatgpt.com' || host === 'chat.openai.com' || host.endsWith('.chatgpt.com')) {
+    if (
+      host === 'chatgpt.com' ||
+      host === 'chat.openai.com' ||
+      host.endsWith('.chatgpt.com') ||
+      host === 'oaiusercontent.com' ||
+      host.endsWith('.oaiusercontent.com')
+    ) {
       return 'chatgpt';
     }
-    if (host === 'claude.ai' || host.endsWith('.claude.ai') || host.endsWith('.claudeusercontent.com')) {
+    if (
+      host === 'claude.ai' ||
+      host.endsWith('.claude.ai') ||
+      host === 'claude.site' ||
+      host.endsWith('.claude.site') ||
+      host === 'claudeusercontent.com' ||
+      host.endsWith('.claudeusercontent.com')
+    ) {
       return 'claude';
     }
     if (host === 'chat.deepseek.com' || host.endsWith('.deepseek.com')) {
@@ -58,7 +71,16 @@ export function inferSourceAppIdFromUrl(url: string): string {
     if (host === 'tongyi.aliyun.com' || host === 'qianwen.com' || host.endsWith('.qianwen.com')) {
       return 'qwen';
     }
-    if (host === 'yuanbao.tencent.com' || host.endsWith('.yuanbao.tencent.com')) {
+    if (
+      host === 'yuanbao.tencent.com' ||
+      host.endsWith('.yuanbao.tencent.com') ||
+      host === 'yb.tencent.com' ||
+      host.endsWith('.yb.tencent.com') ||
+      host === 'yuanbao.qq.com' ||
+      host.endsWith('.yuanbao.qq.com') ||
+      host === 'hunyuan.tencent.com' ||
+      host.endsWith('.hunyuan.tencent.com')
+    ) {
       return 'yuanbao';
     }
     if (host === 'yiyan.baidu.com') {

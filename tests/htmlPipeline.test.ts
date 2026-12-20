@@ -673,6 +673,18 @@ describe('extractShareUrl & inferSourceAppIdFromUrl - link share import', () => 
     expect(extractShareUrl('https://claude.ai/public/artifacts/1234-5678')).toBe(
       'https://claude.ai/public/artifacts/1234-5678'
     );
+    expect(extractShareUrl('https://claude.site/artifacts/abcd-1234')).toBe(
+      'https://claude.site/artifacts/abcd-1234'
+    );
+    expect(extractShareUrl('我用腾讯元宝生成了一个页面：https://yb.tencent.com/s/XyZ98765！')).toBe(
+      'https://yb.tencent.com/s/XyZ98765'
+    );
+    expect(extractShareUrl('【腾讯元宝】分享给你：https://yuanbao.tencent.com/bot/app/share/chat/abc123def')).toBe(
+      'https://yuanbao.tencent.com/bot/app/share/chat/abc123def'
+    );
+    expect(extractShareUrl('https://chatgpt.com/canvas/shared/67890abcdef')).toBe(
+      'https://chatgpt.com/canvas/shared/67890abcdef'
+    );
   });
 
   it('never misclassifies raw HTML, Markdown HTML blocks, or data:text/html URLs as link shares', () => {
@@ -694,7 +706,16 @@ describe('extractShareUrl & inferSourceAppIdFromUrl - link share import', () => 
     expect(inferSourceAppIdFromUrl('https://g.co/gemini/share/abc')).toBe('gemini');
     expect(inferSourceAppIdFromUrl('https://gemini.google.com/share/abc')).toBe('gemini');
     expect(inferSourceAppIdFromUrl('https://claude.ai/public/artifacts/xyz')).toBe('claude');
+    expect(inferSourceAppIdFromUrl('https://claude.site/artifacts/xyz')).toBe('claude');
+    expect(inferSourceAppIdFromUrl('https://abc.frame.claudeusercontent.com/')).toBe('claude');
     expect(inferSourceAppIdFromUrl('https://chatgpt.com/share/xyz')).toBe('chatgpt');
+    expect(inferSourceAppIdFromUrl('https://chatgpt.com/canvas/shared/xyz')).toBe('chatgpt');
+    expect(inferSourceAppIdFromUrl('https://chat.openai.com/share/xyz')).toBe('chatgpt');
+    expect(inferSourceAppIdFromUrl('https://files.oaiusercontent.com/preview.html')).toBe('chatgpt');
+    expect(inferSourceAppIdFromUrl('https://yuanbao.tencent.com/bot/app/share/chat/xyz')).toBe('yuanbao');
+    expect(inferSourceAppIdFromUrl('https://yb.tencent.com/s/xyz123')).toBe('yuanbao');
+    expect(inferSourceAppIdFromUrl('https://yuanbao.qq.com/s/xyz123')).toBe('yuanbao');
+    expect(inferSourceAppIdFromUrl('https://hunyuan.tencent.com/share/xyz')).toBe('yuanbao');
     expect(inferSourceAppIdFromUrl('https://chat.deepseek.com/a/chat/s/123')).toBe('deepseek');
     expect(inferSourceAppIdFromUrl('https://example.com/demo.html')).toBe('browser');
   });
