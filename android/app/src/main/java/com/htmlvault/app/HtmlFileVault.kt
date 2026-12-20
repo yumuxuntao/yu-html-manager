@@ -1,5 +1,6 @@
 package com.htmlvault.app
 
+import android.app.Activity
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -152,7 +153,8 @@ class HtmlFileVault private constructor(private val appContext: Context) {
     fun captureIntentAsync(
         intent: Intent,
         activityReferrer: String?,
-        isNewIntent: Boolean
+        isNewIntent: Boolean,
+        activity: Activity? = null
     ) {
         val actionRaw = intent.action ?: return
         val normalizedAction = when (actionRaw) {
@@ -223,6 +225,19 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         }
         val bestSharedText = rawHtmlCandidate ?: pickBestSharedHtmlText(extraTextRaw, extraHtmlRaw, clipPlain, clipHtml)
 
+        // Zero-delay speculative pre-fetch: start fetching shared web URLs IMMEDIATELY on intent arrival
+        // in parallel with Capacitor/React cold boot and queue persistence (saves 300-700ms).
+        val shouldSpeculativePrefetch = !sharedWebUrl.isNullOrBlank() &&
+            rawHtmlCandidate == null &&
+            (streamUris.isEmpty() || (normalizedAction == "SEND" && mimeType?.startsWith("text/") == true))
+        if (shouldSpeculativePrefetch && sharedWebUrl != null) {
+            HtmlUrlFetcher.prefetch(
+                activity = activity,
+                appContext = appContext,
+                rawUrl = sharedWebUrl
+            )
+        }
+
         ioExecutor.execute {
             // Android 10+ ShareSheet often attaches a preview image thumbnail URI in clipData alongside a text/* URL share.
             // Filter out L0-blacklisted media URIs on IO thread when we have a shared text/URL payload.
@@ -240,6 +255,9 @@ class HtmlFileVault private constructor(private val appContext: Context) {
             }
 
             if (effectiveStreamUris.isNotEmpty()) {
+                if (shouldSpeculativePrefetch && sharedWebUrl != null) {
+                    HtmlUrlFetcher.cancelPrefetchIfUnclaimed(sharedWebUrl)
+                }
                 for (uri in effectiveStreamUris) {
                     captureStreamUri(
                         resolver = resolver,

@@ -77,7 +77,8 @@ class MainActivity : BridgeActivity() {
         HtmlFileVault.getInstance(applicationContext).captureIntentAsync(
             intent = intent,
             activityReferrer = currentReferrer,
-            isNewIntent = isNewIntent
+            isNewIntent = isNewIntent,
+            activity = this
         )
     }
 
