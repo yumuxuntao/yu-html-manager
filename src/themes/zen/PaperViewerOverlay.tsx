@@ -363,11 +363,11 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
           </button>
         </div>
 
-        {menuOpen && (
+        {menuOpen && embedded && (
           <>
             <div className="fixed inset-0 z-[43]" onClick={() => setMenuOpen(false)} />
             <div
-              className="absolute right-2 top-[calc(100%+4px)] z-[44] w-48 rounded-2xl border p-1.5 zp-float zp-anim-fade"
+              className="absolute right-2 top-[calc(100%+4px)] z-[44] w-52 rounded-2xl border p-1.5 zp-float zp-anim-fade"
               style={{
                 backgroundColor: 'var(--zp-surface-elevated)',
                 borderColor: 'var(--zp-border)',
@@ -427,6 +427,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             </div>
           </>
         )}
+
       </header>
 
       {/* Live HTML Sandbox preview */}
@@ -535,6 +536,98 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
         onClose={() => setMoveOpen(false)}
       />
 
+      {menuOpen && !embedded && (
+        <div
+          className="fixed inset-0 z-[65] flex items-end justify-center zp-anim-fade"
+          style={{ backgroundColor: 'var(--zp-scrim)' }}
+          onClick={() => setMenuOpen(false)}
+        >
+          <div
+            className="max-h-[85dvh] w-full overflow-y-auto rounded-t-3xl border-t px-4 pt-2.5 zp-float zp-anim-sheet no-scrollbar"
+            style={{
+              backgroundColor: 'var(--zp-surface-elevated)',
+              borderColor: 'var(--zp-border)',
+              paddingBottom: 'calc(18px + var(--hv-safe-bottom))',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-3 h-1.5 w-11 rounded-full opacity-20" style={{ backgroundColor: 'var(--zp-ink-primary)' }} />
+            <div className="mb-2 border-b px-2 pb-3" style={{ borderColor: 'var(--zp-border)' }}>
+              <div className="truncate text-[17.5px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
+                {doc.title}
+              </div>
+              <div className="mt-1 truncate text-[13.5px]" style={{ color: 'var(--zp-ink-secondary)' }}>
+                {app.name} · {category?.name ?? '未分类'} · {formatBytes(doc.sizeBytes)}
+              </div>
+            </div>
+            <div className="space-y-0.5 py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setRenameDraft(doc.title);
+                  setRenaming(true);
+                }}
+                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+              >
+                <Pencil className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                重命名
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setMenuOpen(false);
+                  await actions.toggleStar(doc.id);
+                }}
+                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+              >
+                <Star
+                  className="h-[22px] w-[22px] shrink-0"
+                  style={{ color: doc.starred ? '#D97706' : 'var(--zp-ink-secondary)' }}
+                  fill={doc.starred ? 'currentColor' : 'none'}
+                />
+                {doc.starred ? '取消收藏' : '收藏'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setInfoOpen(true);
+                }}
+                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+              >
+                <Info className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                文档信息
+              </button>
+              <div className="my-1.5 border-t" style={{ borderColor: 'var(--zp-border)' }} />
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setConfirmDelete(true);
+                }}
+                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ color: 'var(--zp-danger)' }}
+              >
+                <Trash2 className="h-[22px] w-[22px] shrink-0" />
+                删除
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMenuOpen(false)}
+              className="mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80"
+              style={{
+                backgroundColor: 'var(--zp-surface-subtle)',
+                color: 'var(--zp-ink-secondary)',
+              }}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
       {renaming && (
         <div
           className="fixed inset-0 z-[70] flex items-center justify-center p-5 zp-anim-fade"
@@ -544,33 +637,33 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
           <form
             onSubmit={handleRenameSubmit}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs rounded-[12px] border p-4 zp-float"
+            className="w-full max-w-sm rounded-2xl border p-5 zp-float"
             style={{ backgroundColor: 'var(--zp-surface-elevated)', borderColor: 'var(--zp-border)' }}
           >
-            <h3 className="text-[14px] font-semibold">重命名</h3>
+            <h3 className="text-[17px] font-semibold">重命名</h3>
             <input
               autoFocus
               value={renameDraft}
               onChange={(e) => setRenameDraft(e.target.value)}
-              className="mt-2.5 h-[36px] w-full rounded-[7px] border px-2.5 text-[13px] outline-none"
+              className="mt-3 h-12 w-full rounded-xl border px-3.5 text-[15.5px] outline-none"
               style={{
                 backgroundColor: 'var(--zp-surface)',
                 borderColor: 'var(--zp-border-strong)',
                 color: 'var(--zp-ink-primary)',
               }}
             />
-            <div className="mt-3 flex justify-end gap-2">
+            <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setRenaming(false)}
-                className="h-[32px] rounded-[6px] px-3 text-[12.5px]"
+                className="h-11 rounded-xl px-4 text-[15px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
               </button>
               <button
                 type="submit"
-                className="h-[32px] rounded-[6px] px-3.5 text-[12.5px] font-medium"
+                className="h-11 rounded-xl px-5 text-[15px] font-medium"
                 style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
               >
                 保存
@@ -587,27 +680,28 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
           onClick={() => setInfoOpen(false)}
         >
           <div
-            className="w-full max-w-sm rounded-t-[14px] border-t px-4 pt-3 md:rounded-[12px] md:border zp-float zp-anim-sheet"
+            className="max-h-[85dvh] w-full overflow-y-auto rounded-t-3xl border-t px-5 pt-3 md:max-w-sm md:rounded-2xl md:border zp-float zp-anim-sheet no-scrollbar"
             style={{
               backgroundColor: 'var(--zp-surface-elevated)',
               borderColor: 'var(--zp-border)',
-              paddingBottom: 'calc(16px + var(--hv-safe-bottom))',
+              paddingBottom: 'calc(20px + var(--hv-safe-bottom))',
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-[14px] font-semibold">文档信息</h3>
+            <div className="mx-auto mb-3 h-1.5 w-11 rounded-full opacity-20 md:hidden" style={{ backgroundColor: 'var(--zp-ink-primary)' }} />
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-[17.5px] font-semibold">文档信息</h3>
               <button
                 type="button"
                 aria-label="关闭"
                 onClick={() => setInfoOpen(false)}
-                className="flex h-7 w-7 items-center justify-center rounded-md"
+                className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
-                <X className="h-4 w-4" />
+                <X className="h-5 w-5" />
               </button>
             </div>
-            <dl className="text-[12.5px]">
+            <dl className="text-[15px]">
               {[
                 ['文件名', doc.fileName],
                 ['来源', relayApp ? `${app.name}（经 ${relayApp.name} 转发）` : app.name],
@@ -617,7 +711,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               ].map(([k, v], idx) => (
                 <div
                   key={k}
-                  className={`flex items-start justify-between gap-4 py-2 ${idx > 0 ? 'border-t' : ''}`}
+                  className={`flex items-start justify-between gap-4 py-3 ${idx > 0 ? 'border-t' : ''}`}
                   style={idx > 0 ? { borderColor: 'var(--zp-border)' } : undefined}
                 >
                   <dt className="shrink-0" style={{ color: 'var(--zp-ink-secondary)' }}>
@@ -630,7 +724,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               ))}
               {doc.sourceUrl && (
                 <div
-                  className="flex items-start justify-between gap-4 border-t py-2"
+                  className="flex items-start justify-between gap-4 border-t py-3"
                   style={{ borderColor: 'var(--zp-border)' }}
                 >
                   <dt className="shrink-0" style={{ color: 'var(--zp-ink-secondary)' }}>
@@ -644,7 +738,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                       style={{ color: 'var(--zp-ink-primary)' }}
                     >
                       <span className="truncate">{doc.sourceUrl}</span>
-                      <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                      <ExternalLink className="h-4 w-4 shrink-0 opacity-70" />
                     </button>
                   </dd>
                 </div>
@@ -661,19 +755,19 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
           onClick={() => setConfirmDelete(false)}
         >
           <div
-            className="w-full max-w-xs rounded-[12px] border p-4 zp-float"
+            className="w-full max-w-sm rounded-2xl border p-5 zp-float"
             style={{ backgroundColor: 'var(--zp-surface-elevated)', borderColor: 'var(--zp-border)' }}
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-[14px] font-semibold">删除文档？</h3>
-            <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
+            <h3 className="text-[17px] font-semibold">删除文档？</h3>
+            <p className="mt-1.5 text-[14.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
               将永久删除「{doc.title}」，删除后无法恢复。
             </p>
-            <div className="mt-3.5 flex justify-end gap-2">
+            <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setConfirmDelete(false)}
-                className="h-[32px] rounded-[6px] px-3 text-[12.5px]"
+                className="h-11 rounded-xl px-4 text-[15px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
@@ -684,7 +778,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setConfirmDelete(false);
                   await actions.deleteDocument(doc.id);
                 }}
-                className="h-[32px] rounded-[6px] px-3.5 text-[12.5px] font-medium text-white"
+                className="h-11 rounded-xl px-5 text-[15px] font-medium text-white"
                 style={{ backgroundColor: 'var(--zp-danger)' }}
               >
                 删除

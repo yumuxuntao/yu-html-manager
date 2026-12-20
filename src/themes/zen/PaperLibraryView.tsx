@@ -300,62 +300,85 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           onClick={() => setActionDoc(null)}
         >
           <div
-            className="w-full max-w-md rounded-t-3xl border-t px-3 py-3 md:max-w-xs md:rounded-2xl md:border zp-float zp-anim-sheet"
+            className="max-h-[85dvh] w-full overflow-y-auto rounded-t-3xl border-t px-4 pt-2.5 md:max-w-sm md:rounded-2xl md:border md:pt-4 zp-float zp-anim-sheet no-scrollbar"
             style={{
               backgroundColor: 'var(--zp-surface-elevated)',
               borderColor: 'var(--zp-border)',
-              paddingBottom: 'calc(14px + var(--hv-safe-bottom))',
+              paddingBottom: 'calc(18px + var(--hv-safe-bottom))',
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="truncate px-3 pb-2.5 pt-1 text-[15.5px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
-              {actionDoc.title}
+            <div className="mx-auto mb-3 h-1.5 w-11 rounded-full opacity-20 md:hidden" style={{ backgroundColor: 'var(--zp-ink-primary)' }} />
+            <div className="mb-2 border-b px-2 pb-3" style={{ borderColor: 'var(--zp-border)' }}>
+              <div className="truncate text-[17.5px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
+                {actionDoc.title}
+              </div>
+              <div className="mt-1 truncate text-[13.5px]" style={{ color: 'var(--zp-ink-secondary)' }}>
+                {getAppDescriptor(actionDoc.sourceAppId).name} · {formatShortTime(actionDoc.updatedAt)}
+              </div>
             </div>
-            {[
-              {
-                icon: <Star className="h-[18px] w-[18px]" style={{ color: actionDoc.starred ? '#D97706' : 'var(--zp-ink-secondary)' }} fill={actionDoc.starred ? 'currentColor' : 'none'} />,
-                label: actionDoc.starred ? '取消收藏' : '收藏',
-                onClick: () => void actions.toggleStar(actionDoc.id),
-              },
-              {
-                icon: <Pencil className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />,
-                label: '重命名',
-                onClick: () => {
-                  setRenameDraft(actionDoc.title);
-                  setRenameDoc(actionDoc);
+            <div className="space-y-0.5 py-1">
+              {[
+                {
+                  icon: <Star className="h-[22px] w-[22px]" style={{ color: actionDoc.starred ? '#D97706' : 'var(--zp-ink-secondary)' }} fill={actionDoc.starred ? 'currentColor' : 'none'} />,
+                  label: actionDoc.starred ? '取消收藏' : '收藏',
+                  onClick: () => void actions.toggleStar(actionDoc.id),
                 },
-              },
-              {
-                icon: <FolderInput className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />,
-                label: '移动到分类',
-                onClick: () => setMoveDoc(actionDoc),
-              },
-              {
-                icon: <Download className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />,
-                label: '分享 / 导出 HTML',
-                onClick: () => void actions.exportDocumentHtml(actionDoc.id),
-              },
-              {
-                icon: <Trash2 className="h-[18px] w-[18px]" style={{ color: 'var(--zp-danger)' }} />,
-                label: '删除',
-                danger: true,
-                onClick: () => setDeleteDoc(actionDoc),
-              },
-            ].map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => {
-                  setActionDoc(null);
-                  item.onClick();
-                }}
-                className="zp-ghost flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-[15px] font-medium"
-                style={{ color: item.danger ? 'var(--zp-danger)' : 'var(--zp-ink-primary)' }}
-              >
-                {item.icon}
-                {item.label}
-              </button>
-            ))}
+                {
+                  icon: <Pencil className="h-[22px] w-[22px]" style={{ color: 'var(--zp-ink-secondary)' }} />,
+                  label: '重命名',
+                  onClick: () => {
+                    setRenameDraft(actionDoc.title);
+                    setRenameDoc(actionDoc);
+                  },
+                },
+                {
+                  icon: <FolderInput className="h-[22px] w-[22px]" style={{ color: 'var(--zp-ink-secondary)' }} />,
+                  label: '移动到分类',
+                  onClick: () => setMoveDoc(actionDoc),
+                },
+                {
+                  icon: <Download className="h-[22px] w-[22px]" style={{ color: 'var(--zp-ink-secondary)' }} />,
+                  label: '分享 / 导出 HTML',
+                  onClick: () => void actions.exportDocumentHtml(actionDoc.id),
+                },
+                {
+                  icon: <Trash2 className="h-[22px] w-[22px]" style={{ color: 'var(--zp-danger)' }} />,
+                  label: '删除',
+                  danger: true,
+                  onClick: () => setDeleteDoc(actionDoc),
+                },
+              ].map((item) => (
+                <React.Fragment key={item.label}>
+                  {item.danger && (
+                    <div className="my-1.5 border-t" style={{ borderColor: 'var(--zp-border)' }} />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionDoc(null);
+                      item.onClick();
+                    }}
+                    className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                    style={{ color: item.danger ? 'var(--zp-danger)' : 'var(--zp-ink-primary)' }}
+                  >
+                    {item.icon}
+                    {item.label}
+                  </button>
+                </React.Fragment>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionDoc(null)}
+              className="mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80 md:hidden"
+              style={{
+                backgroundColor: 'var(--zp-surface-subtle)',
+                color: 'var(--zp-ink-secondary)',
+              }}
+            >
+              取消
+            </button>
           </div>
         </div>
       )}
@@ -1071,80 +1094,6 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           </div>
         )}
 
-        {moreOpen && (
-          <>
-            <div className="fixed inset-0 z-30" onClick={() => setMoreOpen(false)} />
-            <div
-              className="fixed right-3 z-40 w-52 rounded-2xl border p-1.5 zp-float zp-anim-fade"
-              style={{
-                top: 'calc(56px + var(--hv-safe-top))',
-                backgroundColor: 'var(--zp-surface-elevated)',
-                borderColor: 'var(--zp-border)',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  if (batchMode) exitBatchMode();
-                  else setBatchMode(true);
-                }}
-                className="zp-ghost flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-[15px]"
-              >
-                <CheckSquare className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />
-                {batchMode ? '退出批量整理' : '批量整理'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light');
-                }}
-                className="zp-ghost flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-[15px]"
-              >
-                {state.settings.colorMode === 'light' ? (
-                  <Moon className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />
-                ) : (
-                  <Sun className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />
-                )}
-                {state.settings.colorMode === 'light' ? '深色模式' : '浅色模式'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  fileInputRef.current?.click();
-                }}
-                className="zp-ghost flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-[15px]"
-              >
-                <FileUp className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />
-                导入本地文件
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  actions.setBackupModalOpen(true);
-                }}
-                className="zp-ghost flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-[15px]"
-              >
-                <Database className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />
-                备份与恢复
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  actions.setGuideModalOpen(true);
-                }}
-                className="zp-ghost flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-[15px]"
-              >
-                <Settings className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />
-                界面与设置
-              </button>
-            </div>
-          </>
-        )}
       </header>
 
       {/* Clean mobile list */}
@@ -1317,6 +1266,102 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             <Trash2 className="h-[22px] w-[22px]" />
             <span className="text-[12px] font-medium">删除</span>
           </button>
+        </div>
+      )}
+
+      {moreOpen && (
+        <div
+          className="fixed inset-0 z-[65] flex items-end justify-center zp-anim-fade"
+          style={{ backgroundColor: 'var(--zp-scrim)' }}
+          onClick={() => setMoreOpen(false)}
+        >
+          <div
+            className="max-h-[85dvh] w-full overflow-y-auto rounded-t-3xl border-t px-4 pt-2.5 zp-float zp-anim-sheet no-scrollbar"
+            style={{
+              backgroundColor: 'var(--zp-surface-elevated)',
+              borderColor: 'var(--zp-border)',
+              paddingBottom: 'calc(18px + var(--hv-safe-bottom))',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-3 h-1.5 w-11 rounded-full opacity-20" style={{ backgroundColor: 'var(--zp-ink-primary)' }} />
+            <div className="mb-1.5 border-b px-2 pb-3 text-[17.5px] font-semibold" style={{ borderColor: 'var(--zp-border)', color: 'var(--zp-ink-primary)' }}>
+              更多
+            </div>
+            <div className="space-y-0.5 py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  if (batchMode) exitBatchMode();
+                  else setBatchMode(true);
+                }}
+                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+              >
+                <CheckSquare className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                {batchMode ? '退出批量整理' : '批量整理'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light');
+                }}
+                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+              >
+                {state.settings.colorMode === 'light' ? (
+                  <Moon className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                ) : (
+                  <Sun className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                )}
+                {state.settings.colorMode === 'light' ? '深色模式' : '浅色模式'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  fileInputRef.current?.click();
+                }}
+                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+              >
+                <FileUp className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                导入本地文件
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  actions.setBackupModalOpen(true);
+                }}
+                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+              >
+                <Database className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                备份与恢复
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  actions.setGuideModalOpen(true);
+                }}
+                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+              >
+                <Settings className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                界面与设置
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMoreOpen(false)}
+              className="mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80"
+              style={{
+                backgroundColor: 'var(--zp-surface-subtle)',
+                color: 'var(--zp-ink-secondary)',
+              }}
+            >
+              取消
+            </button>
+          </div>
         </div>
       )}
 

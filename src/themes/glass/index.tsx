@@ -92,17 +92,18 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="sg-sheet sg-sheet-enter mx-auto w-full max-w-lg rounded-t-[16px] px-4 pt-4"
-            style={{ paddingBottom: 'calc(18px + var(--hv-safe-bottom))' }}
+            className="sg-sheet sg-sheet-enter mx-auto max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl px-5 pt-3 no-scrollbar"
+            style={{ paddingBottom: 'calc(20px + var(--hv-safe-bottom))' }}
           >
+            <div className="mx-auto mb-3 h-1.5 w-11 rounded-full opacity-20" style={{ background: 'var(--sg-text)' }} />
             <div className="mb-3 flex items-center justify-between">
-              <div className="text-sm font-semibold">更多</div>
-              <button type="button" aria-label="关闭" onClick={() => setMenuOpen(false)} className="p-1 opacity-60">
-                <X className="h-4 w-4" />
+              <div className="text-[17.5px] font-semibold">更多</div>
+              <button type="button" aria-label="关闭" onClick={() => setMenuOpen(false)} className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full opacity-70">
+                <X className="h-5 w-5" />
               </button>
             </div>
             <div
-              className="divide-y overflow-hidden rounded-[12px] border"
+              className="divide-y overflow-hidden rounded-2xl border"
               style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
             >
               <button
@@ -111,11 +112,11 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   setMenuOpen(false);
                   actions.setSimulatorOpen(true);
                 }}
-                className="flex min-h-[48px] w-full items-center gap-3 px-4 py-3 text-left text-[15px] font-medium"
+                className="flex min-h-[56px] w-full items-center gap-4 px-4 py-3 text-left text-[16px] font-medium"
                 style={{ borderColor: 'var(--sg-border)' }}
               >
-                <Plus className="h-5 w-5 opacity-70" />
-                导入 HTML（链接 / 粘贴 / 文件）
+                <Plus className="h-[22px] w-[22px] shrink-0 opacity-75" />
+                <span>导入 HTML（链接 / 粘贴 / 文件）</span>
               </button>
               <button
                 type="button"
@@ -123,16 +124,16 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   setMenuOpen(false);
                   void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light');
                 }}
-                className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left text-xs font-medium"
+                className="flex min-h-[56px] w-full items-center gap-4 px-4 py-3 text-left text-[16px] font-medium"
                 style={{ borderColor: 'var(--sg-border)' }}
               >
                 {state.settings.colorMode === 'light' ? (
                   <>
-                    <Moon className="h-4 w-4 opacity-70" /> 切至深色
+                    <Moon className="h-[22px] w-[22px] shrink-0 opacity-75" /> <span>切至深色</span>
                   </>
                 ) : (
                   <>
-                    <Sun className="h-4 w-4 opacity-70" /> 切至浅色
+                    <Sun className="h-[22px] w-[22px] shrink-0 opacity-75" /> <span>切至浅色</span>
                   </>
                 )}
               </button>
@@ -142,11 +143,11 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   setMenuOpen(false);
                   actions.setBackupModalOpen(true);
                 }}
-                className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left text-xs font-medium"
+                className="flex min-h-[56px] w-full items-center gap-4 px-4 py-3 text-left text-[16px] font-medium"
                 style={{ borderColor: 'var(--sg-border)' }}
               >
-                <Archive className="h-4 w-4 opacity-70" />
-                备份与恢复
+                <Archive className="h-[22px] w-[22px] shrink-0 opacity-75" />
+                <span>备份与恢复</span>
               </button>
               <button
                 type="button"
@@ -154,11 +155,11 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   setMenuOpen(false);
                   actions.setGuideModalOpen(true);
                 }}
-                className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left text-xs font-medium"
+                className="flex min-h-[56px] w-full items-center gap-4 px-4 py-3 text-left text-[16px] font-medium"
                 style={{ borderColor: 'var(--sg-border)' }}
               >
-                <Palette className="h-4 w-4 opacity-70" />
-                外观切换与手机说明
+                <Palette className="h-[22px] w-[22px] shrink-0 opacity-75" />
+                <span>外观切换与手机说明</span>
               </button>
             </div>
           </div>

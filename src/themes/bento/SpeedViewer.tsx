@@ -38,6 +38,10 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
 
   useEffect(() => {
     setViewportMode(state.settings.defaultViewport);
+    setMenuOpen(false);
+    setCatPickerOpen(false);
+    setRenaming(false);
+    setSourceOpen(false);
   }, [state.activeDocId, state.settings.defaultViewport]);
 
   const handleSwitchCompatible = React.useCallback(() => {
@@ -128,82 +132,15 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
           )}
         </button>
 
-        <div className="relative">
-          <button
-            type="button"
-            aria-label="更多操作"
-            onClick={() => setMenuOpen((o) => !o)}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px]"
-            style={{ color: 'var(--bento-text-muted)' }}
-          >
-            <MoreHorizontal className="h-4 w-4" />
-          </button>
-
-          {menuOpen && (
-            <>
-              <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
-              <div
-                className="bento-fade-in absolute right-0 top-[36px] z-50 w-[160px] overflow-hidden rounded-[9px] border shadow-lg"
-                style={{
-                  backgroundColor: 'var(--bento-surface)',
-                  borderColor: 'var(--bento-border)',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    void actions.toggleStar(doc.id);
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[12.5px]"
-                >
-                  <Star
-                    className={`h-3.5 w-3.5 ${doc.starred ? 'fill-current' : ''}`}
-                    style={{ color: 'var(--bento-text-muted)' }}
-                  />
-                  {doc.starred ? '取消星标' : '加星标'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setRenameText(doc.title);
-                    setRenaming(true);
-                  }}
-                  className="flex w-full items-center gap-2 border-t px-3 py-2.5 text-left text-[12.5px]"
-                  style={{ borderColor: 'var(--bento-border)' }}
-                >
-                  <Pencil className="h-3.5 w-3.5" style={{ color: 'var(--bento-text-muted)' }} />
-                  重命名
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    void actions.exportDocumentHtml(doc.id);
-                  }}
-                  className="flex w-full items-center gap-2 border-t px-3 py-2.5 text-left text-[12.5px]"
-                  style={{ borderColor: 'var(--bento-border)' }}
-                >
-                  <Download className="h-3.5 w-3.5" style={{ color: 'var(--bento-text-muted)' }} />
-                  导出 HTML
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    void actions.deleteDocument(doc.id);
-                  }}
-                  className="flex w-full items-center gap-2 border-t px-3 py-2.5 text-left text-[12.5px]"
-                  style={{ borderColor: 'var(--bento-border)', color: 'var(--bento-danger)' }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  删除
-                </button>
-              </div>
-            </>
-          )}
-        </div>
+        <button
+          type="button"
+          aria-label="更多操作"
+          onClick={() => setMenuOpen((o) => !o)}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+          style={{ color: 'var(--bento-text-muted)' }}
+        >
+          <MoreHorizontal className="h-5 w-5" />
+        </button>
       </header>
 
       {/* Main sandboxed preview */}
@@ -278,6 +215,97 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
         )}
       </footer>
 
+      {/* More actions bottom sheet (rendered at root after footer so it clears SandboxFrame & footer) */}
+      {menuOpen && (
+        <div
+          className="bento-fade-in fixed inset-0 z-[60] flex items-end justify-center"
+          style={{ backgroundColor: 'var(--bento-scrim)' }}
+          onClick={() => setMenuOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bento-sheet-in max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border-t px-4 pt-3 no-scrollbar"
+            style={{
+              backgroundColor: 'var(--bento-surface)',
+              borderColor: 'var(--bento-border)',
+              boxShadow: 'var(--bento-shadow-sheet)',
+              paddingBottom: 'calc(18px + var(--hv-safe-bottom))',
+            }}
+          >
+            <div className="mx-auto mb-3 h-1.5 w-11 rounded-full opacity-20" style={{ backgroundColor: 'var(--bento-text)' }} />
+            <div className="mb-2 border-b px-2 pb-3" style={{ borderColor: 'var(--bento-border)' }}>
+              <div className="truncate text-[17.5px] font-semibold">{doc.title}</div>
+              <div className="mt-1 truncate text-[13.5px]" style={{ color: 'var(--bento-text-muted)' }}>
+                {app.name} · {formatBytes(doc.sizeBytes)}
+              </div>
+            </div>
+            <div className="space-y-0.5 py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void actions.toggleStar(doc.id);
+                }}
+                className="flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium active:opacity-75"
+              >
+                <Star
+                  className={`h-[22px] w-[22px] shrink-0 ${doc.starred ? 'fill-current' : ''}`}
+                  style={{ color: doc.starred ? '#D97706' : 'var(--bento-text-muted)' }}
+                />
+                {doc.starred ? '取消星标' : '加星标'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setRenameText(doc.title);
+                  setRenaming(true);
+                }}
+                className="flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium active:opacity-75"
+              >
+                <Pencil className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--bento-text-muted)' }} />
+                重命名
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void actions.exportDocumentHtml(doc.id);
+                }}
+                className="flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium active:opacity-75"
+              >
+                <Download className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--bento-text-muted)' }} />
+                导出 HTML
+              </button>
+              <div className="my-1.5 border-t" style={{ borderColor: 'var(--bento-border)' }} />
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void actions.deleteDocument(doc.id);
+                }}
+                className="flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium active:opacity-75"
+                style={{ color: 'var(--bento-danger)' }}
+              >
+                <Trash2 className="h-[22px] w-[22px] shrink-0" />
+                删除
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMenuOpen(false)}
+              className="mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80"
+              style={{
+                backgroundColor: 'var(--bento-surface-2)',
+                color: 'var(--bento-text-muted)',
+              }}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Category quick move sheet */}
       {catPickerOpen && (
         <div
@@ -322,42 +350,42 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
       {/* Rename modal */}
       {renaming && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-5"
           style={{ backgroundColor: 'var(--bento-scrim)' }}
           onClick={() => setRenaming(false)}
         >
           <form
             onSubmit={handleRenameSubmit}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs space-y-3 rounded-[10px] border p-4"
+            className="w-full max-w-sm space-y-4 rounded-2xl border p-5"
             style={{
               backgroundColor: 'var(--bento-surface)',
               borderColor: 'var(--bento-border)',
             }}
           >
-            <div className="text-[13.5px] font-semibold">重命名</div>
+            <div className="text-[17px] font-semibold">重命名</div>
             <input
               autoFocus
               value={renameText}
               onChange={(e) => setRenameText(e.target.value)}
-              className="h-[36px] w-full rounded-[6px] border px-2.5 text-[13px] outline-none"
+              className="h-12 w-full rounded-xl border px-3.5 text-[15.5px] outline-none"
               style={{
                 backgroundColor: 'var(--bento-surface-2)',
                 borderColor: 'var(--bento-border)',
               }}
             />
-            <div className="flex justify-end gap-1.5">
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setRenaming(false)}
-                className="rounded-[6px] border px-3 py-1.5 text-[12px]"
+                className="h-11 rounded-xl border px-4 text-[15px]"
                 style={{ borderColor: 'var(--bento-border)', color: 'var(--bento-text-muted)' }}
               >
                 取消
               </button>
               <button
                 type="submit"
-                className="rounded-[6px] px-3 py-1.5 text-[12px] font-medium"
+                className="h-11 rounded-xl px-5 text-[15px] font-medium"
                 style={{ backgroundColor: 'var(--bento-accent)', color: 'var(--bento-accent-fg)' }}
               >
                 保存

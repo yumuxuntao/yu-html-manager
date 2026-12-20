@@ -307,19 +307,19 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
           onClick={() => setDeleteTarget(null)}
         >
           <div
-            className="w-full max-w-xs rounded-[12px] border p-4 zp-float"
+            className="w-full max-w-sm rounded-2xl border p-5 zp-float"
             style={{ backgroundColor: 'var(--zp-surface-elevated)', borderColor: 'var(--zp-border)' }}
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-[14px] font-semibold">删除分类「{deleteTarget.name}」？</h3>
-            <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
+            <h3 className="text-[17px] font-semibold">删除分类「{deleteTarget.name}」？</h3>
+            <p className="mt-1.5 text-[14.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
               分类下 {docCounts.get(deleteTarget.id) ?? 0} 篇文档会移入「未分类」。
             </p>
-            <div className="mt-3.5 flex justify-end gap-2">
+            <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setDeleteTarget(null)}
-                className="h-[32px] rounded-[6px] px-3 text-[12.5px]"
+                className="h-11 rounded-xl px-4 text-[15px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
@@ -331,7 +331,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                   setDeleteTarget(null);
                   await actions.deleteCategory(id);
                 }}
-                className="h-[32px] rounded-[6px] px-3.5 text-[12.5px] font-medium text-white"
+                className="h-11 rounded-xl px-5 text-[15px] font-medium text-white"
                 style={{ backgroundColor: 'var(--zp-danger)' }}
               >
                 删除

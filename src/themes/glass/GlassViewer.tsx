@@ -147,9 +147,9 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
           type="button"
           aria-label="更多操作"
           onClick={() => setMoreOpen(true)}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] opacity-75 hover:opacity-100"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl opacity-75 hover:opacity-100"
         >
-          <MoreHorizontal className="h-4 w-4" />
+          <MoreHorizontal className="h-5 w-5" />
         </button>
       </header>
 
@@ -243,7 +243,7 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
       {/* More Actions Sheet */}
       {moreOpen && (
         <div
-          className="fixed inset-0 z-40 flex flex-col justify-end"
+          className="fixed inset-0 z-50 flex flex-col justify-end"
           style={{ background: 'var(--sg-scrim)' }}
           onClick={() => {
             setMoreOpen(false);
@@ -251,33 +251,44 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
           }}
         >
           <div
-            className="sg-sheet sg-sheet-enter mx-auto w-full max-w-lg rounded-t-[16px] px-4 pt-4"
-            style={{ paddingBottom: 'calc(18px + var(--hv-safe-bottom))' }}
+            className="sg-sheet sg-sheet-enter mx-auto max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl px-5 pt-3 no-scrollbar"
+            style={{ paddingBottom: 'calc(20px + var(--hv-safe-bottom))' }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="mx-auto mb-3 h-1.5 w-11 rounded-full opacity-20" style={{ background: 'var(--sg-text)' }} />
+            <div className="mb-3.5 flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="truncate text-sm font-semibold">{doc.title}</div>
-                <div className="truncate text-[11px]" style={{ color: 'var(--sg-text-muted)' }}>
+                <div className="truncate text-[17.5px] font-semibold">{doc.title}</div>
+                <div className="mt-0.5 truncate text-[13.5px]" style={{ color: 'var(--sg-text-muted)' }}>
                   {app.name} · v{doc.version} · {formatBytes(doc.sizeBytes)} · {formatRelTime(doc.updatedAt)}
                 </div>
               </div>
               <button
                 type="button"
                 aria-label="关闭"
-                onClick={() => setMoreOpen(false)}
-                className="rounded-[8px] p-1 opacity-60"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setRenaming(false);
+                }}
+                className="-mr-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-full opacity-70"
               >
-                <X className="h-4 w-4" />
+                <X className="h-5 w-5" />
               </button>
             </div>
 
             {renaming && (
-              <div className="mb-3 flex gap-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleConfirmRename();
+                }}
+                className="mb-3.5 flex gap-2"
+              >
                 <input
+                  autoFocus
                   value={renameVal}
                   onChange={(e) => setRenameVal(e.target.value)}
-                  className="flex-1 rounded-[8px] border px-3 py-1.5 text-xs outline-none"
+                  className="h-12 flex-1 rounded-xl border px-3.5 text-[15.5px] outline-none"
                   style={{
                     background: 'var(--sg-bg)',
                     borderColor: 'var(--sg-border)',
@@ -285,40 +296,40 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
                   }}
                 />
                 <button
-                  type="button"
-                  onClick={() => void handleConfirmRename()}
-                  className="rounded-[8px] px-3.5 py-1.5 text-xs font-medium"
+                  type="submit"
+                  className="h-12 shrink-0 rounded-xl px-5 text-[15px] font-medium"
                   style={{ background: 'var(--sg-primary)', color: 'var(--sg-primary-fg)' }}
                 >
                   保存
                 </button>
-              </div>
+              </form>
             )}
 
             <button
               type="button"
               onClick={() => {
                 setMoreOpen(false);
+                setRenaming(false);
                 onOpenQuickCat(doc.id);
               }}
-              className="mb-2 flex w-full items-center justify-between rounded-[8px] border px-3 py-2 text-xs font-medium"
+              className="mb-3 flex min-h-[54px] w-full items-center justify-between rounded-2xl border px-4 text-[16px] font-medium"
               style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
             >
               <span>移动分类</span>
-              <span className="flex items-center gap-1.5" style={{ color: 'var(--sg-text-secondary)' }}>
-                <span className="h-1.5 w-1.5 rounded-full" style={{ background: category?.color ?? 'var(--sg-text-muted)' }} />
+              <span className="flex items-center gap-2 text-[14.5px]" style={{ color: 'var(--sg-text-secondary)' }}>
+                <span className="h-2 w-2 rounded-full" style={{ background: category?.color ?? 'var(--sg-text-muted)' }} />
                 {category?.name ?? '未分类'}
               </span>
             </button>
 
-            <div className="grid grid-cols-4 gap-2 pb-3">
+            <div className="grid grid-cols-4 gap-2.5 pb-3.5">
               <button
                 type="button"
                 onClick={() => void actions.toggleStar(doc.id)}
-                className="flex flex-col items-center gap-1 rounded-[8px] border py-2.5 text-[11px] font-medium"
+                className="flex min-h-[72px] flex-col items-center justify-center gap-1.5 rounded-2xl border text-[13.5px] font-medium"
                 style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
               >
-                <Star className={`h-4 w-4 ${doc.starred ? 'fill-amber-400 text-amber-400' : ''}`} />
+                <Star className={`h-5 w-5 ${doc.starred ? 'fill-amber-400 text-amber-400' : ''}`} />
                 {doc.starred ? '已星标' : '星标'}
               </button>
               <button
@@ -327,34 +338,36 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
                   setRenameVal(doc.title);
                   setRenaming(true);
                 }}
-                className="flex flex-col items-center gap-1 rounded-[8px] border py-2.5 text-[11px] font-medium"
+                className="flex min-h-[72px] flex-col items-center justify-center gap-1.5 rounded-2xl border text-[13.5px] font-medium"
                 style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
               >
-                <Edit3 className="h-4 w-4" />
+                <Edit3 className="h-5 w-5" />
                 重命名
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setMoreOpen(false);
+                  setRenaming(false);
                   setSourceOpen(true);
                 }}
-                className="flex flex-col items-center gap-1 rounded-[8px] border py-2.5 text-[11px] font-medium"
+                className="flex min-h-[72px] flex-col items-center justify-center gap-1.5 rounded-2xl border text-[13.5px] font-medium"
                 style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
               >
-                <Code2 className="h-4 w-4" />
+                <Code2 className="h-5 w-5" />
                 源码
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setMoreOpen(false);
+                  setRenaming(false);
                   void actions.exportDocumentHtml(doc.id);
                 }}
-                className="flex flex-col items-center gap-1 rounded-[8px] border py-2.5 text-[11px] font-medium"
+                className="flex min-h-[72px] flex-col items-center justify-center gap-1.5 rounded-2xl border text-[13.5px] font-medium"
                 style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
               >
-                <Download className="h-4 w-4" />
+                <Download className="h-5 w-5" />
                 导出
               </button>
             </div>
@@ -363,15 +376,16 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
               type="button"
               onClick={async () => {
                 setMoreOpen(false);
+                setRenaming(false);
                 await actions.deleteDocument(doc.id);
               }}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[8px] border py-2 text-xs font-medium"
+              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border text-[16px] font-medium"
               style={{
                 borderColor: 'var(--sg-border)',
                 color: 'var(--sg-danger)',
               }}
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-5 w-5" />
               删除文档
             </button>
           </div>
