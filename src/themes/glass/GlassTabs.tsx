@@ -14,6 +14,7 @@ import {
   INBOX_CATEGORY_ID,
   getAppDescriptor,
 } from '../../core/binding/aiRegistry';
+import { sanitizeCoverImageUrl } from '../../core/html';
 import type { AppController, HtmlDocument } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useLongPress } from '../../shared/useLongPress';
@@ -761,7 +762,26 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
               }}
               className="sg-card flex cursor-pointer flex-col gap-2.5 p-2.5"
             >
-              <StackedPreview docs={catDocs} />
+              {(() => {
+                const coverUrl = sanitizeCoverImageUrl(cat.coverImage);
+                if (coverUrl) {
+                  return (
+                    <div
+                      className="aspect-[16/10] w-full overflow-hidden rounded-[8px] border"
+                      style={{ borderColor: 'var(--sg-border)' }}
+                    >
+                      <img
+                        src={coverUrl}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                  );
+                }
+                return <StackedPreview docs={catDocs} />;
+              })()}
               <div className="flex items-start justify-between gap-1 px-0.5">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">

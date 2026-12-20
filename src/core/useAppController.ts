@@ -15,6 +15,7 @@ import {
   inferSourceAppIdFromUrl,
   normalizeHtmlForSandbox,
   prepareHtmlForViewing,
+  sanitizeCoverImageUrl,
   sha256Hex,
   sniffAndDecodeHtml,
 } from './html';
@@ -1091,14 +1092,16 @@ export function useAppController(): AppController {
   );
 
   const createCategory = useCallback(
-    async (name: string, color: string, icon = 'folder'): Promise<Category> => {
+    async (name: string, color: string, icon = 'folder', coverImage?: string): Promise<Category> => {
       const nextSort =
         categoriesRef.current.reduce((max, c) => Math.max(max, c.sortOrder), 0) + 1;
+      const safeCover = sanitizeCoverImageUrl(coverImage);
       const category: Category = {
         id: makeId('cat'),
         name: name.trim() || '新分类',
         icon,
         color,
+        ...(safeCover ? { coverImage: safeCover } : {}),
         sortOrder: nextSort,
         createdAt: Date.now(),
       };
@@ -1111,11 +1114,16 @@ export function useAppController(): AppController {
   );
 
   const updateCategory = useCallback(
-    async (id: string, patch: Partial<Pick<Category, 'name' | 'color' | 'icon'>>) => {
+    async (id: string, patch: Partial<Pick<Category, 'name' | 'color' | 'icon' | 'coverImage'>>) => {
       const existing = categoriesRef.current.find((c) => c.id === id);
       if (!existing) return;
-      const updated: Category = { ...existing, ...patch, isSystem: existing.isSystem };
+      const nextPatch = { ...patch };
+      if ('coverImage' in nextPatch) {
+        nextPatch.coverImage = sanitizeCoverImageUrl(nextPatch.coverImage);
+      }
+      const updated: Category = { ...existing, ...nextPatch, isSystem: existing.isSystem };
       await vaultDb.saveCategory(updated);
+      categoriesRef.current = categoriesRef.current.map((c) => (c.id === id ? updated : c));
       setCategories((prev) => prev.map((c) => (c.id === id ? updated : c)));
     },
     []

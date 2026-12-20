@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { INBOX_CATEGORY_ID, getAppDescriptor } from '../../core/binding/aiRegistry';
+import { sanitizeCoverImageUrl } from '../../core/html';
 import type { AppController, Category, HtmlDocument } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useLongPress } from '../../shared/useLongPress';
@@ -1209,22 +1210,36 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 >
                   <ChevronLeft className="h-6 w-6" />
                 </button>
-                {activeCategory && (
-                  <span
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
-                    style={{
-                      backgroundColor: activeCategory.isSystem
-                        ? 'var(--zp-surface-subtle)'
-                        : `${activeCategory.color}1A`,
-                    }}
-                  >
-                    {renderCategoryIcon(
-                      activeCategory.icon || 'folder',
-                      'h-[18px] w-[18px]',
-                      activeCategory.isSystem ? 'var(--zp-ink-secondary)' : activeCategory.color
-                    )}
-                  </span>
-                )}
+                {activeCategory &&
+                  (() => {
+                    const activeCover = sanitizeCoverImageUrl(activeCategory.coverImage);
+                    if (activeCover) {
+                      return (
+                        <img
+                          src={activeCover}
+                          alt=""
+                          className="h-9 w-9 shrink-0 rounded-xl border object-cover"
+                          style={{ borderColor: 'var(--zp-border)' }}
+                        />
+                      );
+                    }
+                    return (
+                      <span
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+                        style={{
+                          backgroundColor: activeCategory.isSystem
+                            ? 'var(--zp-surface-subtle)'
+                            : `${activeCategory.color}1A`,
+                        }}
+                      >
+                        {renderCategoryIcon(
+                          activeCategory.icon || 'folder',
+                          'h-[18px] w-[18px]',
+                          activeCategory.isSystem ? 'var(--zp-ink-secondary)' : activeCategory.color
+                        )}
+                      </span>
+                    );
+                  })()}
                 <div className="min-w-0 flex-1 pl-0.5">
                   <h1
                     className="truncate text-[17.5px] font-bold tracking-tight"

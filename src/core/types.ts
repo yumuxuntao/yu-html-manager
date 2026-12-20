@@ -74,6 +74,7 @@ export interface Category {
   name: string;
   icon: string; // lucide icon key or emoji
   color: string;
+  coverImage?: string; // compressed offline data URL (webp/jpeg/png)
   sortOrder: number;
   isSystem?: boolean; // true for 'inbox'
   createdAt: number;
@@ -297,8 +298,11 @@ export interface AppActions {
   exportDocumentHtml: (docId: string) => Promise<void>;
 
   // Categories CRUD
-  createCategory: (name: string, color: string, icon?: string) => Promise<Category>;
-  updateCategory: (id: string, patch: Partial<Pick<Category, 'name' | 'color' | 'icon'>>) => Promise<void>;
+  createCategory: (name: string, color: string, icon?: string, coverImage?: string) => Promise<Category>;
+  updateCategory: (
+    id: string,
+    patch: Partial<Pick<Category, 'name' | 'color' | 'icon' | 'coverImage'>>
+  ) => Promise<void>;
   deleteCategory: (id: string) => Promise<void>;
   batchDeleteCategories: (ids: string[]) => Promise<void>;
 

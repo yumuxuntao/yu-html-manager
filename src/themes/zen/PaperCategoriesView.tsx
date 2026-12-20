@@ -3,6 +3,9 @@ import {
   Check,
   FolderInput,
   FolderPlus,
+  ImageOff,
+  ImagePlus,
+  Loader2,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -11,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { INBOX_CATEGORY_ID } from '../../core/binding/aiRegistry';
+import { compressFolderCoverFile, sanitizeCoverImageUrl } from '../../core/html';
 import type { AppController, Category } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useLongPress } from '../../shared/useLongPress';
@@ -24,6 +28,8 @@ interface PaperCategoriesViewProps {
   onStartQuickImport: (categoryId: string) => void;
   onBatchModeChange?: (active: boolean) => void;
 }
+
+type CoverPickTarget = { kind: 'editor' } | { kind: 'direct'; catId: string };
 
 export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   controller,
@@ -39,6 +45,9 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   const [nameDraft, setNameDraft] = useState('');
   const [colorDraft, setColorDraft] = useState<string>(ZEN_CATEGORY_SWATCHES[0]);
   const [iconDraft, setIconDraft] = useState<string>('folder');
+  const [coverDraft, setCoverDraft] = useState<string | undefined>(undefined);
+  const [coverLoading, setCoverLoading] = useState(false);
+  const [coverError, setCoverError] = useState<string | null>(null);
   const [menuTarget, setMenuTarget] = useState<Category | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Category | null>(null);
 
@@ -46,6 +55,18 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+
+  const coverInputRef = useRef<HTMLInputElement | null>(null);
+  const coverPickTargetRef = useRef<CoverPickTarget>({ kind: 'editor' });
+  const coverRequestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const exitBatchMode = () => {
     setBatchMode(false);
@@ -79,8 +100,11 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   useBackHandler(
     Boolean(editorMode),
     () => {
-      setEditorMode(null);
-      setEditingCat(null);
+      if (!coverLoading) {
+        coverRequestSeqRef.current += 1;
+        setEditorMode(null);
+        setEditingCat(null);
+      }
     },
     BACK_PRIORITY.MODAL
   );
@@ -212,11 +236,15 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   const hasAnyFolder = customCategories.length > 0 || Boolean(inboxStats && inboxStats.count > 0);
 
   const openCreate = useCallback(() => {
+    coverRequestSeqRef.current += 1;
     setEditorMode('create');
     setEditingCat(null);
     setNameDraft('');
     setColorDraft(ZEN_CATEGORY_SWATCHES[customCategories.length % ZEN_CATEGORY_SWATCHES.length]);
     setIconDraft('folder');
+    setCoverDraft(undefined);
+    setCoverError(null);
+    setCoverLoading(false);
   }, [customCategories.length]);
 
   const lastCreateNonceRef = useRef(createFolderNonce);
@@ -228,23 +256,66 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   }, [createFolderNonce, openCreate]);
 
   const openEdit = (cat: Category) => {
+    coverRequestSeqRef.current += 1;
     setEditorMode('edit');
     setEditingCat(cat);
     setNameDraft(cat.name);
     setColorDraft(cat.color);
     setIconDraft(cat.icon || 'folder');
+    setCoverDraft(sanitizeCoverImageUrl(cat.coverImage));
+    setCoverError(null);
+    setCoverLoading(false);
+  };
+
+  const triggerCoverPicker = (target: CoverPickTarget) => {
+    coverPickTargetRef.current = target;
+    setCoverError(null);
+    if (coverInputRef.current) {
+      coverInputRef.current.value = '';
+      coverInputRef.current.click();
+    }
+  };
+
+  const handleCoverFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const target = coverPickTargetRef.current;
+    const reqSeq = ++coverRequestSeqRef.current;
+    setCoverLoading(true);
+    setCoverError(null);
+
+    try {
+      const dataUrl = await compressFolderCoverFile(file);
+      if (!mountedRef.current || reqSeq !== coverRequestSeqRef.current) return;
+
+      if (target.kind === 'editor') {
+        setCoverDraft(dataUrl);
+      } else {
+        await actions.updateCategory(target.catId, { coverImage: dataUrl });
+      }
+    } catch (err) {
+      if (!mountedRef.current || reqSeq !== coverRequestSeqRef.current) return;
+      setCoverError(err instanceof Error ? err.message : '封面处理失败，请换一张照片重试');
+    } finally {
+      if (mountedRef.current && reqSeq === coverRequestSeqRef.current) {
+        setCoverLoading(false);
+      }
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nameDraft.trim()) return;
+    if (!nameDraft.trim() || coverLoading) return;
     if (editorMode === 'create') {
-      await actions.createCategory(nameDraft.trim(), colorDraft, iconDraft);
+      await actions.createCategory(nameDraft.trim(), colorDraft, iconDraft, coverDraft);
     } else if (editorMode === 'edit' && editingCat) {
       await actions.updateCategory(editingCat.id, {
         name: nameDraft.trim(),
         color: colorDraft,
         icon: iconDraft,
+        coverImage: coverDraft,
       });
     }
     setEditorMode(null);
@@ -252,12 +323,22 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   };
 
   const showOwnHeader = !hideHomeHeader || batchMode;
+  const menuTargetCover = menuTarget ? sanitizeCoverImageUrl(menuTarget.coverImage) : undefined;
 
   return (
     <div
       className={`flex flex-col ${showOwnHeader ? 'min-h-[100dvh]' : 'flex-1'}`}
       style={{ backgroundColor: 'var(--zp-bg)' }}
     >
+      {/* Hidden album picker — no `capture` attribute so Android opens gallery / photo picker */}
+      <input
+        ref={coverInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => void handleCoverFileSelected(e)}
+      />
+
       {showOwnHeader && (
         <header
           className="sticky top-0 z-20 border-b"
@@ -328,6 +409,30 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
         </header>
       )}
 
+      {/* Subtle inline error banner when direct album cover selection fails */}
+      {!editorMode && coverError && (
+        <div className="px-4 pt-3">
+          <div
+            className="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-[13px]"
+            style={{
+              backgroundColor: 'var(--zp-danger-soft)',
+              borderColor: 'var(--zp-danger)',
+              color: 'var(--zp-danger)',
+            }}
+          >
+            <span className="min-w-0 flex-1">{coverError}</span>
+            <button
+              type="button"
+              aria-label="关闭提示"
+              onClick={() => setCoverError(null)}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="flex-1 px-4 pt-4" style={{ paddingBottom: 'calc(88px + var(--hv-safe-bottom))' }}>
         {!hasAnyFolder ? (
           <div
@@ -362,17 +467,45 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               const stats = folderStats.get(cat.id);
               const count = stats?.count ?? 0;
               const checked = selectedIds.has(cat.id);
+              const coverUrl = sanitizeCoverImageUrl(cat.coverImage);
+              const hasCover = Boolean(coverUrl);
               return (
                 <div
                   key={cat.id}
-                  className="relative flex min-h-[132px] min-w-0 flex-col overflow-hidden rounded-2xl border transition-colors"
+                  className="relative flex min-h-[138px] min-w-0 flex-col overflow-hidden rounded-2xl border transition-colors"
                   style={{
-                    backgroundColor:
-                      batchMode && checked ? 'var(--zp-surface-subtle)' : 'var(--zp-surface)',
+                    backgroundColor: hasCover
+                      ? '#111113'
+                      : batchMode && checked
+                        ? 'var(--zp-surface-subtle)'
+                        : 'var(--zp-surface)',
                     borderColor:
                       batchMode && checked ? 'var(--zp-ink-primary)' : 'var(--zp-border)',
+                    boxShadow:
+                      batchMode && checked ? '0 0 0 1.5px var(--zp-ink-primary)' : undefined,
                   }}
                 >
+                  {hasCover && (
+                    <>
+                      <img
+                        src={coverUrl}
+                        alt=""
+                        aria-hidden="true"
+                        loading="lazy"
+                        decoding="async"
+                        className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0"
+                        style={{
+                          background:
+                            'linear-gradient(180deg, rgba(0,0,0,0.16) 0%, rgba(0,0,0,0.22) 40%, rgba(0,0,0,0.78) 100%)',
+                        }}
+                      />
+                    </>
+                  )}
+
                   <button
                     type="button"
                     aria-pressed={batchMode ? checked : undefined}
@@ -385,27 +518,42 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                         onOpenCategoryInLibrary(cat.id);
                       }
                     }}
-                    className="flex w-full min-w-0 flex-1 select-none flex-col justify-between p-4 text-left active:opacity-75"
+                    className="relative z-10 flex w-full min-w-0 flex-1 select-none flex-col justify-between p-4 text-left active:opacity-80"
                     style={{ WebkitTouchCallout: 'none' }}
                   >
                     <div className="flex items-start justify-between pr-7">
-                      <span
-                        className="flex h-11 w-11 items-center justify-center rounded-2xl"
-                        style={{ backgroundColor: `${cat.color}1A` }}
-                      >
-                        {renderCategoryIcon(cat.icon, 'h-6 w-6', cat.color)}
-                      </span>
+                      {hasCover ? (
+                        <span
+                          className="flex h-8 w-8 items-center justify-center rounded-xl"
+                          style={{ backgroundColor: 'rgba(0,0,0,0.36)' }}
+                        >
+                          {renderCategoryIcon(cat.icon, 'h-[18px] w-[18px]', '#ffffff')}
+                        </span>
+                      ) : (
+                        <span
+                          className="flex h-11 w-11 items-center justify-center rounded-2xl"
+                          style={{ backgroundColor: `${cat.color}1A` }}
+                        >
+                          {renderCategoryIcon(cat.icon, 'h-6 w-6', cat.color)}
+                        </span>
+                      )}
                     </div>
                     <div className="mt-4 min-w-0">
                       <div
                         className="truncate text-[16px] font-semibold leading-snug"
-                        style={{ color: 'var(--zp-ink-primary)' }}
+                        style={{
+                          color: hasCover ? '#ffffff' : 'var(--zp-ink-primary)',
+                          textShadow: hasCover ? '0 1px 2px rgba(0,0,0,0.45)' : undefined,
+                        }}
                       >
                         {cat.name}
                       </div>
                       <div
                         className="mt-1 flex items-center gap-1.5 truncate text-[12.5px] tabular-nums"
-                        style={{ color: 'var(--zp-ink-secondary)' }}
+                        style={{
+                          color: hasCover ? 'rgba(255,255,255,0.84)' : 'var(--zp-ink-secondary)',
+                          textShadow: hasCover ? '0 1px 2px rgba(0,0,0,0.35)' : undefined,
+                        }}
                       >
                         <span>{count} 篇</span>
                         {stats?.latestAt ? (
@@ -421,17 +569,22 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                   {batchMode ? (
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute right-3.5 top-3.5 flex h-[22px] w-[22px] items-center justify-center rounded-full border transition-colors"
+                      className="pointer-events-none absolute right-3.5 top-3.5 z-20 flex h-[22px] w-[22px] items-center justify-center rounded-full border transition-colors"
                       style={
                         checked
                           ? {
                               backgroundColor: 'var(--zp-accent)',
                               borderColor: 'var(--zp-accent)',
                               color: 'var(--zp-accent-fg)',
+                              boxShadow: hasCover
+                                ? '0 0 0 1.5px rgba(255,255,255,0.75)'
+                                : undefined,
                             }
                           : {
-                              backgroundColor: 'var(--zp-surface)',
-                              borderColor: 'var(--zp-border-strong)',
+                              backgroundColor: hasCover ? 'rgba(0,0,0,0.38)' : 'var(--zp-surface)',
+                              borderColor: hasCover
+                                ? 'rgba(255,255,255,0.8)'
+                                : 'var(--zp-border-strong)',
                             }
                       }
                     >
@@ -445,8 +598,17 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                         e.stopPropagation();
                         setMenuTarget(cat);
                       }}
-                      className="absolute right-2 top-2.5 flex h-9 w-9 items-center justify-center rounded-xl active:opacity-70"
-                      style={{ color: 'var(--zp-ink-tertiary)' }}
+                      className="absolute right-2 top-2.5 z-20 flex h-9 w-9 items-center justify-center rounded-xl active:opacity-75"
+                      style={
+                        hasCover
+                          ? {
+                              backgroundColor: 'rgba(0,0,0,0.36)',
+                              color: '#ffffff',
+                            }
+                          : {
+                              color: 'var(--zp-ink-tertiary)',
+                            }
+                      }
                     >
                       <MoreHorizontal className="h-[18px] w-[18px]" />
                     </button>
@@ -462,7 +624,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                 onClick={() => {
                   if (!batchMode) onOpenCategoryInLibrary(inboxCategory.id);
                 }}
-                className={`flex min-h-[132px] min-w-0 flex-col justify-between overflow-hidden rounded-2xl border p-4 text-left transition-all ${
+                className={`flex min-h-[138px] min-w-0 flex-col justify-between overflow-hidden rounded-2xl border p-4 text-left transition-all ${
                   batchMode ? 'pointer-events-none opacity-45' : 'active:opacity-75'
                 }`}
                 style={{
@@ -499,7 +661,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               <button
                 type="button"
                 onClick={openCreate}
-                className="flex min-h-[132px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed p-4 text-center active:opacity-75"
+                className="flex min-h-[138px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed p-4 text-center active:opacity-75"
                 style={{
                   borderColor: 'var(--zp-border-strong)',
                   color: 'var(--zp-ink-secondary)',
@@ -612,12 +774,28 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto mb-3 h-1.5 w-11 rounded-full opacity-20" style={{ backgroundColor: 'var(--zp-ink-primary)' }} />
-            <div className="mb-1.5 border-b px-2 pb-3" style={{ borderColor: 'var(--zp-border)' }}>
-              <div className="truncate text-[17.5px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
-                {menuTarget.name}
-              </div>
-              <div className="mt-0.5 text-[13px] tabular-nums" style={{ color: 'var(--zp-ink-secondary)' }}>
-                {folderStats.get(menuTarget.id)?.count ?? 0} 篇 HTML
+            <div className="mb-1.5 flex items-center gap-3 border-b px-2 pb-3" style={{ borderColor: 'var(--zp-border)' }}>
+              {menuTargetCover ? (
+                <img
+                  src={menuTargetCover}
+                  alt=""
+                  className="h-11 w-11 shrink-0 rounded-xl object-cover"
+                />
+              ) : (
+                <span
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                  style={{ backgroundColor: `${menuTarget.color}1A` }}
+                >
+                  {renderCategoryIcon(menuTarget.icon, 'h-5 w-5', menuTarget.color)}
+                </span>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[17.5px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
+                  {menuTarget.name}
+                </div>
+                <div className="mt-0.5 text-[13px] tabular-nums" style={{ color: 'var(--zp-ink-secondary)' }}>
+                  {folderStats.get(menuTarget.id)?.count ?? 0} 篇 HTML
+                </div>
               </div>
             </div>
             <div className="space-y-0.5 py-1">
@@ -640,6 +818,42 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                   </div>
                 </div>
               </button>
+              <button
+                type="button"
+                disabled={coverLoading}
+                onClick={() => {
+                  const target = menuTarget;
+                  setMenuTarget(null);
+                  triggerCoverPicker({ kind: 'direct', catId: target.id });
+                }}
+                className="zp-ghost flex min-h-[58px] w-full items-center gap-4 rounded-2xl px-3.5 py-2 text-left disabled:opacity-50"
+              >
+                <ImagePlus className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[16.5px] font-medium" style={{ color: 'var(--zp-ink-primary)' }}>
+                    {menuTargetCover ? '更换相册封面' : '从相册设置封面'}
+                  </div>
+                  <div className="mt-0.5 text-[12.5px]" style={{ color: 'var(--zp-ink-secondary)' }}>
+                    挑选一张照片作为该文件夹封面
+                  </div>
+                </div>
+              </button>
+              {menuTargetCover && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = menuTarget.id;
+                    coverRequestSeqRef.current += 1;
+                    setMenuTarget(null);
+                    void actions.updateCategory(id, { coverImage: undefined });
+                  }}
+                  className="zp-ghost flex min-h-[54px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16px] font-medium"
+                  style={{ color: 'var(--zp-ink-secondary)' }}
+                >
+                  <ImageOff className="h-[22px] w-[22px] shrink-0" />
+                  移除自定义封面
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -686,7 +900,13 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
           data-no-swipe="true"
           className="fixed inset-0 z-[65] flex items-end justify-center zp-anim-fade"
           style={{ backgroundColor: 'var(--zp-scrim)' }}
-          onClick={() => setEditorMode(null)}
+          onClick={() => {
+            if (!coverLoading) {
+              coverRequestSeqRef.current += 1;
+              setEditorMode(null);
+              setEditingCat(null);
+            }
+          }}
         >
           <form
             onSubmit={handleSave}
@@ -705,8 +925,13 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               <button
                 type="button"
                 aria-label="关闭"
-                onClick={() => setEditorMode(null)}
-                className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full"
+                disabled={coverLoading}
+                onClick={() => {
+                  coverRequestSeqRef.current += 1;
+                  setEditorMode(null);
+                  setEditingCat(null);
+                }}
+                className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full disabled:opacity-40"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 <X className="h-5 w-5" />
@@ -727,6 +952,91 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                 color: 'var(--zp-ink-primary)',
               }}
             />
+
+            {/* Custom album cover picker & live preview */}
+            <div className="space-y-2">
+              <div className="text-[13px] font-medium" style={{ color: 'var(--zp-ink-secondary)' }}>
+                文件夹封面（可选）
+              </div>
+              {coverDraft ? (
+                <div className="space-y-2">
+                  <div className="relative h-32 w-full overflow-hidden rounded-2xl border" style={{ borderColor: 'var(--zp-border)' }}>
+                    <img
+                      src={coverDraft}
+                      alt="文件夹封面预览"
+                      className="h-full w-full object-cover"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0"
+                      style={{
+                        background:
+                          'linear-gradient(180deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.68) 100%)',
+                      }}
+                    />
+                    <div className="absolute inset-x-3.5 bottom-2.5 flex items-center gap-2 text-white">
+                      {renderCategoryIcon(iconDraft, 'h-4 w-4 shrink-0', '#ffffff')}
+                      <span className="truncate text-[14.5px] font-semibold">
+                        {nameDraft.trim() || '文件夹预览'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={coverLoading}
+                      onClick={() => triggerCoverPicker({ kind: 'editor' })}
+                      className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border text-[13.5px] font-medium active:opacity-80 disabled:opacity-45"
+                      style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
+                    >
+                      {coverLoading ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <ImagePlus className="h-4 w-4" />
+                      )}
+                      {coverLoading ? '处理中…' : '更换照片'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={coverLoading}
+                      onClick={() => {
+                        setCoverDraft(undefined);
+                        setCoverError(null);
+                      }}
+                      className="flex h-10 items-center justify-center gap-1.5 rounded-xl border px-3.5 text-[13.5px] font-medium active:opacity-80 disabled:opacity-45"
+                      style={{ borderColor: 'var(--zp-border)', color: 'var(--zp-ink-secondary)' }}
+                    >
+                      <ImageOff className="h-4 w-4" />
+                      移除
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={coverLoading}
+                  onClick={() => triggerCoverPicker({ kind: 'editor' })}
+                  className="flex h-16 w-full items-center justify-center gap-2 rounded-2xl border border-dashed text-[14px] font-medium active:opacity-80 disabled:opacity-50"
+                  style={{
+                    borderColor: 'var(--zp-border-strong)',
+                    backgroundColor: 'var(--zp-surface)',
+                    color: 'var(--zp-ink-secondary)',
+                  }}
+                >
+                  {coverLoading ? (
+                    <Loader2 className="h-[18px] w-[18px] animate-spin" />
+                  ) : (
+                    <ImagePlus className="h-[18px] w-[18px]" />
+                  )}
+                  <span>{coverLoading ? '正在压缩照片…' : '从相册选择照片作为封面'}</span>
+                </button>
+              )}
+              {coverError && (
+                <p className="text-[12.5px]" style={{ color: 'var(--zp-danger)' }}>
+                  {coverError}
+                </p>
+              )}
+            </div>
 
             <div className="flex flex-wrap gap-3">
               {ZEN_CATEGORY_SWATCHES.map((swatch) => (
@@ -768,10 +1078,11 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
 
             <button
               type="submit"
-              className="min-h-[48px] w-full rounded-2xl text-[15.5px] font-semibold"
+              disabled={coverLoading}
+              className="min-h-[48px] w-full rounded-2xl text-[15.5px] font-semibold disabled:opacity-50"
               style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
             >
-              {editorMode === 'create' ? '创建' : '保存'}
+              {coverLoading ? '封面处理中…' : editorMode === 'create' ? '创建' : '保存'}
             </button>
           </form>
         </div>

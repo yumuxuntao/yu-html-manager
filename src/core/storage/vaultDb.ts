@@ -1,5 +1,5 @@
 import { INBOX_CATEGORY_ID } from '../binding/aiRegistry';
-import { normalizeHtmlForSandbox } from '../html';
+import { normalizeHtmlForSandbox, sanitizeCoverImageUrl } from '../html';
 import type {
   AiConversationBinding,
   AppSettings,
@@ -588,9 +588,14 @@ class VaultDatabase {
     const documents = Array.isArray(parsed.documents) ? parsed.documents : [];
     const contentsRaw = Array.isArray(parsed.contents) ? parsed.contents : [];
 
-    const validCategories = categories.filter(
-      (c): c is Category => Boolean(c && typeof c.id === 'string' && typeof c.name === 'string')
-    );
+    const validCategories = categories
+      .filter(
+        (c): c is Category => Boolean(c && typeof c.id === 'string' && typeof c.name === 'string')
+      )
+      .map((c) => {
+        const safeCover = sanitizeCoverImageUrl(c.coverImage);
+        return safeCover ? { ...c, coverImage: safeCover } : { ...c, coverImage: undefined };
+      });
     const validBindings = bindings.filter(
       (b): b is AiConversationBinding =>
         Boolean(b && typeof b.id === 'string' && typeof b.appId === 'string' && typeof b.categoryId === 'string')
