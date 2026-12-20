@@ -300,6 +300,7 @@ export interface AppActions {
   createCategory: (name: string, color: string, icon?: string) => Promise<Category>;
   updateCategory: (id: string, patch: Partial<Pick<Category, 'name' | 'color' | 'icon'>>) => Promise<void>;
   deleteCategory: (id: string) => Promise<void>;
+  batchDeleteCategories: (ids: string[]) => Promise<void>;
 
   // AI Conversation Bindings CRUD
   createBinding: (input: CreateBindingInput) => Promise<AiConversationBinding>;

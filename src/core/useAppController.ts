@@ -1163,6 +1163,67 @@ export function useAppController(): AppController {
     [selectedCategoryId, showNotice]
   );
 
+  const batchDeleteCategories = useCallback(
+    async (rawIds: string[]) => {
+      const deletableIds = new Set<string>();
+      for (const id of rawIds) {
+        if (!id || id === INBOX_CATEGORY_ID) continue;
+        const cat = categoriesRef.current.find((c) => c.id === id);
+        if (cat && !cat.isSystem) deletableIds.add(id);
+      }
+      if (deletableIds.size === 0) return;
+
+      const now = Date.now();
+      const affectedDocs = docsRef.current.filter((d) => deletableIds.has(d.categoryId));
+      if (affectedDocs.length > 0) {
+        await vaultDb.batchUpdateDocumentCategory(
+          affectedDocs.map((d) => d.id),
+          INBOX_CATEGORY_ID,
+          now
+        );
+        const nextDocs = docsRef.current.map((d) =>
+          deletableIds.has(d.categoryId)
+            ? { ...d, categoryId: INBOX_CATEGORY_ID, updatedAt: now }
+            : d
+        );
+        docsRef.current = nextDocs;
+        setDocuments(nextDocs);
+      }
+
+      const affectedBindings = bindingsRef.current
+        .filter((b) => deletableIds.has(b.categoryId))
+        .map<AiConversationBinding>((b) => ({
+          ...b,
+          enabled: false,
+          isActive: false,
+          disabledReason: 'category_deleted',
+          updatedAt: now,
+        }));
+      if (affectedBindings.length > 0) {
+        await vaultDb.saveBindingsBatch(affectedBindings);
+        const byId = new Map(affectedBindings.map((b) => [b.id, b]));
+        const nextBindings = bindingsRef.current.map((b) => byId.get(b.id) ?? b);
+        bindingsRef.current = nextBindings;
+        setBindings(nextBindings);
+      }
+
+      for (const id of deletableIds) {
+        await vaultDb.deleteCategory(id);
+      }
+      const nextCategories = categoriesRef.current.filter((c) => !deletableIds.has(c.id));
+      categoriesRef.current = nextCategories;
+      setCategories(nextCategories);
+      setSelectedCategoryId((cur) => (cur && deletableIds.has(cur) ? null : cur));
+      showNotice(
+        affectedDocs.length > 0
+          ? `已删除 ${deletableIds.size} 个文件夹，${affectedDocs.length} 篇文档已移至「未分类」`
+          : `已删除 ${deletableIds.size} 个文件夹`,
+        'info'
+      );
+    },
+    [showNotice]
+  );
+
   const createBinding = useCallback(async (input: CreateBindingInput): Promise<AiConversationBinding> => {
     const now = Date.now();
     const appDesc = getAppDescriptor(input.appId);
@@ -1432,6 +1493,7 @@ export function useAppController(): AppController {
       createCategory,
       updateCategory,
       deleteCategory,
+      batchDeleteCategories,
       createBinding,
       updateBinding,
       toggleBindingEnabled,
@@ -1474,6 +1536,7 @@ export function useAppController(): AppController {
       createCategory,
       updateCategory,
       deleteCategory,
+      batchDeleteCategories,
       createBinding,
       updateBinding,
       toggleBindingEnabled,

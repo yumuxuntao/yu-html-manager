@@ -40,6 +40,8 @@ interface PaperLibraryViewProps {
   onSwapOrder?: () => void;
   onExitFolderDetail?: () => void;
   onBatchModeChange?: (active: boolean) => void;
+  quickImportCategoryId?: string | null;
+  onFinishQuickImport?: () => void;
 }
 
 export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
@@ -53,6 +55,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   onSwapOrder,
   onExitFolderDetail,
   onBatchModeChange,
+  quickImportCategoryId = null,
+  onFinishQuickImport,
 }) => {
   const { state, actions } = controller;
   const isSidebar = variant === 'desktop-sidebar';
@@ -77,6 +81,9 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
 
+  const [quickImportSelectedIds, setQuickImportSelectedIds] = useState<Set<string>>(() => new Set());
+  const [quickImportBusy, setQuickImportBusy] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const categoryMap = useMemo(
@@ -94,6 +101,12 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     [state.categories]
   );
 
+  const quickImportCategory =
+    !isSidebar && quickImportCategoryId
+      ? categoryMap.get(quickImportCategoryId) ?? null
+      : null;
+  const inQuickImport = Boolean(quickImportCategory);
+
   const activeCategory = state.selectedCategoryId
     ? categoryMap.get(state.selectedCategoryId) ?? null
     : null;
@@ -102,6 +115,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     : null;
   const inFolderDetail =
     !isSidebar &&
+    !inQuickImport &&
     Boolean(state.selectedCategoryId || state.onlyStarred || state.selectedAppId);
   const activeFolderTitle = activeCategory
     ? activeCategory.name
@@ -166,13 +180,31 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   };
 
   useEffect(() => {
-    onBatchModeChange?.(batchMode);
+    setQuickImportSelectedIds(new Set());
+    setQuickImportBusy(false);
+    if (quickImportCategoryId) {
+      setBatchMode(false);
+      setSelectedIds(new Set());
+      setMoreOpen(false);
+      setActionDoc(null);
+    }
+  }, [quickImportCategoryId]);
+
+  useEffect(() => {
+    onBatchModeChange?.(batchMode || inQuickImport);
     return () => {
       onBatchModeChange?.(false);
     };
-  }, [batchMode, onBatchModeChange]);
+  }, [batchMode, inQuickImport, onBatchModeChange]);
 
-  useBackHandler(batchMode, () => { if (!batchBusy) exitBatchMode(); }, BACK_PRIORITY.BATCH_MODE);
+  useBackHandler(
+    inQuickImport,
+    () => {
+      if (!quickImportBusy) onFinishQuickImport?.();
+    },
+    BACK_PRIORITY.BATCH_MODE
+  );
+  useBackHandler(batchMode && !inQuickImport, () => { if (!batchBusy) exitBatchMode(); }, BACK_PRIORITY.BATCH_MODE);
   useBackHandler(moreOpen, () => setMoreOpen(false), BACK_PRIORITY.SHEET);
   useBackHandler(Boolean(catMenuId), () => setCatMenuId(null), BACK_PRIORITY.SHEET);
   useBackHandler(Boolean(actionDoc), () => setActionDoc(null), BACK_PRIORITY.SHEET);
@@ -199,8 +231,82 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   };
 
   const { getBindProps, consumeSuppressedClick } = useLongPress<string>(enterBatchModeWith, {
-    enabled: !batchMode,
+    enabled: !batchMode && !inQuickImport,
   });
+
+  const importableDocIds = useMemo(
+    () =>
+      inQuickImport && quickImportCategoryId
+        ? state.filteredDocuments
+            .filter((d) => d.categoryId !== quickImportCategoryId)
+            .map((d) => d.id)
+        : [],
+    [inQuickImport, quickImportCategoryId, state.filteredDocuments]
+  );
+
+  const allImportableSelected =
+    importableDocIds.length > 0 && importableDocIds.every((id) => quickImportSelectedIds.has(id));
+
+  const toggleQuickImportDoc = (docId: string) => {
+    setQuickImportSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(docId)) next.delete(docId);
+      else next.add(docId);
+      return next;
+    });
+  };
+
+  const toggleSelectAllImportable = () => {
+    if (allImportableSelected) {
+      setQuickImportSelectedIds(new Set());
+    } else {
+      setQuickImportSelectedIds(new Set(importableDocIds));
+    }
+  };
+
+  // Prune off-filter / already-in-folder selections during quick import
+  useEffect(() => {
+    if (!inQuickImport) return;
+    const allowed = new Set(importableDocIds);
+    setQuickImportSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (allowed.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [inQuickImport, importableDocIds]);
+
+  // Allow Escape to cancel quick-import multi-select mode
+  useEffect(() => {
+    if (!inQuickImport) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' &&
+        !quickImportBusy &&
+        !state.activeDocId &&
+        !state.importingUrl &&
+        !state.simulatorOpen &&
+        !state.backupModalOpen &&
+        !state.guideModalOpen
+      ) {
+        onFinishQuickImport?.();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    inQuickImport,
+    quickImportBusy,
+    onFinishQuickImport,
+    state.activeDocId,
+    state.importingUrl,
+    state.simulatorOpen,
+    state.backupModalOpen,
+    state.guideModalOpen,
+  ]);
 
   // Prune off-filter / deleted selections so hidden items can never be deleted unseen;
   // auto-exit cleanly when library becomes empty.
@@ -234,6 +340,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
         !creatingCat &&
         !editingCat &&
         !deleteCatTarget &&
+        (isSidebar || !state.activeDocId) &&
+        !state.importingUrl &&
         !state.simulatorOpen &&
         !state.backupModalOpen &&
         !state.guideModalOpen
@@ -244,6 +352,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    isSidebar,
     batchMode,
     batchMoveOpen,
     batchDeleteConfirm,
@@ -251,6 +360,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     creatingCat,
     editingCat,
     deleteCatTarget,
+    state.activeDocId,
+    state.importingUrl,
     state.simulatorOpen,
     state.backupModalOpen,
     state.guideModalOpen,
@@ -1006,8 +1117,43 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           paddingTop: 'var(--hv-safe-top)',
         }}
       >
-        {/* 56px mobile header — Edit Mode / Folder Detail / Home */}
-        {batchMode ? (
+        {/* 56px mobile header — Quick Import / Edit Mode / Folder Detail / Home */}
+        {inQuickImport && quickImportCategory ? (
+          <div className="flex h-14 items-center justify-between gap-2 px-4">
+            <button
+              type="button"
+              disabled={quickImportBusy}
+              onClick={() => onFinishQuickImport?.()}
+              className="-ml-2 flex min-h-[44px] shrink-0 items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+              style={{ color: 'var(--zp-ink-secondary)' }}
+            >
+              取消
+            </button>
+            <div className="min-w-0 flex-1 text-center">
+              <div
+                className="truncate text-[15.5px] font-semibold leading-tight"
+                style={{ color: 'var(--zp-ink-primary)' }}
+              >
+                导入到「{quickImportCategory.name}」
+              </div>
+              <div
+                className="mt-0.5 text-[12px] tabular-nums"
+                style={{ color: 'var(--zp-ink-secondary)' }}
+              >
+                已选 {quickImportSelectedIds.size} 篇
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={importableDocIds.length === 0 || quickImportBusy}
+              onClick={toggleSelectAllImportable}
+              className="-mr-2 flex min-h-[44px] shrink-0 items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+              style={{ color: 'var(--zp-ink-primary)' }}
+            >
+              {allImportableSelected ? '取消全选' : '全选'}
+            </button>
+          </div>
+        ) : batchMode ? (
           <div className="flex h-14 items-center justify-between gap-2 px-4">
             <button
               type="button"
@@ -1151,7 +1297,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
         )}
 
         {/* Home top switcher bar (Docs <-> Folders + Swap order) */}
-        {!batchMode && !inFolderDetail && onSelectView && onSwapOrder && (
+        {!batchMode && !inQuickImport && !inFolderDetail && onSelectView && onSwapOrder && (
           <ZenHomeSwitcherBar
             primaryView={primaryView}
             activeView={activeView}
@@ -1173,7 +1319,13 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               type="search"
               value={state.searchQuery}
               onChange={(e) => actions.setSearchQuery(e.target.value)}
-              placeholder={inFolderDetail ? `在「${activeFolderTitle}」中搜索…` : '搜索标题或正文…'}
+              placeholder={
+                inQuickImport
+                  ? '搜索要导入的 HTML…'
+                  : inFolderDetail
+                    ? `在「${activeFolderTitle}」中搜索…`
+                    : '搜索标题或正文…'
+              }
               className="min-w-0 flex-1 bg-transparent text-[15px] outline-none"
               style={{ color: 'var(--zp-ink-primary)' }}
             />
@@ -1200,16 +1352,20 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             <p className="text-[17px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
               {state.searchQuery.trim()
                 ? '没有找到匹配文档'
-                : inFolderDetail
-                  ? `「${activeFolderTitle}」里还没有 HTML`
-                  : '还没有保存的 HTML'}
+                : inQuickImport
+                  ? '还没有可导入的 HTML'
+                  : inFolderDetail
+                    ? `「${activeFolderTitle}」里还没有 HTML`
+                    : '还没有保存的 HTML'}
             </p>
             <p className="mt-2 max-w-[280px] text-[14px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
               {state.searchQuery.trim()
                 ? '换个关键词试试，或清空当前搜索。'
-                : inFolderDetail
-                  ? '可直接粘贴导入到此文件夹，或在主页长按已有文档移进来。'
-                  : '从 Gemini、浏览器或其他应用「分享链接」，或复制链接 / HTML 代码后一键粘贴导入。'}
+                : inQuickImport
+                  ? '先导入或粘贴一些 HTML 页面后，就可以批量快速归入此文件夹。'
+                  : inFolderDetail
+                    ? '可直接粘贴导入到此文件夹，或在主页长按已有文档移进来。'
+                    : '从 Gemini、浏览器或其他应用「分享链接」，或复制链接 / HTML 代码后一键粘贴导入。'}
             </p>
             <div className="mt-6 flex w-full max-w-[280px] flex-col gap-2.5">
               {state.searchQuery.trim() ? (
@@ -1220,6 +1376,15 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
                 >
                   清空搜索
+                </button>
+              ) : inQuickImport ? (
+                <button
+                  type="button"
+                  onClick={() => onFinishQuickImport?.()}
+                  className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border text-[15px] font-medium active:opacity-80"
+                  style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
+                >
+                  返回文件夹总览
                 </button>
               ) : (
                 <>
@@ -1282,29 +1447,42 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   {group.items.map((doc) => {
                     const app = getAppDescriptor(doc.sourceAppId);
                     const cat = categoryMap.get(doc.categoryId);
-                    const checked = selectedIds.has(doc.id);
+                    const alreadyInTarget =
+                      inQuickImport && quickImportCategoryId !== null && doc.categoryId === quickImportCategoryId;
+                    const checked = inQuickImport
+                      ? quickImportSelectedIds.has(doc.id)
+                      : selectedIds.has(doc.id);
+                    const isSelectRow = batchMode || inQuickImport;
                     return (
                       <div
                         key={doc.id}
-                        className="zp-row flex min-h-[72px] items-center border-b"
+                        className={`zp-row flex min-h-[72px] items-center border-b ${
+                          alreadyInTarget ? 'opacity-55' : ''
+                        }`}
                         style={{
                           borderColor: 'var(--zp-border)',
-                          backgroundColor: batchMode && checked ? 'var(--zp-surface-subtle)' : undefined,
+                          backgroundColor:
+                            isSelectRow && checked ? 'var(--zp-surface-subtle)' : undefined,
                         }}
                       >
                         <button
                           type="button"
-                          aria-pressed={batchMode ? checked : undefined}
-                          {...getBindProps(doc.id)}
+                          disabled={alreadyInTarget || quickImportBusy}
+                          aria-pressed={isSelectRow && !alreadyInTarget ? checked : undefined}
+                          {...(inQuickImport ? {} : getBindProps(doc.id))}
                           onClick={() => {
+                            if (inQuickImport) {
+                              if (!alreadyInTarget) toggleQuickImportDoc(doc.id);
+                              return;
+                            }
                             if (consumeSuppressedClick()) return;
                             if (batchMode) toggleSelectDoc(doc.id);
                             else void actions.openDocument(doc.id);
                           }}
-                          className="flex min-w-0 flex-1 select-none items-center gap-3.5 py-3.5 pl-4 pr-2 text-left"
+                          className="flex min-w-0 flex-1 select-none items-center gap-3.5 py-3.5 pl-4 pr-3 text-left disabled:cursor-default"
                           style={{ WebkitTouchCallout: 'none' }}
                         >
-                          {batchMode && renderSelectDot(checked, 'md')}
+                          {isSelectRow && renderSelectDot(alreadyInTarget || checked, 'md')}
                           <div className="min-w-0 flex-1">
                             <div
                               className="truncate text-[16px] font-medium leading-[22px]"
@@ -1331,8 +1509,19 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                               <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
                             </div>
                           </div>
+                          {alreadyInTarget && (
+                            <span
+                              className="shrink-0 rounded-full px-2.5 py-1 text-[11.5px] font-medium"
+                              style={{
+                                backgroundColor: 'var(--zp-surface-subtle)',
+                                color: 'var(--zp-ink-secondary)',
+                              }}
+                            >
+                              已在此文件夹
+                            </span>
+                          )}
                         </button>
-                        {!batchMode && (
+                        {!isSelectRow && (
                           <button
                             type="button"
                             aria-label="文档菜单"
@@ -1353,8 +1542,52 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
         )}
       </div>
 
-      {batchMode && (
+      {inQuickImport && quickImportCategory && (
         <div
+          data-no-swipe="true"
+          className="fixed inset-x-0 bottom-0 z-40 flex items-center border-t px-4 py-2.5 zp-anim-fade"
+          style={{
+            backgroundColor: 'var(--zp-surface-elevated)',
+            borderColor: 'var(--zp-border)',
+            paddingBottom: 'calc(10px + var(--hv-safe-bottom))',
+          }}
+        >
+          <button
+            type="button"
+            disabled={quickImportSelectedIds.size === 0 || quickImportBusy}
+            onClick={async () => {
+              if (quickImportBusy) return;
+              const ids = Array.from(quickImportSelectedIds);
+              if (ids.length === 0) return;
+              setQuickImportBusy(true);
+              try {
+                await actions.batchMoveDocuments(ids, quickImportCategory.id);
+              } finally {
+                setQuickImportBusy(false);
+                onFinishQuickImport?.();
+              }
+            }}
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl px-4 text-[15.5px] font-semibold transition-opacity active:opacity-90 disabled:opacity-40"
+            style={{
+              backgroundColor: 'var(--zp-accent)',
+              color: 'var(--zp-accent-fg)',
+            }}
+          >
+            <FolderInput className="h-5 w-5 shrink-0" />
+            <span className="truncate">
+              {quickImportBusy
+                ? '正在导入…'
+                : quickImportSelectedIds.size > 0
+                  ? `导入 ${quickImportSelectedIds.size} 篇到「${quickImportCategory.name}」`
+                  : '请选择要导入的 HTML'}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {batchMode && !inQuickImport && (
+        <div
+          data-no-swipe="true"
           className="fixed inset-x-0 bottom-0 z-40 flex items-stretch border-t zp-anim-fade"
           style={{
             backgroundColor: 'var(--zp-surface-elevated)',

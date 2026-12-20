@@ -1,8 +1,19 @@
-import React, { useMemo, useState } from 'react';
-import { FolderPlus, MoreHorizontal, Pencil, Plus, Settings, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  FolderInput,
+  FolderPlus,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Settings,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { INBOX_CATEGORY_ID } from '../../core/binding/aiRegistry';
 import type { AppController, Category, HomePrimaryView } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
+import { useLongPress } from '../../shared/useLongPress';
 import { ZenHomeSwitcherBar } from './ZenHomeSwitcherBar';
 import { ZEN_CATEGORY_SWATCHES, ZEN_ICON_KEYS, formatShortTime, renderCategoryIcon } from './helpers';
 
@@ -14,6 +25,8 @@ interface PaperCategoriesViewProps {
   onSelectView: (view: HomePrimaryView) => void;
   onSwapOrder: () => void;
   onOpenCategoryInLibrary: (categoryId: string) => void;
+  onStartQuickImport: (categoryId: string) => void;
+  onBatchModeChange?: (active: boolean) => void;
 }
 
 export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
@@ -24,6 +37,8 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   onSelectView,
   onSwapOrder,
   onOpenCategoryInLibrary,
+  onStartQuickImport,
+  onBatchModeChange,
 }) => {
   const { state, actions } = controller;
   const [editorMode, setEditorMode] = useState<'create' | 'edit' | null>(null);
@@ -34,7 +49,40 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   const [menuTarget, setMenuTarget] = useState<Category | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Category | null>(null);
 
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  const exitBatchMode = () => {
+    setBatchMode(false);
+    setSelectedIds(new Set());
+    setBatchDeleteConfirm(false);
+    setBatchBusy(false);
+  };
+
+  useEffect(() => {
+    onBatchModeChange?.(batchMode);
+    return () => {
+      onBatchModeChange?.(false);
+    };
+  }, [batchMode, onBatchModeChange]);
+
+  useBackHandler(
+    batchMode,
+    () => {
+      if (!batchBusy) exitBatchMode();
+    },
+    BACK_PRIORITY.BATCH_MODE
+  );
   useBackHandler(Boolean(menuTarget), () => setMenuTarget(null), BACK_PRIORITY.SHEET);
+  useBackHandler(
+    batchDeleteConfirm,
+    () => {
+      if (!batchBusy) setBatchDeleteConfirm(false);
+    },
+    BACK_PRIORITY.MODAL
+  );
   useBackHandler(
     Boolean(editorMode),
     () => {
@@ -71,6 +119,101 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
         .sort((a, b) => a.sortOrder - b.sortOrder),
     [state.categories]
   );
+
+  const customCatIds = useMemo(() => customCategories.map((c) => c.id), [customCategories]);
+
+  // Prune deleted folder ids from selection and auto-exit when no custom folders remain
+  useEffect(() => {
+    if (!batchMode) return;
+    if (customCategories.length === 0) {
+      exitBatchMode();
+      return;
+    }
+    const existing = new Set(customCatIds);
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (existing.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [batchMode, customCategories.length, customCatIds]);
+
+  // Allow Escape to exit folder multi-select when no overlay is above it
+  useEffect(() => {
+    if (!batchMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' &&
+        !batchDeleteConfirm &&
+        !batchBusy &&
+        !editorMode &&
+        !deleteTarget &&
+        !menuTarget &&
+        !state.activeDocId &&
+        !state.importingUrl &&
+        !state.simulatorOpen &&
+        !state.backupModalOpen &&
+        !state.guideModalOpen
+      ) {
+        exitBatchMode();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    batchMode,
+    batchDeleteConfirm,
+    batchBusy,
+    editorMode,
+    deleteTarget,
+    menuTarget,
+    state.activeDocId,
+    state.importingUrl,
+    state.simulatorOpen,
+    state.backupModalOpen,
+    state.guideModalOpen,
+  ]);
+
+  const enterBatchModeWith = (catId: string) => {
+    setMenuTarget(null);
+    setBatchMode(true);
+    setSelectedIds(new Set([catId]));
+  };
+
+  const { getBindProps, consumeSuppressedClick } = useLongPress<string>(enterBatchModeWith, {
+    enabled: !batchMode,
+  });
+
+  const toggleSelectFolder = (catId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(catId)) next.delete(catId);
+      else next.add(catId);
+      return next;
+    });
+  };
+
+  const allSelected =
+    customCatIds.length > 0 && customCatIds.every((id) => selectedIds.has(id));
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(customCatIds));
+    }
+  };
+
+  const selectedDocCount = useMemo(() => {
+    let total = 0;
+    for (const id of selectedIds) {
+      total += folderStats.get(id)?.count ?? 0;
+    }
+    return total;
+  }, [selectedIds, folderStats]);
 
   const inboxStats = inboxCategory ? folderStats.get(inboxCategory.id) : undefined;
   const hasAnyFolder = customCategories.length > 0 || Boolean(inboxStats && inboxStats.count > 0);
@@ -117,44 +260,75 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
           paddingTop: 'var(--hv-safe-top)',
         }}
       >
-        <div className="flex h-14 items-center justify-between gap-2 px-4">
-          <h1 className="text-[20px] font-bold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
-            Yu's HTML
-          </h1>
-          <div className="flex items-center gap-1">
+        {batchMode ? (
+          <div className="flex h-14 items-center justify-between gap-2 px-4">
             <button
               type="button"
-              onClick={openCreate}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
-              style={{
-                borderColor: 'var(--zp-border-strong)',
-                backgroundColor: 'var(--zp-surface-subtle)',
-                color: 'var(--zp-ink-primary)',
-              }}
-            >
-              <FolderPlus className="h-4 w-4" />
-              新建文件夹
-            </button>
-            <button
-              type="button"
-              aria-label="外观与设置"
-              onClick={() => actions.setGuideModalOpen(true)}
-              className="zp-ghost -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
+              disabled={batchBusy}
+              onClick={exitBatchMode}
+              className="-ml-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
               style={{ color: 'var(--zp-ink-secondary)' }}
             >
-              <Settings className="h-[21px] w-[21px]" />
+              取消
+            </button>
+            <span
+              className="text-[16px] font-semibold tabular-nums"
+              style={{ color: 'var(--zp-ink-primary)' }}
+            >
+              已选 {selectedIds.size} 个文件夹
+            </span>
+            <button
+              type="button"
+              disabled={customCatIds.length === 0 || batchBusy}
+              onClick={toggleSelectAll}
+              className="-mr-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+              style={{ color: 'var(--zp-ink-primary)' }}
+            >
+              {allSelected ? '取消全选' : '全选'}
             </button>
           </div>
-        </div>
+        ) : (
+          <>
+            <div className="flex h-14 items-center justify-between gap-2 px-4">
+              <h1 className="text-[20px] font-bold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
+                Yu's HTML
+              </h1>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={openCreate}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+                  style={{
+                    borderColor: 'var(--zp-border-strong)',
+                    backgroundColor: 'var(--zp-surface-subtle)',
+                    color: 'var(--zp-ink-primary)',
+                  }}
+                >
+                  <FolderPlus className="h-4 w-4" />
+                  新建文件夹
+                </button>
+                <button
+                  type="button"
+                  aria-label="外观与设置"
+                  onClick={() => actions.setGuideModalOpen(true)}
+                  className="zp-ghost -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
+                  style={{ color: 'var(--zp-ink-secondary)' }}
+                >
+                  <Settings className="h-[21px] w-[21px]" />
+                </button>
+              </div>
+            </div>
 
-        <ZenHomeSwitcherBar
-          primaryView={primaryView}
-          activeView={activeView}
-          docsCount={state.documents.length}
-          foldersCount={foldersCount}
-          onSelectView={onSelectView}
-          onSwapOrder={onSwapOrder}
-        />
+            <ZenHomeSwitcherBar
+              primaryView={primaryView}
+              activeView={activeView}
+              docsCount={state.documents.length}
+              foldersCount={foldersCount}
+              onSelectView={onSelectView}
+              onSwapOrder={onSwapOrder}
+            />
+          </>
+        )}
       </header>
 
       <div className="flex-1 px-4 pt-4" style={{ paddingBottom: 'calc(88px + var(--hv-safe-bottom))' }}>
@@ -190,19 +364,32 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
             {customCategories.map((cat) => {
               const stats = folderStats.get(cat.id);
               const count = stats?.count ?? 0;
+              const checked = selectedIds.has(cat.id);
               return (
                 <div
                   key={cat.id}
                   className="relative flex min-h-[132px] min-w-0 flex-col overflow-hidden rounded-2xl border transition-colors"
                   style={{
-                    backgroundColor: 'var(--zp-surface)',
-                    borderColor: 'var(--zp-border)',
+                    backgroundColor:
+                      batchMode && checked ? 'var(--zp-surface-subtle)' : 'var(--zp-surface)',
+                    borderColor:
+                      batchMode && checked ? 'var(--zp-ink-primary)' : 'var(--zp-border)',
                   }}
                 >
                   <button
                     type="button"
-                    onClick={() => onOpenCategoryInLibrary(cat.id)}
-                    className="flex w-full min-w-0 flex-1 flex-col justify-between p-4 text-left active:opacity-75"
+                    aria-pressed={batchMode ? checked : undefined}
+                    {...getBindProps(cat.id)}
+                    onClick={() => {
+                      if (consumeSuppressedClick()) return;
+                      if (batchMode) {
+                        toggleSelectFolder(cat.id);
+                      } else {
+                        onOpenCategoryInLibrary(cat.id);
+                      }
+                    }}
+                    className="flex w-full min-w-0 flex-1 select-none flex-col justify-between p-4 text-left active:opacity-75"
+                    style={{ WebkitTouchCallout: 'none' }}
                   >
                     <div className="flex items-start justify-between pr-7">
                       <span
@@ -234,18 +421,39 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                     </div>
                   </button>
 
-                  <button
-                    type="button"
-                    aria-label={`${cat.name} 操作`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setMenuTarget(cat);
-                    }}
-                    className="absolute right-2 top-2.5 flex h-9 w-9 items-center justify-center rounded-xl active:opacity-70"
-                    style={{ color: 'var(--zp-ink-tertiary)' }}
-                  >
-                    <MoreHorizontal className="h-[18px] w-[18px]" />
-                  </button>
+                  {batchMode ? (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-3.5 top-3.5 flex h-[22px] w-[22px] items-center justify-center rounded-full border transition-colors"
+                      style={
+                        checked
+                          ? {
+                              backgroundColor: 'var(--zp-accent)',
+                              borderColor: 'var(--zp-accent)',
+                              color: 'var(--zp-accent-fg)',
+                            }
+                          : {
+                              backgroundColor: 'var(--zp-surface)',
+                              borderColor: 'var(--zp-border-strong)',
+                            }
+                      }
+                    >
+                      {checked && <Check className="h-3.5 w-3.5" strokeWidth={2.5} />}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={`${cat.name} 操作`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMenuTarget(cat);
+                      }}
+                      className="absolute right-2 top-2.5 flex h-9 w-9 items-center justify-center rounded-xl active:opacity-70"
+                      style={{ color: 'var(--zp-ink-tertiary)' }}
+                    >
+                      <MoreHorizontal className="h-[18px] w-[18px]" />
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -253,8 +461,13 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
             {inboxCategory && inboxStats && inboxStats.count > 0 && (
               <button
                 type="button"
-                onClick={() => onOpenCategoryInLibrary(inboxCategory.id)}
-                className="flex min-h-[132px] min-w-0 flex-col justify-between overflow-hidden rounded-2xl border p-4 text-left transition-colors active:opacity-75"
+                disabled={batchMode}
+                onClick={() => {
+                  if (!batchMode) onOpenCategoryInLibrary(inboxCategory.id);
+                }}
+                className={`flex min-h-[132px] min-w-0 flex-col justify-between overflow-hidden rounded-2xl border p-4 text-left transition-all ${
+                  batchMode ? 'pointer-events-none opacity-45' : 'active:opacity-75'
+                }`}
                 style={{
                   backgroundColor: 'var(--zp-surface)',
                   borderColor: 'var(--zp-border)',
@@ -285,21 +498,104 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={openCreate}
-              className="flex min-h-[132px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed p-4 text-center active:opacity-75"
-              style={{
-                borderColor: 'var(--zp-border-strong)',
-                color: 'var(--zp-ink-secondary)',
-              }}
-            >
-              <Plus className="h-6 w-6" />
-              <span className="text-[14.5px] font-medium">新建文件夹</span>
-            </button>
+            {!batchMode && (
+              <button
+                type="button"
+                onClick={openCreate}
+                className="flex min-h-[132px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed p-4 text-center active:opacity-75"
+                style={{
+                  borderColor: 'var(--zp-border-strong)',
+                  color: 'var(--zp-ink-secondary)',
+                }}
+              >
+                <Plus className="h-6 w-6" />
+                <span className="text-[14.5px] font-medium">新建文件夹</span>
+              </button>
+            )}
           </div>
         )}
       </div>
+
+      {/* Multi-select bottom action bar (overlays z-30 bottom nav) */}
+      {batchMode && (
+        <div
+          data-no-swipe="true"
+          className="fixed inset-x-0 bottom-0 z-40 flex items-stretch border-t zp-anim-fade"
+          style={{
+            backgroundColor: 'var(--zp-surface-elevated)',
+            borderColor: 'var(--zp-border)',
+            paddingBottom: 'var(--hv-safe-bottom)',
+            height: 'calc(64px + var(--hv-safe-bottom))',
+          }}
+        >
+          <button
+            type="button"
+            disabled={selectedIds.size === 0 || batchBusy}
+            onClick={() => setBatchDeleteConfirm(true)}
+            className="flex flex-1 items-center justify-center gap-2 text-[15px] font-semibold transition-opacity active:opacity-70 disabled:opacity-35"
+            style={{ color: 'var(--zp-danger)' }}
+          >
+            <Trash2 className="h-[20px] w-[20px]" />
+            <span>删除所选文件夹（{selectedIds.size}）</span>
+          </button>
+        </div>
+      )}
+
+      {/* Batch delete folders confirmation */}
+      {batchDeleteConfirm && (
+        <div
+          data-no-swipe="true"
+          className="fixed inset-0 z-[70] flex items-center justify-center p-5 zp-anim-fade"
+          style={{ backgroundColor: 'var(--zp-scrim)' }}
+          onClick={() => {
+            if (!batchBusy) setBatchDeleteConfirm(false);
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border p-5 zp-float"
+            style={{ backgroundColor: 'var(--zp-surface-elevated)', borderColor: 'var(--zp-border)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-[17px] font-semibold">删除所选 {selectedIds.size} 个文件夹？</h3>
+            <p className="mt-1.5 text-[14.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
+              {selectedDocCount > 0
+                ? `所含 ${selectedDocCount} 篇 HTML 不会丢失，会自动移入「未分类」。`
+                : '删除后无法恢复。'}
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={() => setBatchDeleteConfirm(false)}
+                className="h-11 rounded-xl px-4 text-[15px] disabled:opacity-40"
+                style={{ color: 'var(--zp-ink-secondary)' }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={async () => {
+                  if (batchBusy) return;
+                  const ids = Array.from(selectedIds);
+                  setBatchBusy(true);
+                  try {
+                    if (ids.length > 0) {
+                      await actions.batchDeleteCategories(ids);
+                    }
+                  } finally {
+                    exitBatchMode();
+                  }
+                }}
+                className="h-11 rounded-xl px-5 text-[15px] font-medium text-white disabled:opacity-50"
+                style={{ backgroundColor: 'var(--zp-danger)' }}
+              >
+                {batchBusy ? '删除中…' : '删除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Folder action sheet */}
       {menuTarget && (
@@ -328,6 +624,25 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               </div>
             </div>
             <div className="space-y-0.5 py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = menuTarget;
+                  setMenuTarget(null);
+                  onStartQuickImport(target.id);
+                }}
+                className="zp-ghost flex min-h-[60px] w-full items-center gap-4 rounded-2xl px-3.5 py-2 text-left"
+              >
+                <FolderInput className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-primary)' }} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[16.5px] font-medium" style={{ color: 'var(--zp-ink-primary)' }}>
+                    快速导入 HTML
+                  </div>
+                  <div className="mt-0.5 text-[12.5px]" style={{ color: 'var(--zp-ink-secondary)' }}>
+                    从已有 HTML 中多选导入到此文件夹
+                  </div>
+                </div>
+              </button>
               <button
                 type="button"
                 onClick={() => {

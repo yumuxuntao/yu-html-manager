@@ -292,4 +292,108 @@ describe('useBackHandler', () => {
 
     cleanupBridge();
   });
+
+  it('unwinds folder quick-import and folder batch-delete modal cleanly back to folder overview', () => {
+    const minimizeSpy = vi.spyOn(htmlIntentBridge, 'minimizeApp').mockResolvedValue(undefined);
+    let nativeListener: (() => void) | null = null;
+    vi.spyOn(htmlIntentBridge, 'onHardwareBackPress').mockImplementation((fn) => {
+      nativeListener = fn;
+      return () => {
+        nativeListener = null;
+      };
+    });
+    vi.spyOn(htmlIntentBridge, 'setBackInterceptEnabled').mockResolvedValue(undefined);
+
+    const cleanupBridge = installAndroidBackBridge();
+
+    let setQuickImport!: React.Dispatch<React.SetStateAction<string | null>>;
+    let setFolderBatch!: React.Dispatch<React.SetStateAction<boolean>>;
+    let setFolderDeleteConfirm!: React.Dispatch<React.SetStateAction<boolean>>;
+
+    const Harness: React.FC = () => {
+      const [view, setView] = useState<'docs' | 'folders'>('docs');
+      const [quickImport, _setQuickImport] = useState<string | null>('cat-1');
+      const [folderBatch, _setFolderBatch] = useState(false);
+      const [folderDeleteConfirm, _setFolderDeleteConfirm] = useState(false);
+      setQuickImport = _setQuickImport;
+      setFolderBatch = _setFolderBatch;
+      setFolderDeleteConfirm = _setFolderDeleteConfirm;
+
+      useBackHandler(
+        Boolean(quickImport),
+        () => {
+          setQuickImport(null);
+          setView('folders');
+        },
+        BACK_PRIORITY.BATCH_MODE
+      );
+      useBackHandler(
+        folderBatch,
+        () => {
+          setFolderBatch(false);
+          setFolderDeleteConfirm(false);
+        },
+        BACK_PRIORITY.BATCH_MODE
+      );
+      useBackHandler(
+        folderDeleteConfirm,
+        () => setFolderDeleteConfirm(false),
+        BACK_PRIORITY.MODAL
+      );
+      useBackHandler(!quickImport && view !== 'docs', () => setView('docs'), BACK_PRIORITY.TAB);
+
+      return (
+        <div
+          data-testid="quick"
+          data-view={view}
+          data-quick={quickImport ?? ''}
+          data-fbatch={String(folderBatch)}
+          data-fdel={String(folderDeleteConfirm)}
+        />
+      );
+    };
+
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    const snap = () => {
+      const el = container.querySelector('[data-testid="quick"]')!;
+      return {
+        view: el.getAttribute('data-view'),
+        quick: el.getAttribute('data-quick'),
+        fbatch: el.getAttribute('data-fbatch') === 'true',
+        fdel: el.getAttribute('data-fdel') === 'true',
+      };
+    };
+
+    // 1st back: cancel quick-import multi-select -> returns to folder overview
+    act(() => nativeListener?.());
+    expect(snap()).toEqual({ view: 'folders', quick: '', fbatch: false, fdel: false });
+
+    // Enter folder multi-select + open delete confirmation
+    act(() => {
+      setFolderBatch(true);
+      setFolderDeleteConfirm(true);
+    });
+
+    // 2nd back: close folder batch delete confirm, stay in folder multi-select
+    act(() => nativeListener?.());
+    expect(snap()).toEqual({ view: 'folders', quick: '', fbatch: true, fdel: false });
+
+    // 3rd back: exit folder multi-select, stay on folder overview
+    act(() => nativeListener?.());
+    expect(snap()).toEqual({ view: 'folders', quick: '', fbatch: false, fdel: false });
+
+    // 4th back: return from folder overview to primary home view
+    act(() => nativeListener?.());
+    expect(snap()).toEqual({ view: 'docs', quick: '', fbatch: false, fdel: false });
+    expect(minimizeSpy).not.toHaveBeenCalled();
+
+    // 5th back: now at root -> minimize app
+    act(() => nativeListener?.());
+    expect(minimizeSpy).toHaveBeenCalledTimes(1);
+
+    cleanupBridge();
+  });
 });

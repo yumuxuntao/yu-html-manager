@@ -33,12 +33,16 @@ const VIEW_META: Record<HomePrimaryView, { label: string; Icon: React.FC<{ class
   folders: { label: '文件夹', Icon: Folder },
 };
 
+const FIXED_BOTTOM_TABS: HomePrimaryView[] = ['docs', 'folders'];
+
 export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const { state, actions } = controller;
   const isDesktop = useIsDesktop();
   const primaryView: HomePrimaryView = state.settings.homePrimaryView ?? 'docs';
   const [activeMobileView, setActiveMobileView] = useState<HomePrimaryView>(primaryView);
   const [libraryBatchMode, setLibraryBatchMode] = useState(false);
+  const [folderBatchMode, setFolderBatchMode] = useState(false);
+  const [quickImportCategoryId, setQuickImportCategoryId] = useState<string | null>(null);
   const didAutoSelectRef = useRef(false);
   const didSyncInitialViewRef = useRef(false);
   const userNavigatedRef = useRef(false);
@@ -66,6 +70,10 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const handleSelectMobileView = useCallback(
     (view: HomePrimaryView) => {
       userNavigatedRef.current = true;
+      if (quickImportCategoryId) {
+        setQuickImportCategoryId(null);
+        actions.setSearchQuery('');
+      }
       if (state.selectedCategoryId || state.onlyStarred || state.selectedAppId) {
         actions.setSelectedCategoryId(null);
         actions.setSelectedAppId(null);
@@ -74,12 +82,16 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       }
       setActiveMobileView(view);
     },
-    [actions, state.onlyStarred, state.selectedAppId, state.selectedCategoryId]
+    [actions, quickImportCategoryId, state.onlyStarred, state.selectedAppId, state.selectedCategoryId]
   );
 
   const handleSwapHomeOrder = useCallback(() => {
     const nextPrimary: HomePrimaryView = primaryView === 'docs' ? 'folders' : 'docs';
     userNavigatedRef.current = true;
+    if (quickImportCategoryId) {
+      setQuickImportCategoryId(null);
+      actions.setSearchQuery('');
+    }
     if (state.selectedCategoryId || state.onlyStarred || state.selectedAppId) {
       actions.setSelectedCategoryId(null);
       actions.setSelectedAppId(null);
@@ -88,7 +100,42 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     }
     setActiveMobileView(nextPrimary);
     void actions.setHomePrimaryView(nextPrimary);
-  }, [actions, primaryView, state.onlyStarred, state.selectedAppId, state.selectedCategoryId]);
+  }, [
+    actions,
+    primaryView,
+    quickImportCategoryId,
+    state.onlyStarred,
+    state.selectedAppId,
+    state.selectedCategoryId,
+  ]);
+
+  const handleStartQuickImport = useCallback(
+    (categoryId: string) => {
+      userNavigatedRef.current = true;
+      actions.setSelectedCategoryId(null);
+      actions.setSelectedAppId(null);
+      actions.setOnlyStarred(false);
+      actions.setSearchQuery('');
+      setQuickImportCategoryId(categoryId);
+      setActiveMobileView('docs');
+    },
+    [actions]
+  );
+
+  const handleFinishQuickImport = useCallback(() => {
+    actions.setSearchQuery('');
+    setQuickImportCategoryId(null);
+    setActiveMobileView('folders');
+  }, [actions]);
+
+  // Guard against a deleted quick-import target category
+  useEffect(() => {
+    if (!quickImportCategoryId) return;
+    const exists = state.categories.some((c) => c.id === quickImportCategoryId);
+    if (!exists) {
+      handleFinishQuickImport();
+    }
+  }, [quickImportCategoryId, state.categories, handleFinishQuickImport]);
 
   const handleOpenCategory = useCallback(
     (categoryId: string) => {
@@ -113,14 +160,14 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
 
   // Back inside a folder detail returns to the folder overview instead of exiting the app
   useBackHandler(
-    !isDesktop && hasCategoryDetail,
+    !isDesktop && !quickImportCategoryId && hasCategoryDetail,
     handleExitFolderDetail,
     BACK_PRIORITY.SUB_VIEW
   );
 
   // Back on the secondary home view returns to the user's primary home view
   useBackHandler(
-    !isDesktop && !hasCategoryDetail && activeMobileView !== primaryView,
+    !isDesktop && !quickImportCategoryId && !hasCategoryDetail && activeMobileView !== primaryView,
     () => setActiveMobileView(primaryView),
     BACK_PRIORITY.TAB
   );
@@ -128,7 +175,9 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const swipeEnabled =
     !isDesktop &&
     !hasCategoryDetail &&
+    !quickImportCategoryId &&
     !libraryBatchMode &&
+    !folderBatchMode &&
     !state.activeDocId &&
     !state.simulatorOpen &&
     !state.backupModalOpen &&
@@ -148,9 +197,6 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     const hasInboxDocs = state.documents.some((d) => d.categoryId === INBOX_CATEGORY_ID);
     return customCount + (hasInboxDocs ? 1 : 0);
   }, [state.categories, state.documents]);
-
-  const orderedBottomTabs: HomePrimaryView[] =
-    primaryView === 'docs' ? ['docs', 'folders'] : ['folders', 'docs'];
 
   // Desktop keyboard shortcuts: Cmd/Ctrl+K focuses sidebar search, ↑/↓ navigates documents
   useEffect(() => {
@@ -314,7 +360,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
         /* ==================== MOBILE: Clean Single-Pane Orca Layout ==================== */
         <>
           <main className="flex-1" {...swipeHandlers}>
-            {activeMobileView === 'docs' || hasCategoryDetail ? (
+            {activeMobileView === 'docs' || hasCategoryDetail || Boolean(quickImportCategoryId) ? (
               <PaperLibraryView
                 controller={controller}
                 variant="mobile-page"
@@ -325,6 +371,8 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                 onSwapOrder={handleSwapHomeOrder}
                 onExitFolderDetail={handleExitFolderDetail}
                 onBatchModeChange={setLibraryBatchMode}
+                quickImportCategoryId={quickImportCategoryId}
+                onFinishQuickImport={handleFinishQuickImport}
               />
             ) : (
               <PaperCategoriesView
@@ -335,6 +383,8 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                 onSelectView={handleSelectMobileView}
                 onSwapOrder={handleSwapHomeOrder}
                 onOpenCategoryInLibrary={handleOpenCategory}
+                onStartQuickImport={handleStartQuickImport}
+                onBatchModeChange={setFolderBatchMode}
               />
             )}
           </main>
@@ -349,9 +399,12 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
               height: 'calc(64px + var(--hv-safe-bottom))',
             }}
           >
-            {orderedBottomTabs.map((id) => {
+            {FIXED_BOTTOM_TABS.map((id) => {
               const { label, Icon } = VIEW_META[id];
-              const active = hasCategoryDetail ? id === 'folders' : activeMobileView === id;
+              const active =
+                hasCategoryDetail || Boolean(quickImportCategoryId)
+                  ? id === 'folders'
+                  : activeMobileView === id;
               return (
                 <button
                   key={id}
