@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Plus, X } from 'lucide-react';
 import { INBOX_CATEGORY_ID } from '../../core/binding/aiRegistry';
 import type { Category } from '../../core/types';
@@ -35,6 +35,14 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
   const [newName, setNewName] = useState('');
   const [newColor, setNewColor] = useState<string>(ZEN_CATEGORY_SWATCHES[0]);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setCreating(false);
+      setNewName('');
+      setBusy(false);
+    }
+  }, [open]);
 
   if (!open) return null;
 
@@ -103,11 +111,18 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
               <button
                 key={cat.id}
                 type="button"
+                disabled={busy}
                 onClick={async () => {
-                  await onSelect(cat.id);
-                  onClose();
+                  if (busy) return;
+                  setBusy(true);
+                  try {
+                    await onSelect(cat.id);
+                    onClose();
+                  } finally {
+                    setBusy(false);
+                  }
                 }}
-                className="flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3.5 py-2 text-left transition-colors"
+                className="flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3.5 py-2 text-left transition-colors disabled:opacity-50"
                 style={{
                   backgroundColor: active ? 'var(--zp-surface-subtle)' : 'transparent',
                   color: 'var(--zp-ink-primary)',

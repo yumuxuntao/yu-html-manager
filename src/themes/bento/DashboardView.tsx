@@ -1,8 +1,14 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { INBOX_CATEGORY_ID, getAppDescriptor } from '../../core/binding/aiRegistry';
 import type { AppController } from '../../core/types';
+import { useLongPress } from '../../shared/useLongPress';
 import { AiBadge } from './components/AiBadge';
+import {
+  BentoBatchEditHeader,
+  BentoBatchEditOverlays,
+  BentoSelectDot,
+} from './components/BatchEditOverlays';
 import {
   findCategoryName,
   formatRelativeTime,
@@ -44,11 +50,86 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [state.documents]
   );
 
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchMoveOpen, setBatchMoveOpen] = useState(false);
+  const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
+
+  const exitBatchMode = () => {
+    setBatchMode(false);
+    setSelectedIds(new Set());
+    setBatchMoveOpen(false);
+    setBatchDeleteConfirm(false);
+  };
+
+  const { getBindProps, consumeSuppressedClick } = useLongPress<string>(
+    (docId) => {
+      setBatchMode(true);
+      setSelectedIds(new Set([docId]));
+    },
+    { enabled: !batchMode }
+  );
+
+  useEffect(() => {
+    if (!batchMode) return;
+    if (recentDocs.length === 0) {
+      exitBatchMode();
+      return;
+    }
+    const existing = new Set(recentDocs.map((d) => d.id));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (existing.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [batchMode, recentDocs]);
+
+  useEffect(() => {
+    if (!batchMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' &&
+        !batchMoveOpen &&
+        !batchDeleteConfirm &&
+        !state.simulatorOpen &&
+        !state.backupModalOpen &&
+        !state.guideModalOpen
+      ) {
+        exitBatchMode();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    batchMode,
+    batchMoveOpen,
+    batchDeleteConfirm,
+    state.simulatorOpen,
+    state.backupModalOpen,
+    state.guideModalOpen,
+  ]);
+
+  const toggleSelectDoc = (docId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(docId)) next.delete(docId);
+      else next.add(docId);
+      return next;
+    });
+  };
+
+  const recentIds = useMemo(() => recentDocs.map((d) => d.id), [recentDocs]);
+  const allRecentSelected = recentIds.length > 0 && recentIds.every((id) => selectedIds.has(id));
+
   return (
     <div className="space-y-4 px-3.5 pb-5 pt-3">
-      {/* Section 1: Quick Category tiles */}
+      {/* Section 1: Quick Category tiles — kept mounted (dimmed in edit mode) to prevent vertical layout shift */}
       {featuredCategories.length > 0 && (
-        <section className="space-y-1.5">
+        <section className={`space-y-1.5 transition-opacity ${batchMode ? 'pointer-events-none opacity-45' : ''}`}>
           <div className="flex items-center justify-between px-0.5">
             <h2 className="text-[12px] font-medium" style={{ color: 'var(--bento-text-muted)' }}>
               分类
@@ -100,20 +181,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Section 2: Recent Saves clean list */}
       <section className="space-y-1.5">
-        <div className="flex items-center justify-between px-0.5">
-          <h2 className="text-[12px] font-medium" style={{ color: 'var(--bento-text-muted)' }}>
-            最近保存
-          </h2>
-          <button
-            type="button"
-            onClick={() => onJumpToIndex('categories', { categoryId: null, appId: null })}
-            className="inline-flex items-center gap-0.5 text-[11.5px]"
-            style={{ color: 'var(--bento-text-muted)' }}
-          >
-            查看全部
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        {batchMode ? (
+          <BentoBatchEditHeader
+            selectedCount={selectedIds.size}
+            allSelected={allRecentSelected}
+            canSelectAll={recentIds.length > 0}
+            onCancel={exitBatchMode}
+            onToggleSelectAll={() =>
+              setSelectedIds(allRecentSelected ? new Set() : new Set(recentIds))
+            }
+          />
+        ) : (
+          <div className="flex items-center justify-between px-0.5">
+            <h2 className="text-[12px] font-medium" style={{ color: 'var(--bento-text-muted)' }}>
+              最近保存
+            </h2>
+            <button
+              type="button"
+              onClick={() => onJumpToIndex('categories', { categoryId: null, appId: null })}
+              className="inline-flex items-center gap-0.5 text-[11.5px]"
+              style={{ color: 'var(--bento-text-muted)' }}
+            >
+              查看全部
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         <div
           className="overflow-hidden rounded-[10px] border"
@@ -140,25 +233,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             recentDocs.map((doc, idx) => {
               const catName = findCategoryName(state.categories, doc.categoryId);
               const sourceName = getAppDescriptor(doc.sourceAppId).name;
+              const checked = selectedIds.has(doc.id);
               return (
                 <button
                   key={doc.id}
                   type="button"
-                  onClick={() => void actions.openDocument(doc.id)}
-                  className={`bento-row-cv flex w-full flex-col gap-0.5 px-3.5 py-2.5 text-left transition-colors active:opacity-75 ${
+                  aria-pressed={batchMode ? checked : undefined}
+                  {...getBindProps(doc.id)}
+                  onClick={() => {
+                    if (consumeSuppressedClick()) return;
+                    if (batchMode) toggleSelectDoc(doc.id);
+                    else void actions.openDocument(doc.id);
+                  }}
+                  className={`bento-row-cv flex w-full select-none items-center gap-3 px-3.5 py-2.5 text-left transition-colors active:opacity-75 ${
                     idx > 0 ? 'border-t' : ''
                   }`}
-                  style={{ borderColor: 'var(--bento-border)' }}
+                  style={{
+                    borderColor: 'var(--bento-border)',
+                    backgroundColor: batchMode && checked ? 'var(--bento-accent-soft)' : undefined,
+                    WebkitTouchCallout: 'none',
+                  }}
                 >
-                  <div className="truncate text-[13.5px] font-medium">{doc.title}</div>
-                  <div
-                    className="flex items-center gap-1.5 text-[11.5px]"
-                    style={{ color: 'var(--bento-text-muted)' }}
-                  >
-                    <AiBadge appId={doc.sourceAppId} size="xs" />
-                    <span className="truncate">
-                      {sourceName} · {catName} · {formatRelativeTime(doc.updatedAt)}
-                    </span>
+                  {batchMode && <BentoSelectDot checked={checked} />}
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <div className="truncate text-[13.5px] font-medium">{doc.title}</div>
+                    <div
+                      className="flex items-center gap-1.5 text-[11.5px]"
+                      style={{ color: 'var(--bento-text-muted)' }}
+                    >
+                      <AiBadge appId={doc.sourceAppId} size="xs" />
+                      <span className="truncate">
+                        {sourceName} · {catName} · {formatRelativeTime(doc.updatedAt)}
+                      </span>
+                    </div>
                   </div>
                 </button>
               );
@@ -166,6 +273,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
       </section>
+
+      {batchMode && (
+        <BentoBatchEditOverlays
+          controller={controller}
+          selectedIds={selectedIds}
+          moveOpen={batchMoveOpen}
+          deleteConfirmOpen={batchDeleteConfirm}
+          onOpenMove={() => setBatchMoveOpen(true)}
+          onCloseMove={() => setBatchMoveOpen(false)}
+          onOpenDeleteConfirm={() => setBatchDeleteConfirm(true)}
+          onCloseDeleteConfirm={() => setBatchDeleteConfirm(false)}
+          onExitBatchMode={exitBatchMode}
+        />
+      )}
     </div>
   );
 };

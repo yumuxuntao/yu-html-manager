@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { INBOX_CATEGORY_ID, getAppDescriptor } from '../../core/binding/aiRegistry';
 import type { AppController, Category, HtmlDocument } from '../../core/types';
+import { useLongPress } from '../../shared/useLongPress';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
 import { ZEN_CATEGORY_SWATCHES, formatShortTime, groupDocumentsByTime } from './helpers';
 
@@ -57,6 +58,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [batchMoveOpen, setBatchMoveOpen] = useState(false);
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -129,7 +131,75 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   const exitBatchMode = () => {
     setBatchMode(false);
     setSelectedIds(new Set());
+    setBatchMoveOpen(false);
+    setBatchDeleteConfirm(false);
+    setBatchBusy(false);
   };
+
+  const enterBatchModeWith = (docId: string) => {
+    setMoreOpen(false);
+    setActionDoc(null);
+    setBatchMode(true);
+    setSelectedIds(new Set([docId]));
+  };
+
+  const { getBindProps, consumeSuppressedClick } = useLongPress<string>(enterBatchModeWith, {
+    enabled: !batchMode,
+  });
+
+  // Prune off-filter / deleted selections so hidden items can never be deleted unseen;
+  // auto-exit cleanly when library becomes empty.
+  useEffect(() => {
+    if (!batchMode) return;
+    if (state.documents.length === 0) {
+      exitBatchMode();
+      return;
+    }
+    const visible = new Set(state.filteredDocuments.map((d) => d.id));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visible.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [batchMode, state.documents.length, state.filteredDocuments]);
+
+  // Allow Escape to exit multi-select edit mode only when no modal/sheet is open above it
+  useEffect(() => {
+    if (!batchMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' &&
+        !batchMoveOpen &&
+        !batchDeleteConfirm &&
+        !batchBusy &&
+        !creatingCat &&
+        !editingCat &&
+        !deleteCatTarget &&
+        !state.simulatorOpen &&
+        !state.backupModalOpen &&
+        !state.guideModalOpen
+      ) {
+        exitBatchMode();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    batchMode,
+    batchMoveOpen,
+    batchDeleteConfirm,
+    batchBusy,
+    creatingCat,
+    editingCat,
+    deleteCatTarget,
+    state.simulatorOpen,
+    state.backupModalOpen,
+    state.guideModalOpen,
+  ]);
 
   const toggleSelectDoc = (docId: string) => {
     setSelectedIds((prev) => {
@@ -140,9 +210,27 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     });
   };
 
-  const renderSelectDot = (checked: boolean) => (
+  const visibleDocIds = useMemo(
+    () => state.filteredDocuments.map((d) => d.id),
+    [state.filteredDocuments]
+  );
+
+  const allVisibleSelected =
+    visibleDocIds.length > 0 && visibleDocIds.every((id) => selectedIds.has(id));
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(visibleDocIds));
+    }
+  };
+
+  const renderSelectDot = (checked: boolean, size: 'sm' | 'md' = 'sm') => (
     <span
-      className="flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-full border transition-colors"
+      className={`flex shrink-0 items-center justify-center rounded-full border transition-colors ${
+        size === 'md' ? 'h-[22px] w-[22px]' : 'h-[17px] w-[17px]'
+      }`}
       style={
         checked
           ? {
@@ -156,7 +244,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             }
       }
     >
-      {checked && <Check className="h-3 w-3" strokeWidth={2.5} />}
+      {checked && <Check className={size === 'md' ? 'h-3.5 w-3.5' : 'h-3 w-3'} strokeWidth={2.5} />}
     </span>
   );
 
@@ -475,54 +563,69 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
         title={`移动 ${selectedIds.size} 篇文档`}
         categories={state.categories}
         onSelect={async (catId) => {
+          if (batchBusy) return;
           const ids = Array.from(selectedIds);
-          if (ids.length > 0) {
-            await actions.batchMoveDocuments(ids, catId);
+          setBatchBusy(true);
+          try {
+            if (ids.length > 0) {
+              await actions.batchMoveDocuments(ids, catId);
+            }
+          } finally {
+            exitBatchMode();
           }
-          exitBatchMode();
         }}
         onCreateCategory={(name, color) => actions.createCategory(name, color, 'folder')}
-        onClose={() => setBatchMoveOpen(false)}
+        onClose={() => {
+          if (!batchBusy) setBatchMoveOpen(false);
+        }}
       />
 
       {batchDeleteConfirm && (
         <div
           className="fixed inset-0 z-[70] flex items-center justify-center p-5 zp-anim-fade"
           style={{ backgroundColor: 'var(--zp-scrim)' }}
-          onClick={() => setBatchDeleteConfirm(false)}
+          onClick={() => {
+            if (!batchBusy) setBatchDeleteConfirm(false);
+          }}
         >
           <div
-            className="w-full max-w-xs rounded-[12px] border p-4 zp-float"
+            className="w-full max-w-sm rounded-2xl border p-5 zp-float"
             style={{ backgroundColor: 'var(--zp-surface-elevated)', borderColor: 'var(--zp-border)' }}
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-[14px] font-semibold">删除所选 {selectedIds.size} 篇文档？</h3>
-            <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
+            <h3 className="text-[16px] font-semibold">删除所选 {selectedIds.size} 篇文档？</h3>
+            <p className="mt-1.5 text-[14px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
               删除后无法恢复。
             </p>
-            <div className="mt-3.5 flex justify-end gap-2">
+            <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
+                disabled={batchBusy}
                 onClick={() => setBatchDeleteConfirm(false)}
-                className="h-[32px] rounded-[6px] px-3 text-[12.5px]"
+                className="h-10 rounded-xl px-4 text-[14.5px] disabled:opacity-40"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
               </button>
               <button
                 type="button"
+                disabled={batchBusy}
                 onClick={async () => {
+                  if (batchBusy) return;
                   const ids = Array.from(selectedIds);
-                  setBatchDeleteConfirm(false);
-                  if (ids.length > 0) {
-                    await actions.batchDeleteDocuments(ids);
+                  setBatchBusy(true);
+                  try {
+                    if (ids.length > 0) {
+                      await actions.batchDeleteDocuments(ids);
+                    }
+                  } finally {
+                    exitBatchMode();
                   }
-                  exitBatchMode();
                 }}
-                className="h-[32px] rounded-[6px] px-3.5 text-[12.5px] font-medium text-white"
+                className="h-10 rounded-xl px-5 text-[14.5px] font-medium text-white disabled:opacity-50"
                 style={{ backgroundColor: 'var(--zp-danger)' }}
               >
-                删除
+                {batchBusy ? '删除中…' : '删除'}
               </button>
             </div>
           </div>
@@ -535,19 +638,31 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   if (isSidebar) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        {state.filteredDocuments.length > 0 && (
+        {(state.filteredDocuments.length > 0 || batchMode) && (
           <div className="flex h-[26px] shrink-0 items-center justify-between px-3.5">
             <span className="text-[11px] tabular-nums" style={{ color: 'var(--zp-ink-tertiary)' }}>
               {batchMode ? `已选 ${selectedIds.size} 篇` : `${state.filteredDocuments.length} 篇`}
             </span>
-            <button
-              type="button"
-              onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
-              className="text-[11.5px] font-medium transition-colors hover:underline"
-              style={{ color: batchMode ? 'var(--zp-ink-primary)' : 'var(--zp-ink-secondary)' }}
-            >
-              {batchMode ? '完成' : '批量整理'}
-            </button>
+            <div className="flex items-center gap-2.5">
+              {batchMode && (
+                <button
+                  type="button"
+                  onClick={toggleSelectAllVisible}
+                  className="text-[11.5px] font-medium transition-colors hover:underline"
+                  style={{ color: 'var(--zp-ink-secondary)' }}
+                >
+                  {allVisibleSelected ? '取消全选' : '全选'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
+                className="text-[11.5px] font-medium transition-colors hover:underline"
+                style={{ color: batchMode ? 'var(--zp-ink-primary)' : 'var(--zp-ink-secondary)' }}
+              >
+                {batchMode ? '完成' : '批量整理'}
+              </button>
+            </div>
           </div>
         )}
         <div className="flex-1 overflow-y-auto px-2 pb-4 pt-1 no-scrollbar">
@@ -676,14 +791,17 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                               >
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    batchMode
-                                      ? toggleSelectDoc(doc.id)
-                                      : void actions.openDocument(doc.id)
-                                  }
-                                  className={`flex min-w-0 flex-1 items-center gap-2 py-2 pr-1 text-left ${batchMode ? 'pl-2.5' : 'pl-5'}`}
+                                  aria-pressed={batchMode ? checked : undefined}
+                                  {...getBindProps(doc.id)}
+                                  onClick={() => {
+                                    if (consumeSuppressedClick()) return;
+                                    if (batchMode) toggleSelectDoc(doc.id);
+                                    else void actions.openDocument(doc.id);
+                                  }}
+                                  className={`flex min-w-0 flex-1 select-none items-center gap-2 py-2 pr-1 text-left ${batchMode ? 'pl-2.5' : 'pl-5'}`}
+                                  style={{ WebkitTouchCallout: 'none' }}
                                 >
-                                  {batchMode && renderSelectDot(checked)}
+                                  {batchMode && renderSelectDot(checked, 'sm')}
                                   <div className="min-w-0 flex-1">
                                     <div
                                       className="truncate text-[13px] font-medium leading-[18px]"
@@ -761,7 +879,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             <div className="flex shrink-0 items-center gap-2 text-[12px]">
               <button
                 type="button"
-                disabled={selectedIds.size === 0}
+                disabled={selectedIds.size === 0 || batchBusy}
                 onClick={() => setBatchMoveOpen(true)}
                 className="font-medium underline-offset-2 hover:underline disabled:opacity-40"
               >
@@ -769,7 +887,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={selectedIds.size === 0}
+                disabled={selectedIds.size === 0 || batchBusy}
                 onClick={() => setBatchDeleteConfirm(true)}
                 className="font-medium underline-offset-2 hover:underline disabled:opacity-40"
                 style={{ color: 'var(--zp-toast-danger)' }}
@@ -778,8 +896,9 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               </button>
               <button
                 type="button"
+                disabled={batchBusy}
                 onClick={exitBatchMode}
-                className="opacity-75 hover:opacity-100"
+                className="opacity-75 hover:opacity-100 disabled:opacity-40"
               >
                 取消
               </button>
@@ -803,45 +922,73 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           paddingTop: 'var(--hv-safe-top)',
         }}
       >
-        {/* 56px mobile header with 44px touch targets */}
-        <div className="flex h-14 items-center justify-between gap-2 px-4">
-          <h1 className="text-[20px] font-bold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
-            Yu's HTML
-          </h1>
-          <div className="flex items-center gap-1">
+        {/* 56px mobile header — transforms into Edit Mode bar during multi-select */}
+        {batchMode ? (
+          <div className="flex h-14 items-center justify-between gap-2 px-4">
             <button
               type="button"
-              onClick={() => void handleQuickClipboardImport()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
-              style={{
-                borderColor: 'var(--zp-border-strong)',
-                backgroundColor: 'var(--zp-surface-subtle)',
-                color: 'var(--zp-ink-primary)',
-              }}
-            >
-              <ClipboardPaste className="h-4 w-4" />
-              粘贴
-            </button>
-            <button
-              type="button"
-              aria-label="导入 HTML"
-              onClick={() => actions.setSimulatorOpen(true)}
-              className="zp-ghost flex h-11 w-11 items-center justify-center rounded-xl"
-              style={{ color: 'var(--zp-ink-primary)' }}
-            >
-              <Plus className="h-[22px] w-[22px]" />
-            </button>
-            <button
-              type="button"
-              aria-label="更多设置"
-              onClick={() => setMoreOpen((v) => !v)}
-              className="zp-ghost -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
+              onClick={exitBatchMode}
+              className="-ml-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70"
               style={{ color: 'var(--zp-ink-secondary)' }}
             >
-              <Settings className="h-[21px] w-[21px]" />
+              取消
+            </button>
+            <span
+              className="text-[16px] font-semibold tabular-nums"
+              style={{ color: 'var(--zp-ink-primary)' }}
+            >
+              已选 {selectedIds.size} 项
+            </span>
+            <button
+              type="button"
+              disabled={visibleDocIds.length === 0}
+              onClick={toggleSelectAllVisible}
+              className="-mr-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+              style={{ color: 'var(--zp-ink-primary)' }}
+            >
+              {allVisibleSelected ? '取消全选' : '全选'}
             </button>
           </div>
-        </div>
+        ) : (
+          <div className="flex h-14 items-center justify-between gap-2 px-4">
+            <h1 className="text-[20px] font-bold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
+              Yu's HTML
+            </h1>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void handleQuickClipboardImport()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+                style={{
+                  borderColor: 'var(--zp-border-strong)',
+                  backgroundColor: 'var(--zp-surface-subtle)',
+                  color: 'var(--zp-ink-primary)',
+                }}
+              >
+                <ClipboardPaste className="h-4 w-4" />
+                粘贴
+              </button>
+              <button
+                type="button"
+                aria-label="导入 HTML"
+                onClick={() => actions.setSimulatorOpen(true)}
+                className="zp-ghost flex h-11 w-11 items-center justify-center rounded-xl"
+                style={{ color: 'var(--zp-ink-primary)' }}
+              >
+                <Plus className="h-[22px] w-[22px]" />
+              </button>
+              <button
+                type="button"
+                aria-label="更多设置"
+                onClick={() => setMoreOpen((v) => !v)}
+                className="zp-ghost -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
+                style={{ color: 'var(--zp-ink-secondary)' }}
+              >
+                <Settings className="h-[21px] w-[21px]" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 44px mobile search input */}
         <div className={`px-4 ${hasCustomCategories ? 'pb-2.5' : 'pb-3'}`}>
@@ -1081,12 +1228,17 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                       >
                         <button
                           type="button"
-                          onClick={() =>
-                            batchMode ? toggleSelectDoc(doc.id) : void actions.openDocument(doc.id)
-                          }
-                          className="flex min-w-0 flex-1 items-center gap-3.5 py-3.5 pl-4 pr-2 text-left"
+                          aria-pressed={batchMode ? checked : undefined}
+                          {...getBindProps(doc.id)}
+                          onClick={() => {
+                            if (consumeSuppressedClick()) return;
+                            if (batchMode) toggleSelectDoc(doc.id);
+                            else void actions.openDocument(doc.id);
+                          }}
+                          className="flex min-w-0 flex-1 select-none items-center gap-3.5 py-3.5 pl-4 pr-2 text-left"
+                          style={{ WebkitTouchCallout: 'none' }}
                         >
-                          {batchMode && renderSelectDot(checked)}
+                          {batchMode && renderSelectDot(checked, 'md')}
                           <div className="min-w-0 flex-1">
                             <div
                               className="truncate text-[16px] font-medium leading-[22px]"
@@ -1137,40 +1289,34 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
 
       {batchMode && (
         <div
-          className="fixed inset-x-3 z-[35] mx-auto flex min-h-[50px] max-w-md items-center justify-between gap-2 rounded-full px-5 py-2.5 text-[14.5px] zp-float zp-anim-toast"
+          className="fixed inset-x-0 bottom-0 z-40 flex items-stretch border-t zp-anim-fade"
           style={{
-            bottom: 'calc(74px + var(--hv-safe-bottom))',
-            backgroundColor: 'var(--zp-toast-bg)',
-            color: 'var(--zp-toast-fg)',
+            backgroundColor: 'var(--zp-surface-elevated)',
+            borderColor: 'var(--zp-border)',
+            paddingBottom: 'var(--hv-safe-bottom)',
+            height: 'calc(64px + var(--hv-safe-bottom))',
           }}
         >
-          <span className="font-medium tabular-nums">已选 {selectedIds.size} 篇</span>
-          <div className="flex items-center gap-4">
-            <button
-              type="button"
-              disabled={selectedIds.size === 0}
-              onClick={() => setBatchMoveOpen(true)}
-              className="min-h-[36px] font-medium disabled:opacity-40"
-            >
-              移到分类
-            </button>
-            <button
-              type="button"
-              disabled={selectedIds.size === 0}
-              onClick={() => setBatchDeleteConfirm(true)}
-              className="min-h-[36px] font-medium disabled:opacity-40"
-              style={{ color: 'var(--zp-toast-danger)' }}
-            >
-              删除
-            </button>
-            <button
-              type="button"
-              onClick={exitBatchMode}
-              className="min-h-[36px] opacity-80"
-            >
-              取消
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={selectedIds.size === 0 || batchBusy}
+            onClick={() => setBatchMoveOpen(true)}
+            className="flex flex-1 flex-col items-center justify-center gap-1 transition-opacity active:opacity-70 disabled:opacity-35"
+            style={{ color: 'var(--zp-ink-primary)' }}
+          >
+            <FolderInput className="h-[22px] w-[22px]" />
+            <span className="text-[12px] font-medium">移到分类</span>
+          </button>
+          <button
+            type="button"
+            disabled={selectedIds.size === 0 || batchBusy}
+            onClick={() => setBatchDeleteConfirm(true)}
+            className="flex flex-1 flex-col items-center justify-center gap-1 transition-opacity active:opacity-70 disabled:opacity-35"
+            style={{ color: 'var(--zp-danger)' }}
+          >
+            <Trash2 className="h-[22px] w-[22px]" />
+            <span className="text-[12px] font-medium">删除</span>
+          </button>
         </div>
       )}
 

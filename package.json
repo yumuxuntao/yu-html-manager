@@ -1,6 +1,6 @@
 {
   "name": "yu-html-manager",
-  "version": "1.0.4-beta.3",
+  "version": "1.0.4-beta.4",
   "private": true,
   "type": "module",
   "description": "Mobile HTML manager with share-link import, clipboard paste, and offline sandbox viewing",

@@ -6,7 +6,7 @@ import { CATEGORY_COLOR_SWATCHES, getSortedCategories } from '../helpers';
 interface CategoryPickerProps {
   categories: Category[];
   selectedId: string;
-  onSelect: (categoryId: string) => void;
+  onSelect: (categoryId: string) => void | Promise<void>;
   onCreateCategory?: (name: string, color: string) => Promise<Category>;
   compact?: boolean;
 }
@@ -25,6 +25,16 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
 
   const sorted = getSortedCategories(categories);
 
+  const handleSelectExisting = async (categoryId: string) => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      await onSelect(categoryId);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
@@ -34,7 +44,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
       const created = await onCreateCategory(trimmed, color);
       setName('');
       setCreating(false);
-      onSelect(created.id);
+      await onSelect(created.id);
     } finally {
       setSubmitting(false);
     }
@@ -49,8 +59,9 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({
             <button
               key={cat.id}
               type="button"
-              onClick={() => onSelect(cat.id)}
-              className={`flex min-h-[40px] items-center gap-2 rounded-[8px] border px-2.5 text-left transition-colors ${
+              disabled={submitting}
+              onClick={() => void handleSelectExisting(cat.id)}
+              className={`flex min-h-[40px] items-center gap-2 rounded-[8px] border px-2.5 text-left transition-colors disabled:opacity-50 ${
                 compact ? 'py-1.5' : 'py-2'
               }`}
               style={{

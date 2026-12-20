@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ChevronRight,
@@ -16,7 +16,13 @@ import {
   getAppDescriptor,
 } from '../../core/binding/aiRegistry';
 import type { AppController } from '../../core/types';
+import { useLongPress } from '../../shared/useLongPress';
 import { AiBadge } from './components/AiBadge';
+import {
+  BentoBatchEditHeader,
+  BentoBatchEditOverlays,
+  BentoSelectDot,
+} from './components/BatchEditOverlays';
 import {
   CATEGORY_COLOR_SWATCHES,
   findCategoryName,
@@ -42,9 +48,86 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
   const [creatingCat, setCreatingCat] = useState(false);
   const [newCatName, setNewCatName] = useState('');
   const [newCatColor, setNewCatColor] = useState<string>(CATEGORY_COLOR_SWATCHES[0]);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchMoveOpen, setBatchMoveOpen] = useState(false);
+  const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
 
   const hasDocFilter =
     state.selectedCategoryId !== null || state.selectedAppId !== null || state.onlyStarred;
+
+  const exitBatchMode = () => {
+    setBatchMode(false);
+    setSelectedIds(new Set());
+    setBatchMoveOpen(false);
+    setBatchDeleteConfirm(false);
+  };
+
+  const { getBindProps, consumeSuppressedClick } = useLongPress<string>(
+    (docId) => {
+      setBatchMode(true);
+      setSelectedIds(new Set([docId]));
+    },
+    { enabled: hasDocFilter && !batchMode }
+  );
+
+  useEffect(() => {
+    if (!hasDocFilter && batchMode) {
+      exitBatchMode();
+    }
+  }, [hasDocFilter, batchMode]);
+
+  useEffect(() => {
+    if (!batchMode) return;
+    if (state.filteredDocuments.length === 0) {
+      exitBatchMode();
+      return;
+    }
+    const existing = new Set(state.filteredDocuments.map((d) => d.id));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (existing.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [batchMode, state.filteredDocuments]);
+
+  useEffect(() => {
+    if (!batchMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' &&
+        !batchMoveOpen &&
+        !batchDeleteConfirm &&
+        !state.simulatorOpen &&
+        !state.backupModalOpen &&
+        !state.guideModalOpen
+      ) {
+        exitBatchMode();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    batchMode,
+    batchMoveOpen,
+    batchDeleteConfirm,
+    state.simulatorOpen,
+    state.backupModalOpen,
+    state.guideModalOpen,
+  ]);
+
+  const toggleSelectDoc = (docId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(docId)) next.delete(docId);
+      else next.add(docId);
+      return next;
+    });
+  };
 
   const catStats = useMemo(
     () => getCategoryDocStats(state.documents, state.categories),
@@ -90,57 +173,71 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
         : '星标';
     const docs = state.filteredDocuments;
     const isInboxView = state.selectedCategoryId === INBOX_CATEGORY_ID;
+    const docIds = docs.map((d) => d.id);
+    const allSelected = docIds.length > 0 && docIds.every((id) => selectedIds.has(id));
 
     return (
       <div className="space-y-3 px-3.5 pb-5 pt-3">
-        <div
-          className="flex items-center gap-2 rounded-[10px] border px-2.5 py-2"
-          style={{
-            backgroundColor: 'var(--bento-surface)',
-            borderColor: 'var(--bento-border)',
-          }}
-        >
-          <button
-            type="button"
-            aria-label="返回"
-            onClick={() => {
-              actions.setSelectedCategoryId(null);
-              actions.setSelectedAppId(null);
-              actions.setOnlyStarred(false);
-            }}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px]"
-            style={{ color: 'var(--bento-text-muted)' }}
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            {state.selectedAppId && <AiBadge appId={state.selectedAppId} size="sm" />}
-            <span className="truncate text-[13.5px] font-semibold">{activeLabel}</span>
-            <span
-              className="tabular-nums text-[12px]"
-              style={{ color: 'var(--bento-text-subtle)' }}
-            >
-              {docs.length}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => actions.setOnlyStarred(!state.onlyStarred)}
-            className="inline-flex h-7 items-center gap-1 rounded-[6px] border px-2 text-[11.5px] font-medium"
-            style={
-              state.onlyStarred
-                ? {
-                    borderColor: 'var(--bento-accent)',
-                    backgroundColor: 'var(--bento-accent-soft)',
-                    color: 'var(--bento-text)',
-                  }
-                : { borderColor: 'var(--bento-border)', color: 'var(--bento-text-muted)' }
+        {batchMode ? (
+          <BentoBatchEditHeader
+            selectedCount={selectedIds.size}
+            allSelected={allSelected}
+            canSelectAll={docIds.length > 0}
+            onCancel={exitBatchMode}
+            onToggleSelectAll={() =>
+              setSelectedIds(allSelected ? new Set() : new Set(docIds))
             }
+          />
+        ) : (
+          <div
+            className="flex items-center gap-2 rounded-[10px] border px-2.5 py-2"
+            style={{
+              backgroundColor: 'var(--bento-surface)',
+              borderColor: 'var(--bento-border)',
+            }}
           >
-            <Star className={`h-3 w-3 ${state.onlyStarred ? 'fill-current' : ''}`} />
-            星标
-          </button>
-        </div>
+            <button
+              type="button"
+              aria-label="返回"
+              onClick={() => {
+                actions.setSelectedCategoryId(null);
+                actions.setSelectedAppId(null);
+                actions.setOnlyStarred(false);
+              }}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px]"
+              style={{ color: 'var(--bento-text-muted)' }}
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              {state.selectedAppId && <AiBadge appId={state.selectedAppId} size="sm" />}
+              <span className="truncate text-[13.5px] font-semibold">{activeLabel}</span>
+              <span
+                className="tabular-nums text-[12px]"
+                style={{ color: 'var(--bento-text-subtle)' }}
+              >
+                {docs.length}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => actions.setOnlyStarred(!state.onlyStarred)}
+              className="inline-flex h-7 items-center gap-1 rounded-[6px] border px-2 text-[11.5px] font-medium"
+              style={
+                state.onlyStarred
+                  ? {
+                      borderColor: 'var(--bento-accent)',
+                      backgroundColor: 'var(--bento-accent-soft)',
+                      color: 'var(--bento-text)',
+                    }
+                  : { borderColor: 'var(--bento-border)', color: 'var(--bento-text-muted)' }
+              }
+            >
+              <Star className={`h-3 w-3 ${state.onlyStarred ? 'fill-current' : ''}`} />
+              星标
+            </button>
+          </div>
+        )}
 
         <div
           className="overflow-hidden rounded-[10px] border"
@@ -154,56 +251,86 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
               暂无内容
             </div>
           ) : (
-            docs.map((doc, idx) => (
-              <div
-                key={doc.id}
-                className={`bento-row-cv flex items-center gap-2 px-3.5 py-2.5 ${
-                  idx > 0 ? 'border-t' : ''
-                }`}
-                style={{ borderColor: 'var(--bento-border)' }}
-              >
-                <button
-                  type="button"
-                  onClick={() => void actions.openDocument(doc.id)}
-                  className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
+            docs.map((doc, idx) => {
+              const checked = selectedIds.has(doc.id);
+              return (
+                <div
+                  key={doc.id}
+                  className={`bento-row-cv flex items-center gap-2 px-3.5 py-2.5 ${
+                    idx > 0 ? 'border-t' : ''
+                  }`}
+                  style={{
+                    borderColor: 'var(--bento-border)',
+                    backgroundColor: batchMode && checked ? 'var(--bento-accent-soft)' : undefined,
+                  }}
                 >
-                  <div className="truncate text-[13.5px] font-medium">{doc.title}</div>
-                  <div
-                    className="flex items-center gap-1.5 text-[11.5px]"
-                    style={{ color: 'var(--bento-text-muted)' }}
-                  >
-                    <AiBadge appId={doc.sourceAppId} size="xs" />
-                    <span className="truncate">
-                      {getAppDescriptor(doc.sourceAppId).name} ·{' '}
-                      {findCategoryName(state.categories, doc.categoryId)} ·{' '}
-                      {formatRelativeTime(doc.updatedAt)}
-                    </span>
-                  </div>
-                </button>
-
-                {isInboxView && (
-                  <select
-                    aria-label={`归类 ${doc.title}`}
-                    value={doc.categoryId}
-                    onChange={(e) => void actions.reassignDocumentCategory(doc.id, e.target.value)}
-                    className="max-w-[96px] shrink-0 rounded-[6px] border px-1.5 py-1 text-[11.5px] outline-none"
-                    style={{
-                      backgroundColor: 'var(--bento-surface-2)',
-                      borderColor: 'var(--bento-border)',
-                      color: 'var(--bento-text)',
+                  <button
+                    type="button"
+                    aria-pressed={batchMode ? checked : undefined}
+                    {...getBindProps(doc.id)}
+                    onClick={() => {
+                      if (consumeSuppressedClick()) return;
+                      if (batchMode) toggleSelectDoc(doc.id);
+                      else void actions.openDocument(doc.id);
                     }}
+                    className="flex min-w-0 flex-1 select-none items-center gap-3 text-left"
+                    style={{ WebkitTouchCallout: 'none' }}
                   >
-                    {getSortedCategories(state.categories).map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            ))
+                    {batchMode && <BentoSelectDot checked={checked} />}
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <div className="truncate text-[13.5px] font-medium">{doc.title}</div>
+                      <div
+                        className="flex items-center gap-1.5 text-[11.5px]"
+                        style={{ color: 'var(--bento-text-muted)' }}
+                      >
+                        <AiBadge appId={doc.sourceAppId} size="xs" />
+                        <span className="truncate">
+                          {getAppDescriptor(doc.sourceAppId).name} ·{' '}
+                          {findCategoryName(state.categories, doc.categoryId)} ·{' '}
+                          {formatRelativeTime(doc.updatedAt)}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+
+                  {!batchMode && isInboxView && (
+                    <select
+                      aria-label={`归类 ${doc.title}`}
+                      value={doc.categoryId}
+                      onChange={(e) => void actions.reassignDocumentCategory(doc.id, e.target.value)}
+                      className="max-w-[96px] shrink-0 rounded-[6px] border px-1.5 py-1 text-[11.5px] outline-none"
+                      style={{
+                        backgroundColor: 'var(--bento-surface-2)',
+                        borderColor: 'var(--bento-border)',
+                        color: 'var(--bento-text)',
+                      }}
+                    >
+                      {getSortedCategories(state.categories).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              );
+            })
           )}
         </div>
+
+        {batchMode && (
+          <BentoBatchEditOverlays
+            controller={controller}
+            selectedIds={selectedIds}
+            moveOpen={batchMoveOpen}
+            deleteConfirmOpen={batchDeleteConfirm}
+            onOpenMove={() => setBatchMoveOpen(true)}
+            onCloseMove={() => setBatchMoveOpen(false)}
+            onOpenDeleteConfirm={() => setBatchDeleteConfirm(true)}
+            onCloseDeleteConfirm={() => setBatchDeleteConfirm(false)}
+            onExitBatchMode={exitBatchMode}
+          />
+        )}
       </div>
     );
   }

@@ -1102,6 +1102,7 @@ export function useAppController(): AppController {
         createdAt: Date.now(),
       };
       await vaultDb.saveCategory(category);
+      categoriesRef.current = [...categoriesRef.current, category];
       setCategories((prev) => [...prev, category]);
       return category;
     },
