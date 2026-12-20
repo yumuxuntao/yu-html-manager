@@ -74,7 +74,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- F1: High-confidence HTML/MHTML MIME types (works for extensionless content:// URIs) -->
+            <!-- F1: HTML/MHTML + WeChat/QQ unknown stream/plain-text fallback (single unified entry, no duplicate alias) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -82,7 +82,9 @@
                 <data android:scheme="content" />
                 <data android:scheme="file" />
                 <data android:mimeType="text/html" />
+                <data android:mimeType="text/plain" />
                 <data android:mimeType="application/xhtml+xml" />
+                <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="multipart/related" />
                 <data android:mimeType="message/rfc822" />
             </intent-filter>
@@ -149,56 +151,31 @@
                 <data android:pathPattern=".*\\.htm\\.[0-9]" />
             </intent-filter>
 
-            <!-- F4: ACTION_SEND — text/* & HTML/MHTML/SVG (never */* to avoid photo/video share sheet clutter) -->
+            <!-- F4: ACTION_SEND — text/*, HTML/MHTML/SVG & binary stream (never */* to avoid photo/video share clutter) -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/*" />
                 <data android:mimeType="application/xhtml+xml" />
+                <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="multipart/related" />
                 <data android:mimeType="message/rfc822" />
                 <data android:mimeType="image/svg+xml" />
             </intent-filter>
 
-            <!-- F4b: ACTION_SEND_MULTIPLE — HTML/MHTML/SVG batches -->
+            <!-- F4b: ACTION_SEND_MULTIPLE — HTML/MHTML/SVG/stream batches -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/html" />
                 <data android:mimeType="text/plain" />
                 <data android:mimeType="application/xhtml+xml" />
+                <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="multipart/related" />
                 <data android:mimeType="message/rfc822" />
                 <data android:mimeType="image/svg+xml" />
             </intent-filter>
         </activity>
-
-        <!-- F5: Toggleable fallback alias for extensionless octet-stream / text/plain (WeChat / QQ) -->
-        <activity-alias
-            android:name=".HtmlFallbackOpenAlias"
-            android:enabled="true"
-            android:exported="true"
-            android:label="@string/fallback_alias_label"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="content" />
-                <data android:scheme="file" />
-                <data android:mimeType="application/octet-stream" />
-                <data android:mimeType="text/plain" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="application/octet-stream" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.SEND_MULTIPLE" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="application/octet-stream" />
-            </intent-filter>
-        </activity-alias>
 
         <!-- Independent FileProvider authority to avoid collision with Capacitor's built-in FileProvider -->
         <provider

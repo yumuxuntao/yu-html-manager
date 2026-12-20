@@ -244,28 +244,6 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   label="切换默认桌面宽度"
                 />
               </div>
-
-              <div
-                className="flex items-center justify-between border-t px-3.5 py-3"
-                style={{ borderColor: 'var(--bento-border)' }}
-              >
-                <div className="flex items-center gap-2.5">
-                  <Archive className="h-4 w-4" style={{ color: 'var(--bento-text-muted)' }} />
-                  <div>
-                    <div className="text-[13px] font-medium">兼容微信/QQ 未知文件</div>
-                    <div className="text-[11px]" style={{ color: 'var(--bento-text-muted)' }}>
-                      在系统打开列表中接管通用二进制流
-                    </div>
-                  </div>
-                </div>
-                <SwitchPill
-                  checked={state.settings.fallbackAliasEnabled}
-                  onChange={() =>
-                    void actions.setFallbackAliasEnabled(!state.settings.fallbackAliasEnabled)
-                  }
-                  label="切换微信兼容开关"
-                />
-              </div>
             </section>
 
             {/* Tools */}

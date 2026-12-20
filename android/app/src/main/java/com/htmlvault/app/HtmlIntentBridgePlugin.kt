@@ -4,7 +4,6 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.core.content.FileProvider
 import com.getcapacitor.JSObject
@@ -82,18 +81,7 @@ class HtmlIntentBridgePlugin : Plugin() {
 
     @PluginMethod
     fun setFallbackAliasEnabled(call: PluginCall) {
-        val enabled = call.getBoolean("enabled", true) ?: true
-        val alias = ComponentName(context.packageName, "${context.packageName}.HtmlFallbackOpenAlias")
-        val state = if (enabled) {
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-        } else {
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        }
-        context.packageManager.setComponentEnabledSetting(
-            alias,
-            state,
-            PackageManager.DONT_KILL_APP
-        )
+        // Fallback MIME types are merged directly into MainActivity so OS pickers show a single entry.
         call.resolve()
     }
 
@@ -135,8 +123,7 @@ class HtmlIntentBridgePlugin : Plugin() {
                 putExtra(
                     Intent.EXTRA_EXCLUDE_COMPONENTS,
                     arrayOf(
-                        ComponentName(context.packageName, "${context.packageName}.MainActivity"),
-                        ComponentName(context.packageName, "${context.packageName}.HtmlFallbackOpenAlias")
+                        ComponentName(context.packageName, "${context.packageName}.MainActivity")
                     )
                 )
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

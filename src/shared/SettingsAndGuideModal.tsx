@@ -130,37 +130,6 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
                 </span>
               </button>
 
-              <div
-                className="flex min-h-[52px] items-center justify-between border-t px-4 py-3 text-[15px]"
-                style={{ borderColor: 'var(--hv-border)' }}
-              >
-                <span>微信 / QQ 未知类型兼容打开</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={state.settings.fallbackAliasEnabled}
-                  onClick={() =>
-                    void actions.setFallbackAliasEnabled(!state.settings.fallbackAliasEnabled)
-                  }
-                  className="relative h-7 w-12 shrink-0 rounded-full transition-colors"
-                  style={{
-                    background: state.settings.fallbackAliasEnabled
-                      ? 'var(--hv-live, #10b981)'
-                      : 'var(--hv-border)',
-                  }}
-                >
-                  <span
-                    className="absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-sm transition-transform"
-                    style={{
-                      left: '2px',
-                      transform: state.settings.fallbackAliasEnabled
-                        ? 'translateX(20px)'
-                        : 'translateX(0)',
-                    }}
-                  />
-                </button>
-              </div>
-
               <button
                 type="button"
                 onClick={() => {
