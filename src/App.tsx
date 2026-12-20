@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import { FileUp } from 'lucide-react';
+import { FileUp, Loader2 } from 'lucide-react';
+import { getUrlHostname } from './core/html';
 import { useAppController } from './core/useAppController';
 
 const ZenThemeShell = lazy(() =>
@@ -112,6 +113,28 @@ export const App: React.FC = () => {
         {controller.state.backupModalOpen && <BackupModal controller={controller} />}
         {controller.state.guideModalOpen && <SettingsAndGuideModal controller={controller} />}
       </Suspense>
+
+      {controller.state.importingUrl && (
+        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/45 p-6">
+          <div
+            className="flex w-full max-w-xs flex-col items-center gap-3 rounded-2xl border px-6 py-6 text-center shadow-2xl"
+            style={{
+              backgroundColor: 'var(--hv-surface)',
+              borderColor: 'var(--hv-border)',
+              color: 'var(--hv-text)',
+            }}
+          >
+            <Loader2 className="h-7 w-7 animate-spin opacity-80" />
+            <div className="text-[15.5px] font-semibold">正在导入分享链接…</div>
+            <div
+              className="max-w-full truncate text-[13px]"
+              style={{ color: 'var(--hv-text-muted)' }}
+            >
+              {getUrlHostname(controller.state.importingUrl)}
+            </div>
+          </div>
+        </div>
+      )}
 
       {draggingFile && (
         <div

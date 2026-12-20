@@ -27,12 +27,6 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
     return m;
   }, [state.documents]);
 
-  const bindCounts = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const b of state.bindings) m.set(b.categoryId, (m.get(b.categoryId) ?? 0) + 1);
-    return m;
-  }, [state.bindings]);
-
   const inboxCategory = useMemo(
     () => state.categories.find((c) => c.id === INBOX_CATEGORY_ID || c.isSystem) ?? null,
     [state.categories]
@@ -115,7 +109,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                 还没有分类
               </p>
               <p className="mt-1.5 text-[13.5px]" style={{ color: 'var(--zp-ink-secondary)' }}>
-                新建分类后，可以把不同 AI 对话或网页整理到对应分类里。
+                新建分类后，可以把保存的 HTML 页面按主题整理起来。
               </p>
               <button
                 type="button"
@@ -148,7 +142,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-[16px] font-medium">{cat.name}</div>
                         <div className="mt-0.5 text-[13px] tabular-nums" style={{ color: 'var(--zp-ink-secondary)' }}>
-                          {docCounts.get(cat.id) ?? 0} 篇 · {bindCounts.get(cat.id) ?? 0} 个绑定
+                          {docCounts.get(cat.id) ?? 0} 篇
                         </div>
                       </div>
                     </button>
@@ -319,8 +313,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
           >
             <h3 className="text-[14px] font-semibold">删除分类「{deleteTarget.name}」？</h3>
             <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
-              分类下 {docCounts.get(deleteTarget.id) ?? 0} 篇文档会移入「未分类」，关联的{' '}
-              {bindCounts.get(deleteTarget.id) ?? 0} 个绑定会暂停。
+              分类下 {docCounts.get(deleteTarget.id) ?? 0} 篇文档会移入「未分类」。
             </p>
             <div className="mt-3.5 flex justify-end gap-2">
               <button

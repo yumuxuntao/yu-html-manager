@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, ChevronDown, ChevronUp, ClipboardPaste, Code2, FileUp, X } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, ChevronUp, ClipboardPaste, Code2, FileUp, Globe, Loader2, X } from 'lucide-react';
 import { INBOX_CATEGORY_ID, getAppDescriptor } from '../core/binding/aiRegistry';
 import type { AppController } from '../core/types';
 import { htmlIntentBridge } from '../native/htmlIntentBridge';
@@ -10,6 +10,7 @@ interface IntentSimulatorModalProps {
 
 export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ controller }) => {
   const { state, actions, scenarios } = controller;
+  const [urlInput, setUrlInput] = useState('');
   const [pasteHtml, setPasteHtml] = useState('');
   const [pasteTitle, setPasteTitle] = useState('');
   const [selectedCatId, setSelectedCatId] = useState<string>(
@@ -36,6 +37,8 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
       ? selectedCatId
       : undefined;
 
+  const isImportingLink = Boolean(state.importingUrl);
+
   const handleClose = () => {
     setClipHint(null);
     actions.setSimulatorOpen(false);
@@ -45,9 +48,14 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
     setClipHint(null);
     const status = await actions.importFromClipboard(targetCat);
     if (status === 'imported') {
+      setUrlInput('');
       setPasteHtml('');
       setPasteTitle('');
       actions.setSimulatorOpen(false);
+      return;
+    }
+    if (status === 'fetch-failed') {
+      setClipHint('链接抓取失败，请确认链接可公开访问，或直接复制 HTML 代码粘贴到下方');
       return;
     }
     if (status === 'denied') {
@@ -58,10 +66,21 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
       if (clip.ok && clip.text.trim()) {
         setPasteHtml(clip.text);
       }
-      setClipHint('未识别为 HTML 代码，可在下方手动编辑后再保存');
+      setClipHint('未识别为链接或 HTML 代码，可在下方手动编辑后再保存');
       textareaRef.current?.focus();
     } else {
-      setClipHint('剪贴板为空，请先复制 HTML 代码后再试');
+      setClipHint('剪贴板为空，请先复制链接或 HTML 代码后再试');
+    }
+  };
+
+  const handleUrlSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!urlInput.trim() || isImportingLink) return;
+    setClipHint(null);
+    const ok = await actions.importFromUrl(urlInput.trim(), { categoryId: targetCat });
+    if (ok) {
+      setUrlInput('');
+      actions.setSimulatorOpen(false);
     }
   };
 
@@ -69,7 +88,7 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
     setClipHint(null);
     const clip = await htmlIntentBridge.readClipboardText();
     if (!clip.ok) {
-      setClipHint('请直接长按下方输入框粘贴代码');
+      setClipHint('请直接长按下方输入框粘贴内容');
       textareaRef.current?.focus();
       return;
     }
@@ -82,7 +101,7 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
 
   const handlePasteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pasteHtml.trim()) return;
+    if (!pasteHtml.trim() || isImportingLink) return;
     const ok = await actions.importRawHtml(pasteHtml, pasteTitle.trim() || undefined, 'manual', targetCat);
     if (ok) {
       setPasteHtml('');
@@ -141,8 +160,9 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
           <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
+              disabled={isImportingLink}
               onClick={() => void handleOneTapClipboard()}
-              className="flex min-h-[54px] items-center justify-center gap-2 rounded-2xl px-3 text-[15px] font-semibold active:opacity-90"
+              className="flex min-h-[54px] items-center justify-center gap-2 rounded-2xl px-3 text-[15px] font-semibold active:opacity-90 disabled:opacity-50"
               style={{ background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }}
             >
               <ClipboardPaste className="h-5 w-5 shrink-0" />
@@ -151,8 +171,9 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
 
             <button
               type="button"
+              disabled={isImportingLink}
               onClick={() => fileInputRef.current?.click()}
-              className="flex min-h-[54px] items-center justify-center gap-2 rounded-2xl border px-3 text-[15px] font-semibold active:opacity-80"
+              className="flex min-h-[54px] items-center justify-center gap-2 rounded-2xl border px-3 text-[15px] font-semibold active:opacity-80 disabled:opacity-50"
               style={{ borderColor: 'var(--hv-border)', background: 'var(--hv-surface-2)' }}
             >
               <FileUp className="h-5 w-5 shrink-0" />
@@ -224,6 +245,33 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
             </div>
           )}
 
+          {/* Direct share URL import */}
+          <form onSubmit={handleUrlSubmit} className="space-y-2.5 border-t pt-4" style={{ borderColor: 'var(--hv-border)' }}>
+            <label className="flex items-center gap-1.5 text-[14px] font-medium">
+              <Globe className="h-4 w-4 opacity-70" />
+              链接导入（支持 Gemini 等分享链接）
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                inputMode="url"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="粘贴 Gemini 分享链接或网页链接…"
+                className="h-11 min-w-0 flex-1 rounded-xl border px-3.5 text-[14.5px] outline-none"
+                style={{ background: 'var(--hv-bg)', borderColor: 'var(--hv-border)' }}
+              />
+              <button
+                type="submit"
+                disabled={!urlInput.trim() || isImportingLink}
+                className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 text-[14.5px] font-semibold disabled:opacity-40"
+                style={{ background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }}
+              >
+                {isImportingLink ? <Loader2 className="h-4 w-4 animate-spin" /> : '导入'}
+              </button>
+            </div>
+          </form>
+
           {/* Direct code paste box */}
           <form onSubmit={handlePasteSubmit} className="space-y-3 border-t pt-4" style={{ borderColor: 'var(--hv-border)' }}>
             <div className="flex items-center justify-between">
@@ -251,18 +299,18 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
 
             <textarea
               ref={textareaRef}
-              rows={6}
+              rows={5}
               required
               value={pasteHtml}
               onChange={(e) => setPasteHtml(e.target.value)}
-              placeholder="粘贴完整 HTML、片段、SVG 或 AI 对话里的 ```html 代码块…"
+              placeholder="粘贴完整 HTML、片段、SVG、AI 代码块，或直接粘贴分享链接…"
               className="w-full rounded-xl border p-3.5 font-mono text-[13.5px] leading-relaxed outline-none"
               style={{ background: 'var(--hv-bg)', borderColor: 'var(--hv-border)' }}
             />
 
             <button
               type="submit"
-              disabled={!pasteHtml.trim()}
+              disabled={!pasteHtml.trim() || isImportingLink}
               className="h-12 w-full rounded-2xl text-[15.5px] font-semibold transition-opacity active:opacity-90 disabled:opacity-40"
               style={{ background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }}
             >

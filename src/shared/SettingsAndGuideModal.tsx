@@ -9,7 +9,7 @@ interface SettingsAndGuideModalProps {
 const SCHEMES: Array<{ id: ThemeScheme; title: string; desc: string }> = [
   { id: 'zen', title: '极简列表（默认）', desc: '安静克制的分栏与列表视图，专注内容本身' },
   { id: 'glass', title: '卡片画廊', desc: '双列封面卡片流，适合直观浏览图表与页面' },
-  { id: 'bento', title: '工作台看板', desc: '模块化首屏布局，快速开关各 AI 自动归类' },
+  { id: 'bento', title: '工作台看板', desc: '模块化首屏布局，快速直达常用分类与最近文档' },
 ];
 
 export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ controller }) => {
@@ -185,7 +185,7 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
             className="rounded-2xl border px-4 py-3.5 text-[13.5px] leading-relaxed"
             style={{ background: 'var(--hv-surface-2)', borderColor: 'var(--hv-border)', color: 'var(--hv-text-muted)' }}
           >
-            在其他应用中查看 HTML 时，点「用其他应用打开」或「分享」选 <b>Yu's HTML</b> 即可直接保存并打开；也可以直接复制代码后回到本应用一键粘贴导入。
+            在 Gemini、浏览器或其他应用中查看 HTML 时，点「分享」选 <b>Yu's HTML</b> 即可直接导入分享链接或文件；也支持复制链接或 HTML 代码后回到本应用一键粘贴导入。
           </section>
         </div>
       </div>

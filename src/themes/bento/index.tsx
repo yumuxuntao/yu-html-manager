@@ -1,10 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Archive,
   FolderOpen,
   HelpCircle,
   LayoutGrid,
-  Link2,
   Monitor,
   Moon,
   Palette,
@@ -17,27 +16,20 @@ import {
   Sun,
 } from 'lucide-react';
 import type { SchemeViewProps, ThemeScheme } from '../../core/types';
-import { BindingRulesView } from './BindingRulesView';
 import { CommandPalette } from './CommandPalette';
 import { DashboardView } from './DashboardView';
-import {
-  AutoSavedToast,
-  IncomingClassifySheet,
-  NoticeToast,
-  QuickBindDocSheet,
-} from './IncomingAndToast';
+import { NoticeToast } from './IncomingAndToast';
 import { IndexDualView } from './IndexDualView';
 import { SpeedViewer } from './SpeedViewer';
 import { SwitchPill } from './components/AiBadge';
-import { getActiveL3BindingMap } from './helpers';
 import './tokens.css';
 
-type BentoTab = 'dashboard' | 'index' | 'bindings' | 'more';
+type BentoTab = 'dashboard' | 'index' | 'more';
 
 const SCHEME_OPTIONS: Array<{ id: ThemeScheme; label: string; desc: string }> = [
   { id: 'zen', label: '双栏列表', desc: '安静高效的阅读工作区' },
   { id: 'glass', label: '卡片画廊', desc: '双列封面浏览视图' },
-  { id: 'bento', label: '工作台看板', desc: '常用开关与分类直达' },
+  { id: 'bento', label: '工作台看板', desc: '常用分类与最近文档直达' },
 ];
 
 export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
@@ -45,16 +37,6 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const [tab, setTab] = useState<BentoTab>('dashboard');
   const [indexMode, setIndexMode] = useState<'categories' | 'channels'>('categories');
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [quickBindDocId, setQuickBindDocId] = useState<string | null>(null);
-
-  const hasActiveBinding = useMemo(
-    () => getActiveL3BindingMap(state.bindings).size > 0,
-    [state.bindings]
-  );
-
-  const quickBindDoc = quickBindDocId
-    ? state.documents.find((d) => d.id === quickBindDocId) ?? null
-    : null;
 
   const viewerOpen = state.activeDocId !== null;
 
@@ -136,7 +118,6 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
           <DashboardView
             controller={controller}
             onJumpToIndex={handleJumpToIndex}
-            onJumpToBindings={() => setTab('bindings')}
           />
         )}
 
@@ -147,8 +128,6 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
             onModeChange={setIndexMode}
           />
         )}
-
-        {tab === 'bindings' && <BindingRulesView controller={controller} />}
 
         {tab === 'more' && (
           <div className="space-y-3.5 px-3.5 pb-5 pt-3">
@@ -306,7 +285,7 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                 <div className="min-w-0 flex-1">
                   <div className="text-[14.5px] font-medium">导入 HTML</div>
                   <div className="text-[12.5px]" style={{ color: 'var(--bento-text-muted)' }}>
-                    剪贴板一键导入、粘贴代码或选择本地文件
+                    链接导入、剪贴板粘贴或选择本地文件
                   </div>
                 </div>
               </button>
@@ -321,7 +300,7 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                 <div className="min-w-0 flex-1">
                   <div className="text-[13px] font-medium">备份与恢复</div>
                   <div className="text-[11px]" style={{ color: 'var(--bento-text-muted)' }}>
-                    导出或导入全部文件、分类与绑定规则
+                    导出或导入全部文件与分类
                   </div>
                 </div>
               </button>
@@ -345,7 +324,7 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
         )}
       </main>
 
-      {/* Solid 4-slot bottom tab bar */}
+      {/* Solid 3-slot bottom tab bar */}
       <nav
         aria-label="主导航"
         className="fixed inset-x-0 bottom-0 z-30 border-t"
@@ -355,12 +334,11 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
           paddingBottom: 'var(--hv-safe-bottom)',
         }}
       >
-        <div className="mx-auto grid h-16 max-w-2xl grid-cols-4">
+        <div className="mx-auto grid h-16 max-w-2xl grid-cols-3">
           {(
             [
               ['dashboard', '工作台', LayoutGrid],
               ['index', '文库', FolderOpen],
-              ['bindings', '绑定', Link2],
               ['more', '设置', Settings],
             ] as const
           ).map(([id, label, Icon]) => {
@@ -375,18 +353,7 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   color: active ? 'var(--bento-text)' : 'var(--bento-text-muted)',
                 }}
               >
-                <span className="relative">
-                  <Icon className="h-[22px] w-[22px]" strokeWidth={active ? 2 : 1.65} />
-                  {id === 'bindings' && hasActiveBinding && (
-                    <span
-                      className="absolute -right-1 -top-0.5 h-[6px] w-[6px] rounded-full"
-                      style={{
-                        backgroundColor: 'var(--bento-live)',
-                        boxShadow: '0 0 0 1.5px var(--bento-surface)',
-                      }}
-                    />
-                  )}
-                </span>
+                <Icon className="h-[22px] w-[22px]" strokeWidth={active ? 2 : 1.65} />
                 <span>{label}</span>
               </button>
             );
@@ -395,12 +362,7 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       </nav>
 
       {/* Fullscreen Viewer */}
-      {viewerOpen && (
-        <SpeedViewer
-          controller={controller}
-          onQuickBindFromDoc={(docId) => setQuickBindDocId(docId)}
-        />
-      )}
+      {viewerOpen && <SpeedViewer controller={controller} />}
 
       {/* Overlays & Toasts */}
       <CommandPalette
@@ -408,18 +370,8 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
         controller={controller}
         onClose={() => setPaletteOpen(false)}
         onOpenCategory={(categoryId) => handleJumpToIndex('categories', { categoryId })}
-        onOpenBindings={() => setTab('bindings')}
       />
 
-      <IncomingClassifySheet controller={controller} />
-
-      <QuickBindDocSheet
-        controller={controller}
-        doc={quickBindDoc}
-        onClose={() => setQuickBindDocId(null)}
-      />
-
-      <AutoSavedToast controller={controller} viewerOpen={viewerOpen} />
       <NoticeToast controller={controller} viewerOpen={viewerOpen} />
     </div>
   );

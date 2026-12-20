@@ -4,7 +4,7 @@ export type ViewportMode = 'mobile' | 'desktop';
 export type SecurityMode = 'compatible' | 'strict-offline';
 export type BindingLevel = 'L1' | 'L2' | 'L3';
 export type SourceKind = 'ai' | 'im' | 'browser' | 'files' | 'custom' | 'manual';
-export type SniffVerdict = 'ok' | 'non-html' | 'too-large' | 'read-error';
+export type SniffVerdict = 'ok' | 'url' | 'non-html' | 'too-large' | 'read-error';
 export type ReferrerConfidence = 'high' | 'medium' | 'low';
 export type BindingDisabledReason = 'user_paused' | 'category_deleted' | 'superseded';
 
@@ -39,6 +39,7 @@ export interface HtmlDocument {
   categoryId: string; // 'inbox' is the built-in uncategorized bucket
   sourceAppId: string; // canonical id from aiRegistry (e.g. 'deepseek', 'chatgpt', 'unknown')
   sourceAppName: string;
+  sourceUrl?: string; // original shared/fetched webpage URL when imported from a link
   relayAppId?: string; // e.g. 'wechat' | 'qq' | 'browser' when relayed
   conversationKey?: string;
   conversationTitle?: string;
@@ -116,6 +117,7 @@ export interface NativeIncomingEnvelope {
   extraSubject?: string;
   extraText?: string;
   extraHtmlText?: string;
+  sharedUrl?: string;
   sniffVerdict: SniffVerdict;
 }
 
@@ -139,6 +141,8 @@ export interface IncomingHtmlPayload {
   extraSubject?: string;
   extraText?: string;
   extraHtmlText?: string;
+  sharedUrl?: string;
+  sourceUrl?: string;
   explicitAppId?: string; // used by manual import or simulator
   explicitRelayAppId?: string;
   explicitConversationTitle?: string;
@@ -233,6 +237,7 @@ export interface AppState {
   simulatorOpen: boolean;
   backupModalOpen: boolean;
   guideModalOpen: boolean;
+  importingUrl: string | null;
 }
 
 export interface ClassifyAndBindInput {
@@ -276,7 +281,11 @@ export interface AppActions {
   // Document CRUD
   importLocalFiles: (files: FileList | File[], categoryId?: string) => Promise<void>;
   importRawHtml: (html: string, title?: string, appId?: string, categoryId?: string) => Promise<boolean>;
-  importFromClipboard: (categoryId?: string) => Promise<'imported' | 'empty' | 'not-html' | 'denied'>;
+  importFromUrl: (
+    url: string,
+    options?: { categoryId?: string; titleHint?: string; sourceAppHint?: string }
+  ) => Promise<boolean>;
+  importFromClipboard: (categoryId?: string) => Promise<'imported' | 'empty' | 'not-html' | 'denied' | 'fetch-failed'>;
   toggleStar: (docId: string) => Promise<void>;
   renameDocument: (docId: string, title: string) => Promise<void>;
   deleteDocument: (docId: string) => Promise<void>;

@@ -10,7 +10,14 @@ import {
   suggestBindingDefaults,
   upsertActiveSessionBinding,
 } from './binding';
-import { normalizeHtmlForSandbox, prepareHtmlForViewing, sha256Hex, sniffAndDecodeHtml } from './html';
+import {
+  extractShareUrl,
+  inferSourceAppIdFromUrl,
+  normalizeHtmlForSandbox,
+  prepareHtmlForViewing,
+  sha256Hex,
+  sniffAndDecodeHtml,
+} from './html';
 import { DEFAULT_SETTINGS, searchDocuments, vaultDb } from './storage';
 import type {
   AiConversationBinding,
@@ -131,6 +138,7 @@ function envelopeToPayload(env: NativeIncomingEnvelope): IncomingHtmlPayload {
     extraSubject: env.extraSubject,
     extraText: env.extraText,
     extraHtmlText: env.extraHtmlText,
+    sharedUrl: env.sharedUrl,
   };
 }
 
@@ -160,6 +168,7 @@ export function useAppController(): AppController {
   const [simulatorOpen, setSimulatorOpen] = useState(false);
   const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [guideModalOpen, setGuideModalOpen] = useState(false);
+  const [importingUrl, setImportingUrl] = useState<string | null>(null);
 
   const docsRef = useRef<HtmlDocument[]>([]);
   const categoriesRef = useRef<Category[]>([]);
@@ -427,9 +436,7 @@ export function useAppController(): AppController {
           payload.targetCategoryId &&
           categoriesRef.current.some((c) => c.id === payload.targetCategoryId)
             ? payload.targetCategoryId
-            : match.matched && match.binding
-              ? match.binding.categoryId
-              : INBOX_CATEGORY_ID;
+            : INBOX_CATEGORY_ID;
 
         const newDoc: HtmlDocument = {
           id: docId,
@@ -438,11 +445,10 @@ export function useAppController(): AppController {
           categoryId: targetCategoryId,
           sourceAppId: fp.appId,
           sourceAppName: fp.appName,
+          sourceUrl: payload.sourceUrl || payload.sharedUrl,
           relayAppId: fp.relayAppId,
           conversationKey: fp.conversationKey,
           conversationTitle: fp.conversationTitle,
-          bindingId: match.matched ? match.binding?.id : undefined,
-          bindingLevel: match.matched ? match.level : undefined,
           sizeBytes,
           contentHash,
           encoding: decoded.encoding,
@@ -478,90 +484,24 @@ export function useAppController(): AppController {
           sizeChars: decoded.html.length + norm.normalizedHtml.length,
         });
 
-        // Render immediately without blocking on classification UI.
+        // Render immediately with zero blocking classify/binding popup.
         openReqRef.current += 1;
         setActiveDocId(docId);
         setActiveDocHtml(decoded.html);
         setActiveDocNormalizedHtml(norm.normalizedHtml);
         setActiveDocLoading(false);
+        setPendingClassify(null);
+        setLastAutoSaveEvent(null);
+        undoRef.current = null;
 
-        if (match.matched && match.binding && match.level && !payload.targetCategoryId) {
-          const prevBinding = match.binding;
-          const updatedBinding: AiConversationBinding = {
-            ...prevBinding,
-            hitCount: prevBinding.hitCount + 1,
-            lastMatchedAt: now,
-            updatedAt: now,
-          };
-          await vaultDb.saveBinding(updatedBinding);
-          setBindings((prev) =>
-            prev.map((b) => (b.id === updatedBinding.id ? updatedBinding : b))
-          );
+        const catName =
+          categoriesRef.current.find((c) => c.id === targetCategoryId)?.name ?? '未分类';
+        showNotice(
+          targetCategoryId === INBOX_CATEGORY_ID ? '已保存并打开' : `已保存至「${catName}」`,
+          'success'
+        );
 
-          const categoryName =
-            categoriesRef.current.find((c) => c.id === updatedBinding.categoryId)?.name ?? '未分类';
-          const eventId = makeId('evt');
-
-          undoRef.current = {
-            eventId,
-            docId,
-            prevCategoryId: INBOX_CATEGORY_ID,
-            bindingId: prevBinding.id,
-            prevHitCount: prevBinding.hitCount,
-            prevLastMatchedAt: prevBinding.lastMatchedAt,
-          };
-
-          setPendingClassify(null);
-          setLastAutoSaveEvent({
-            eventId,
-            docId,
-            docTitle: resolvedTitle,
-            categoryId: updatedBinding.categoryId,
-            categoryName,
-            appId: fp.appId,
-            appName: fp.appName,
-            bindingId: updatedBinding.id,
-            bindingLevel: match.level,
-            bindingLabel: updatedBinding.label,
-            isVersionUpdate: Boolean(parentDoc),
-            version,
-            createdAt: now,
-          });
-        } else if (payload.skipClassifyPrompt) {
-          setPendingClassify(null);
-          setLastAutoSaveEvent(null);
-          undoRef.current = null;
-          const catName =
-            categoriesRef.current.find((c) => c.id === targetCategoryId)?.name ?? '未分类';
-          showNotice(
-            targetCategoryId === INBOX_CATEGORY_ID ? '已保存并打开' : `已保存至「${catName}」`,
-            'success'
-          );
-        } else {
-          const hasCustomCategories = categoriesRef.current.some(
-            (c) => !c.isSystem && c.id !== INBOX_CATEGORY_ID
-          );
-          if (!hasCustomCategories && (payload.action === 'SEND' || payload.action === 'VIEW' || payload.action === 'SEND_MULTIPLE')) {
-            setPendingClassify(null);
-            setLastAutoSaveEvent(null);
-            undoRef.current = null;
-            showNotice('已一键保存并打开，点底部可分类或绑定对话', 'success');
-          } else {
-            const suggestion = suggestBindingDefaults(fp);
-            setLastAutoSaveEvent(null);
-            undoRef.current = null;
-            setPendingClassify({
-              docId,
-              fingerprint: fp,
-              suggestedLevel: suggestion.level,
-              suggestedLabel: suggestion.label,
-              isDuplicate: false,
-              isVersionUpdate: Boolean(parentDoc),
-            });
-          }
-        }
-
-        return { docId, autoMatched: match.matched, match };
+        return { docId, autoMatched: false, match };
       } catch (err) {
         const msg = err instanceof Error ? err.message : '接收 HTML 时发生错误';
         showNotice(msg, 'error');
@@ -569,6 +509,49 @@ export function useAppController(): AppController {
       }
     },
     [nativeAndroid, openDocument, setCachedPreview, showNotice]
+  );
+
+  const importFromUrl = useCallback(
+    async (
+      rawInput: string,
+      options?: { categoryId?: string; titleHint?: string; sourceAppHint?: string }
+    ): Promise<boolean> => {
+      const targetUrl = extractShareUrl(rawInput);
+      if (!targetUrl) {
+        showNotice('未识别到有效网页链接（需以 http:// 或 https:// 开头）', 'warning');
+        return false;
+      }
+
+      setImportingUrl(targetUrl);
+      try {
+        const fetched = await htmlIntentBridge.fetchHtmlFromUrl(targetUrl);
+        const finalUrl = fetched.finalUrl || targetUrl;
+        const inferredAppId = options?.sourceAppHint || inferSourceAppIdFromUrl(finalUrl);
+        const titleHint = fetched.title?.trim() || options?.titleHint?.trim() || undefined;
+        const res = await ingestIncoming({
+          captureId: makeId('url'),
+          receivedAt: Date.now(),
+          action: 'SEND',
+          rawText: fetched.html,
+          displayName: titleHint ? `${titleHint}.html` : undefined,
+          extraTitle: titleHint,
+          sourceUrl: finalUrl,
+          sharedUrl: targetUrl,
+          explicitAppId: inferredAppId,
+          referrerConfidence: 'high',
+          targetCategoryId: options?.categoryId,
+          skipClassifyPrompt: true,
+        });
+        return res !== null;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '链接导入失败，请检查网络后重试';
+        showNotice(msg, 'error');
+        return false;
+      } finally {
+        setImportingUrl(null);
+      }
+    },
+    [ingestIncoming, showNotice]
   );
 
   // Initial load + Android native cold/hot queue + PWA share-target handoff
@@ -579,7 +562,16 @@ export function useAppController(): AppController {
     const enqueueEnvelope = (env: NativeIncomingEnvelope) => {
       incomingQueueRef.current = incomingQueueRef.current.then(async () => {
         try {
-          if (env.sniffVerdict === 'non-html') {
+          if (env.sniffVerdict === 'url' || env.sharedUrl) {
+            const url = env.sharedUrl || extractShareUrl(env.extraText) || extractShareUrl(env.originalUri);
+            if (url) {
+              await importFromUrl(url, {
+                titleHint: env.extraTitle || env.extraSubject || env.displayName,
+              });
+            } else {
+              showNotice('未在分享内容中找到有效链接', 'warning');
+            }
+          } else if (env.sniffVerdict === 'non-html') {
             showNotice('打开的文件不是有效 HTML，已忽略', 'warning');
           } else if (env.sniffVerdict === 'too-large') {
             showNotice('文件超过大小上限，无法直接保存', 'error');
@@ -637,6 +629,14 @@ export function useAppController(): AppController {
 
         await cache.delete(metaKey);
         await cache.delete(fileKey);
+
+        const sharedLink = !rawBytes
+          ? extractShareUrl(meta.url) || extractShareUrl(meta.text)
+          : null;
+        if (sharedLink) {
+          await importFromUrl(sharedLink, { titleHint: meta.title || undefined });
+          return;
+        }
 
         await ingestIncoming({
           captureId: meta.id,
@@ -724,7 +724,7 @@ export function useAppController(): AppController {
       cancelled = true;
       if (unsubIncoming) unsubIncoming();
     };
-  }, [ingestIncoming, nativeAndroid, showNotice]);
+  }, [importFromUrl, ingestIncoming, nativeAndroid, showNotice]);
 
   const classifyIncomingDoc = useCallback(
     async (input: ClassifyAndBindInput) => {
@@ -894,6 +894,14 @@ export function useAppController(): AppController {
 
   const importRawHtml = useCallback(
     async (html: string, title?: string, appId?: string, categoryId?: string): Promise<boolean> => {
+      const shareUrl = extractShareUrl(html);
+      if (shareUrl) {
+        return importFromUrl(shareUrl, {
+          categoryId,
+          titleHint: title,
+          sourceAppHint: appId && appId !== 'manual' ? appId : undefined,
+        });
+      }
       const res = await ingestIncoming({
         captureId: makeId('paste'),
         receivedAt: Date.now(),
@@ -909,23 +917,28 @@ export function useAppController(): AppController {
       });
       return res !== null;
     },
-    [ingestIncoming]
+    [importFromUrl, ingestIncoming]
   );
 
   const importFromClipboard = useCallback(
-    async (categoryId?: string): Promise<'imported' | 'empty' | 'not-html' | 'denied'> => {
+    async (categoryId?: string): Promise<'imported' | 'empty' | 'not-html' | 'denied' | 'fetch-failed'> => {
       const clip = await htmlIntentBridge.readClipboardText();
       if (!clip.ok) {
         return 'denied';
       }
       const text = clip.text.trim();
       if (!text) {
-        showNotice('剪贴板是空的，请先复制 HTML 代码', 'warning');
+        showNotice('剪贴板是空的，请先复制链接或 HTML 代码', 'warning');
         return 'empty';
+      }
+      const shareUrl = extractShareUrl(text);
+      if (shareUrl) {
+        const ok = await importFromUrl(shareUrl, { categoryId });
+        return ok ? 'imported' : 'fetch-failed';
       }
       const probe = sniffAndDecodeHtml({ rawText: text });
       if (probe.verdict !== 'ok') {
-        showNotice('剪贴板里没有检测到 HTML 代码，可手动粘贴导入', 'warning');
+        showNotice('剪贴板里没有检测到链接或 HTML 代码，可手动粘贴导入', 'warning');
         return 'not-html';
       }
       const res = await ingestIncoming({
@@ -940,7 +953,7 @@ export function useAppController(): AppController {
       });
       return res ? 'imported' : 'not-html';
     },
-    [ingestIncoming, showNotice]
+    [importFromUrl, ingestIncoming, showNotice]
   );
 
   const toggleStar = useCallback(async (docId: string) => {
@@ -1343,7 +1356,7 @@ export function useAppController(): AppController {
       setBindings(loaded.bindings);
       setSettings(loaded.settings);
       showNotice(
-        `已恢复 ${counts.docs} 篇文档、${counts.categories} 个分类、${counts.bindings} 条绑定`,
+        `已恢复 ${counts.docs} 篇文档、${counts.categories} 个分类`,
         'success'
       );
       return counts;
@@ -1386,6 +1399,7 @@ export function useAppController(): AppController {
       reassignDocumentCategory,
       importLocalFiles,
       importRawHtml,
+      importFromUrl,
       importFromClipboard,
       toggleStar,
       renameDocument,
@@ -1425,6 +1439,7 @@ export function useAppController(): AppController {
       reassignDocumentCategory,
       importLocalFiles,
       importRawHtml,
+      importFromUrl,
       importFromClipboard,
       toggleStar,
       renameDocument,
@@ -1477,6 +1492,7 @@ export function useAppController(): AppController {
       simulatorOpen,
       backupModalOpen,
       guideModalOpen,
+      importingUrl,
     },
     actions,
     scenarios,

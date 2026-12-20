@@ -23,14 +23,14 @@ export const BackupModal: React.FC<BackupModalProps> = ({ controller }) => {
     a.download = `html-vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setStatus(`已导出 ${state.documents.length} 篇 HTML、${state.categories.length} 个分类、${state.bindings.length} 条绑定规则。`);
+    setStatus(`已导出 ${state.documents.length} 篇 HTML、${state.categories.length} 个分类。`);
   };
 
   const handleImport = async (file: File) => {
     try {
       const text = await file.text();
       const res = await actions.importLibraryJson(text, mode);
-      setStatus(`恢复完成：导入 ${res.docs} 篇文档、${res.categories} 个分类、${res.bindings} 条绑定规则。`);
+      setStatus(`恢复完成：导入 ${res.docs} 篇文档、${res.categories} 个分类。`);
     } catch (err) {
       setStatus(`导入失败：${err instanceof Error ? err.message : '备份文件格式无效'}`);
     }

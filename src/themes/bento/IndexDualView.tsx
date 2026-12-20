@@ -14,16 +14,13 @@ import {
   AI_APP_REGISTRY,
   INBOX_CATEGORY_ID,
   getAppDescriptor,
-  isRelayKind,
 } from '../../core/binding/aiRegistry';
 import type { AppController } from '../../core/types';
-import { AiBadge, SwitchPill } from './components/AiBadge';
-import { CategoryPicker } from './components/CategoryPicker';
+import { AiBadge } from './components/AiBadge';
 import {
   CATEGORY_COLOR_SWATCHES,
   findCategoryName,
   formatRelativeTime,
-  getActiveL3BindingMap,
   getCategoryDocStats,
   getSortedCategories,
 } from './helpers';
@@ -45,12 +42,10 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
   const [creatingCat, setCreatingCat] = useState(false);
   const [newCatName, setNewCatName] = useState('');
   const [newCatColor, setNewCatColor] = useState<string>(CATEGORY_COLOR_SWATCHES[0]);
-  const [expandChannelAppId, setExpandChannelAppId] = useState<string | null>(null);
 
   const hasDocFilter =
     state.selectedCategoryId !== null || state.selectedAppId !== null || state.onlyStarred;
 
-  const activeL3Map = useMemo(() => getActiveL3BindingMap(state.bindings), [state.bindings]);
   const catStats = useMemo(
     () => getCategoryDocStats(state.documents, state.categories),
     [state.documents, state.categories]
@@ -67,23 +62,15 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
     const q = localFilter.trim().toLowerCase();
     const list = AI_APP_REGISTRY.filter((app) => app.id !== 'unknown').map((app) => {
       const appDocs = state.documents.filter((d) => d.sourceAppId === app.id);
-      const appBindings = state.bindings.filter((b) => b.appId === app.id);
-      const activeL3 = activeL3Map.get(app.id) ?? null;
       return {
         app,
         docCount: appDocs.length,
-        ruleCount: appBindings.filter((b) => b.level !== 'L3' && b.enabled).length,
-        activeL3,
-        isRelay: isRelayKind(app.kind),
       };
     });
     return list.filter((e) =>
       q ? e.app.name.toLowerCase().includes(q) : true
     );
-  }, [state.documents, state.bindings, activeL3Map, localFilter]);
-
-  const activeChannels = channelEntries.filter((e) => e.activeL3 !== null);
-  const inactiveChannels = channelEntries.filter((e) => e.activeL3 === null);
+  }, [state.documents, localFilter]);
 
   const handleCreateCategory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,28 +79,6 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
     await actions.createCategory(trimmed, newCatColor);
     setNewCatName('');
     setCreatingCat(false);
-  };
-
-  const handleDisableAll = async () => {
-    for (const ch of activeChannels) {
-      await actions.setActiveSessionBinding(ch.app.id, null);
-    }
-  };
-
-  const handleToggleChannel = async (appId: string) => {
-    const active = activeL3Map.get(appId);
-    if (active) {
-      await actions.setActiveSessionBinding(appId, null);
-      return;
-    }
-    const previous = state.bindings.find(
-      (b) => b.level === 'L3' && b.appId === appId && b.categoryId !== INBOX_CATEGORY_ID
-    );
-    if (previous) {
-      await actions.setActiveSessionBinding(appId, previous.categoryId, previous.label);
-      return;
-    }
-    setExpandChannelAppId((cur) => (cur === appId ? null : appId));
   };
 
   // Filtered Document List
@@ -520,168 +485,43 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
 
       {/* Source Channels View */}
       {mode === 'channels' && (
-        <div className="space-y-3.5">
-          {activeChannels.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between px-0.5">
-                <span className="text-[12px] font-medium" style={{ color: 'var(--bento-text-muted)' }}>
-                  已开启自动归类
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleDisableAll()}
-                  className="text-[11.5px]"
-                  style={{ color: 'var(--bento-text-muted)' }}
-                >
-                  全部关闭
-                </button>
-              </div>
-              <div
-                className="overflow-hidden rounded-[10px] border"
-                style={{
-                  backgroundColor: 'var(--bento-surface)',
-                  borderColor: 'var(--bento-border)',
-                }}
-              >
-                {activeChannels.map((entry, idx) => (
-                  <div
-                    key={entry.app.id}
-                    className={`flex items-center gap-2.5 px-3.5 py-2.5 ${idx > 0 ? 'border-t' : ''}`}
-                    style={{ borderColor: 'var(--bento-border)' }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        actions.setSelectedCategoryId(null);
-                        actions.setOnlyStarred(false);
-                        actions.setSelectedAppId(entry.app.id);
-                      }}
-                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                    >
-                      <AiBadge appId={entry.app.id} size="md" live />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[13.5px] font-medium">{entry.app.name}</div>
-                        <div
-                          className="truncate text-[11.5px]"
-                          style={{ color: 'var(--bento-text-muted)' }}
-                        >
-                          自动存入「{findCategoryName(state.categories, entry.activeL3!.categoryId)}」
-                        </div>
-                      </div>
-                    </button>
-                    <SwitchPill
-                      checked={true}
-                      onChange={() => void handleToggleChannel(entry.app.id)}
-                      label={`${entry.app.name} 自动归类开关`}
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="space-y-1.5">
-            <div className="px-0.5 text-[12px] font-medium" style={{ color: 'var(--bento-text-muted)' }}>
-              其他应用
-            </div>
-            <div
-              className="overflow-hidden rounded-[10px] border"
-              style={{
-                backgroundColor: 'var(--bento-surface)',
-                borderColor: 'var(--bento-border)',
+        <div
+          className="overflow-hidden rounded-[10px] border"
+          style={{
+            backgroundColor: 'var(--bento-surface)',
+            borderColor: 'var(--bento-border)',
+          }}
+        >
+          {channelEntries.map((entry, idx) => (
+            <button
+              key={entry.app.id}
+              type="button"
+              onClick={() => {
+                actions.setSelectedCategoryId(null);
+                actions.setOnlyStarred(false);
+                actions.setSelectedAppId(entry.app.id);
               }}
+              className={`flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left ${idx > 0 ? 'border-t' : ''}`}
+              style={{ borderColor: 'var(--bento-border)' }}
             >
-              {inactiveChannels.map((entry, idx) => {
-                const expanded = expandChannelAppId === entry.app.id;
-                return (
-                  <div
-                    key={entry.app.id}
-                    className={`${idx > 0 ? 'border-t' : ''}`}
-                    style={{ borderColor: 'var(--bento-border)' }}
-                  >
-                    <div className="flex items-center gap-2.5 px-3.5 py-2.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          actions.setSelectedCategoryId(null);
-                          actions.setOnlyStarred(false);
-                          actions.setSelectedAppId(entry.app.id);
-                        }}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                      >
-                        <AiBadge appId={entry.app.id} size="md" />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-[13.5px] font-medium">
-                              {entry.app.name}
-                            </span>
-                            {entry.docCount > 0 && (
-                              <span
-                                className="tabular-nums text-[11.5px]"
-                                style={{ color: 'var(--bento-text-subtle)' }}
-                              >
-                                {entry.docCount}
-                              </span>
-                            )}
-                          </div>
-                          <div
-                            className="truncate text-[11.5px]"
-                            style={{ color: 'var(--bento-text-muted)' }}
-                          >
-                            {entry.isRelay
-                              ? '转发来的文件不会触发默认分类'
-                              : entry.ruleCount > 0
-                                ? `已设 ${entry.ruleCount} 条对话规则`
-                                : '未开启自动归类'}
-                          </div>
-                        </div>
-                      </button>
-
-                      {!entry.isRelay && entry.app.kind !== 'manual' ? (
-                        <SwitchPill
-                          checked={false}
-                          onChange={() => void handleToggleChannel(entry.app.id)}
-                          label={`${entry.app.name} 自动归类开关`}
-                        />
-                      ) : (
-                        <ChevronRight
-                          className="h-3.5 w-3.5 shrink-0"
-                          style={{ color: 'var(--bento-text-subtle)' }}
-                        />
-                      )}
-                    </div>
-
-                    {expanded && (
-                      <div
-                        className="border-t px-3.5 pb-3 pt-2.5"
-                        style={{
-                          backgroundColor: 'var(--bento-surface-2)',
-                          borderColor: 'var(--bento-border)',
-                        }}
-                      >
-                        <div className="mb-2 text-[11.5px]" style={{ color: 'var(--bento-text-muted)' }}>
-                          选择 {entry.app.name} 的默认分类
-                        </div>
-                        <CategoryPicker
-                          compact
-                          categories={state.categories}
-                          selectedId=""
-                          onSelect={async (catId) => {
-                            await actions.setActiveSessionBinding(
-                              entry.app.id,
-                              catId,
-                              `${entry.app.name} 默认分类`
-                            );
-                            setExpandChannelAppId(null);
-                          }}
-                        />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+              <AiBadge appId={entry.app.id} size="md" />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13.5px] font-medium">{entry.app.name}</div>
+              </div>
+              {entry.docCount > 0 && (
+                <span
+                  className="tabular-nums text-[12px]"
+                  style={{ color: 'var(--bento-text-subtle)' }}
+                >
+                  {entry.docCount}
+                </span>
+              )}
+              <ChevronRight
+                className="h-3.5 w-3.5 shrink-0"
+                style={{ color: 'var(--bento-text-subtle)' }}
+              />
+            </button>
+          ))}
         </div>
       )}
     </div>

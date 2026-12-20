@@ -1,9 +1,9 @@
 {
   "name": "yu-html-manager",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
-  "description": "Mobile HTML Manager with universal Open-With capture & AI app conversation auto-binding",
+  "description": "Mobile HTML manager with share-link import, clipboard paste, and offline sandbox viewing",
   "scripts": {
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",

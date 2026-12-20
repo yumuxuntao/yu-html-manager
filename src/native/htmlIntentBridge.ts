@@ -18,6 +18,12 @@ interface HtmlIntentBridgePluginContract {
   }): Promise<void>;
   openExternalUrl(options: { url: string }): Promise<void>;
   readClipboardText(): Promise<{ text: string }>;
+  fetchHtmlFromUrl(options: { url: string }): Promise<{
+    html: string;
+    title?: string;
+    finalUrl: string;
+    sourceKind?: string;
+  }>;
   addListener(
     eventName: 'incomingHtml',
     listenerFunc: (envelope: NativeIncomingEnvelope) => void
@@ -192,6 +198,32 @@ export const htmlIntentBridge = {
       }
     }
     return { ok: false, text: '' };
+  },
+
+  async fetchHtmlFromUrl(url: string): Promise<{
+    html: string;
+    title?: string;
+    finalUrl: string;
+    sourceKind?: string;
+  }> {
+    const safeUrl = assertSafeExternalUrl(url);
+    if (isNativeAndroid()) {
+      return NativeBridge.fetchHtmlFromUrl({ url: safeUrl });
+    }
+    try {
+      const resp = await fetch(safeUrl, { mode: 'cors' });
+      if (!resp.ok) {
+        throw new Error(`网页请求失败（HTTP ${resp.status}）`);
+      }
+      const html = await resp.text();
+      return {
+        html,
+        finalUrl: resp.url || safeUrl,
+        sourceKind: 'web-fetch',
+      };
+    } catch {
+      throw new Error('浏览器模式受跨域限制无法直接抓取此链接，请在 Android 客户端使用分享链接导入，或直接复制 HTML 代码粘贴');
+    }
   },
 
   async openExternalUrl(url: string): Promise<void> {

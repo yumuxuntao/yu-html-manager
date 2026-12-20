@@ -186,12 +186,12 @@ class HtmlFileVault private constructor(private val appContext: Context) {
             clipHtml = firstItem?.htmlText
         }
 
-        val uris = collectUniqueUris(intent)
+        val (streamUris, webUrls) = collectCategorizedUris(intent)
         val resolver = appContext.contentResolver
 
         // Best-effort persistable read permission for cloud/DocumentsProvider URIs
         if ((intent.flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
-            for (uri in uris) {
+            for (uri in streamUris) {
                 try {
                     resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 } catch (_: SecurityException) {
@@ -201,11 +201,46 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         }
 
         val resolvedTitle = extraTitle ?: extraSubject ?: clipLabel
-        val bestSharedText = pickBestSharedHtmlText(extraTextRaw, extraHtmlRaw, clipPlain, clipHtml)
+        val plainRawHtml = pickRawHtmlText(extraTextRaw, clipPlain)
+        val plainSharedUrl = if (plainRawHtml == null) {
+            webUrls.firstOrNull() ?: extractFirstHttpUrl(extraTextRaw, clipPlain)
+        } else {
+            null
+        }
+        // Only treat EXTRA_HTML_TEXT / clipHtml as raw HTML if it's not a trivial rich-text link wrapper
+        val htmlExtraRaw = if (plainRawHtml == null && plainSharedUrl == null) {
+            pickRawHtmlText(extraHtmlRaw, clipHtml)
+        } else if (plainRawHtml == null && plainSharedUrl != null) {
+            pickSubstantialRichHtml(plainSharedUrl, extraHtmlRaw, clipHtml)
+        } else {
+            null
+        }
+        val rawHtmlCandidate = plainRawHtml ?: htmlExtraRaw
+        val sharedWebUrl = if (rawHtmlCandidate == null) {
+            plainSharedUrl ?: extractFirstHttpUrl(extraHtmlRaw, clipHtml)
+        } else {
+            null
+        }
+        val bestSharedText = rawHtmlCandidate ?: pickBestSharedHtmlText(extraTextRaw, extraHtmlRaw, clipPlain, clipHtml)
 
         ioExecutor.execute {
-            if (uris.isNotEmpty()) {
-                for (uri in uris) {
+            // Android 10+ ShareSheet often attaches a preview image thumbnail URI in clipData alongside a text/* URL share.
+            // Filter out L0-blacklisted media URIs on IO thread when we have a shared text/URL payload.
+            val effectiveStreamUris = if (normalizedAction == "SEND" &&
+                (mimeType?.startsWith("text/") == true) &&
+                (!sharedWebUrl.isNullOrBlank() || !rawHtmlCandidate.isNullOrBlank())
+            ) {
+                streamUris.filterNot { uri ->
+                    val uMime = safeGetMimeType(resolver, uri)
+                    val uName = queryDisplayName(resolver, uri) ?: uri.path
+                    isBlacklistedByL0(uMime, uName)
+                }
+            } else {
+                streamUris
+            }
+
+            if (effectiveStreamUris.isNotEmpty()) {
+                for (uri in effectiveStreamUris) {
                     captureStreamUri(
                         resolver = resolver,
                         uri = uri,
@@ -219,6 +254,17 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                         extraHtmlText = truncateText(extraHtmlRaw, MAX_PREVIEW_CHARS)
                     )
                 }
+            } else if (!sharedWebUrl.isNullOrBlank()) {
+                captureSharedUrl(
+                    action = normalizedAction,
+                    sharedUrl = sharedWebUrl,
+                    referrerPkg = referrerPkg,
+                    referrerConf = referrerConf,
+                    extraTitle = resolvedTitle,
+                    extraSubject = extraSubject,
+                    extraText = truncateText(extraTextRaw ?: clipPlain, MAX_PREVIEW_CHARS),
+                    extraHtmlText = truncateText(extraHtmlRaw ?: clipHtml, MAX_PREVIEW_CHARS)
+                )
             } else if (!bestSharedText.isNullOrBlank()) {
                 captureTextPayload(
                     action = normalizedAction,
@@ -380,6 +426,49 @@ class HtmlFileVault private constructor(private val appContext: Context) {
             Log.e(TAG, "Failed capturing URI ($uri): ${e.message}")
             emitRejected("read-error")
         }
+    }
+
+    private fun captureSharedUrl(
+        action: String,
+        sharedUrl: String,
+        referrerPkg: String?,
+        referrerConf: String,
+        extraTitle: String?,
+        extraSubject: String?,
+        extraText: String?,
+        extraHtmlText: String?
+    ) {
+        val captureId = UUID.randomUUID().toString()
+        val receivedAt = System.currentTimeMillis()
+        val parsed = try {
+            Uri.parse(sharedUrl)
+        } catch (_: Exception) {
+            null
+        }
+        enqueueEnvelope(
+            buildEnvelope(
+                captureId = captureId,
+                receivedAt = receivedAt,
+                action = action,
+                nativeAbsPath = null,
+                nativeRelPath = null,
+                byteLength = 0L,
+                sha256 = null,
+                mimeType = "text/uri-list",
+                displayName = extraTitle,
+                originalUri = sharedUrl,
+                uriAuthority = parsed?.host,
+                uriPath = parsed?.path,
+                referrerPkg = referrerPkg,
+                referrerConf = referrerConf,
+                extraTitle = extraTitle,
+                extraSubject = extraSubject,
+                extraText = extraText,
+                extraHtmlText = extraHtmlText,
+                sniffVerdict = "url",
+                sharedUrl = sharedUrl
+            )
+        )
     }
 
     private fun captureTextPayload(
@@ -568,7 +657,8 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         extraSubject: String?,
         extraText: String?,
         extraHtmlText: String?,
-        sniffVerdict: String
+        sniffVerdict: String,
+        sharedUrl: String? = null
     ): JSONObject = JSONObject().apply {
         put("captureId", captureId)
         put("receivedAt", receivedAt)
@@ -588,6 +678,7 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         extraSubject?.let { put("extraSubject", it) }
         extraText?.let { put("extraText", it) }
         extraHtmlText?.let { put("extraHtmlText", it) }
+        sharedUrl?.let { put("sharedUrl", it) }
         put("sniffVerdict", sniffVerdict)
     }
 
@@ -634,22 +725,29 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         }
     }
 
-    private fun collectUniqueUris(intent: Intent): List<Uri> {
-        val seen = LinkedHashSet<Uri>()
-        intent.data?.let { seen.add(it) }
-        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let {
-            seen.add(it)
+    private fun collectCategorizedUris(intent: Intent): Pair<List<Uri>, List<String>> {
+        val streamUris = LinkedHashSet<Uri>()
+        val webUrls = LinkedHashSet<String>()
+
+        fun addUri(uri: Uri?) {
+            if (uri == null) return
+            when (uri.scheme?.lowercase()) {
+                "http", "https" -> webUrls.add(uri.toString())
+                else -> streamUris.add(uri)
+            }
         }
+
+        addUri(intent.data)
+        addUri(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
         IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-            ?.filterNotNull()
-            ?.let { seen.addAll(it) }
+            ?.forEach { addUri(it) }
         val clip = intent.clipData
         if (clip != null) {
             for (i in 0 until clip.itemCount) {
-                clip.getItemAt(i)?.uri?.let { seen.add(it) }
+                addUri(clip.getItemAt(i)?.uri)
             }
         }
-        return seen.toList()
+        return streamUris.toList() to webUrls.toList()
     }
 
     private fun safeGetMimeType(resolver: ContentResolver, uri: Uri): String? = try {
@@ -735,6 +833,45 @@ class HtmlFileVault private constructor(private val appContext: Context) {
             data[10] == 'B'.code.toByte() && data[11] == 'P'.code.toByte()
     }
 
+    private fun pickRawHtmlText(vararg candidates: String?): String? {
+        for (raw in candidates) {
+            if (raw.isNullOrBlank()) continue
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("data:text/html", ignoreCase = true)) return raw
+            if (RAW_HTML_SIGNAL_RE.containsMatchIn(trimmed.take(8192))) return raw
+        }
+        return null
+    }
+
+    /**
+     * Only treats EXTRA_HTML_TEXT / clipHtml as real HTML (overriding a shared plain URL) when it
+     * is clearly a full standalone HTML document rather than a short rich-text <div><a href=...> link wrapper.
+     */
+    private fun pickSubstantialRichHtml(sharedUrl: String, vararg htmlCandidates: String?): String? {
+        for (raw in htmlCandidates) {
+            if (raw.isNullOrBlank()) continue
+            val trimmed = raw.trim()
+            val isFullDoc = trimmed.contains("<!doctype html", ignoreCase = true) ||
+                (trimmed.contains("<html", ignoreCase = true) && trimmed.contains("</html>", ignoreCase = true))
+            if (isFullDoc && trimmed.length > sharedUrl.length + 120) {
+                return raw
+            }
+        }
+        return null
+    }
+
+    private fun extractFirstHttpUrl(vararg candidates: String?): String? {
+        for (raw in candidates) {
+            if (raw.isNullOrBlank()) continue
+            val match = HTTP_URL_RE.find(raw) ?: continue
+            val cleaned = match.value.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'')
+            if (cleaned.startsWith("http://", ignoreCase = true) || cleaned.startsWith("https://", ignoreCase = true)) {
+                return cleaned
+            }
+        }
+        return null
+    }
+
     private fun pickBestSharedHtmlText(vararg candidates: String?): String? {
         val nonBlank = candidates.mapNotNull { it?.takeIf { s -> s.isNotBlank() } }
         if (nonBlank.isEmpty()) return null
@@ -789,6 +926,12 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         private val MAGIC_RAR = byteArrayOf(0x52, 0x61, 0x72, 0x21)
         private val MAGIC_SQLITE = "SQLite format 3".toByteArray(Charsets.US_ASCII)
         private val MAGIC_ELF = byteArrayOf(0x7F, 0x45, 0x4C, 0x46)
+
+        private val HTTP_URL_RE = Regex("https?://[^\\s<>\"'\\u3000-\\u303f\\uff00-\\uffef]+", RegexOption.IGNORE_CASE)
+        private val RAW_HTML_SIGNAL_RE = Regex(
+            "(<!doctype\\s+html\\b|<html[\\s>]|<head[\\s>]|<body[\\s>]|<svg\\b|<div\\b|<section\\b|<article\\b|<main\\b|<header\\b|<footer\\b|<table\\b|<form\\b|<ul\\b|<ol\\b|<p[\\s>]|<h[1-6][\\s>]|<a\\s+href\\s*=|<img\\b|<script\\b|<style\\b|<canvas\\b|```(?:html|htm|xhtml|svg)?\\s*\\r?\\n|&lt;!doctype\\s+html\\b|&lt;html\\b)",
+            RegexOption.IGNORE_CASE
+        )
 
         @Volatile
         private var instance: HtmlFileVault? = null

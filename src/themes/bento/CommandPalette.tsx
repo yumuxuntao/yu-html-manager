@@ -10,7 +10,6 @@ interface CommandPaletteProps {
   controller: AppController;
   onClose: () => void;
   onOpenCategory: (categoryId: string) => void;
-  onOpenBindings: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -18,7 +17,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   controller,
   onClose,
   onOpenCategory,
-  onOpenBindings,
 }) => {
   const { state, actions } = controller;
   const q = state.searchQuery.trim().toLowerCase();
@@ -33,18 +31,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const matchingCategories = useMemo(
     () => state.categories.filter((c) => (!q ? true : c.name.toLowerCase().includes(q))).slice(0, 6),
     [q, state.categories]
-  );
-
-  const matchingBindings = useMemo(
-    () =>
-      state.bindings
-        .filter((b) =>
-          !q
-            ? true
-            : b.label.toLowerCase().includes(q) || b.appName.toLowerCase().includes(q)
-        )
-        .slice(0, 5),
-    [q, state.bindings]
   );
 
   if (!open) return null;
@@ -74,7 +60,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             autoFocus
             value={state.searchQuery}
             onChange={(e) => actions.setSearchQuery(e.target.value)}
-            placeholder="搜索标题、正文、分类或绑定..."
+            placeholder="搜索标题、正文或分类..."
             className="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none"
           />
           {state.searchQuery && (
@@ -164,37 +150,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       style={{ backgroundColor: cat.color }}
                     />
                     <span className="truncate">{cat.name}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {matchingBindings.length > 0 && (
-            <div>
-              <div className="mb-1.5 text-[11px] font-medium" style={{ color: 'var(--bento-text-subtle)' }}>
-                自动归类规则
-              </div>
-              <div className="space-y-1">
-                {matchingBindings.map((rule) => (
-                  <button
-                    key={rule.id}
-                    type="button"
-                    onClick={() => {
-                      onOpenBindings();
-                      onClose();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[7px] border px-2.5 py-2 text-left"
-                    style={{
-                      backgroundColor: 'var(--bento-surface)',
-                      borderColor: 'var(--bento-border)',
-                    }}
-                  >
-                    <AiBadge appId={rule.appId} size="xs" live={rule.enabled} />
-                    <span className="min-w-0 flex-1 truncate text-[12.5px]">{rule.label}</span>
-                    <span className="shrink-0 text-[11px]" style={{ color: 'var(--bento-text-muted)' }}>
-                      {findCategoryName(state.categories, rule.categoryId)}
-                    </span>
                   </button>
                 ))}
               </div>

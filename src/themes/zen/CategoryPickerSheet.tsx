@@ -25,7 +25,7 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
   categories,
   selectedId,
   allowClear,
-  clearLabel = '取消绑定',
+  clearLabel = '清除',
   onSelect,
   onClear,
   onCreateCategory,

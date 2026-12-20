@@ -1,17 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Folder, Link2, List, Plus, Search, Settings, X } from 'lucide-react';
+import { Folder, List, Plus, Search, Settings, X } from 'lucide-react';
 import type { SchemeViewProps } from '../../core/types';
-import { CategoryPickerSheet } from './CategoryPickerSheet';
 import { PaperAutoToast } from './PaperAutoToast';
-import { PaperBindingsView } from './PaperBindingsView';
 import { PaperCategoriesView } from './PaperCategoriesView';
-import { PaperIncomingSheet } from './PaperIncomingSheet';
 import { PaperLibraryView } from './PaperLibraryView';
 import { PaperViewerOverlay } from './PaperViewerOverlay';
 import './zen.css';
 
-type MobileTab = 'library' | 'bindings' | 'categories';
-type SidebarTab = 'library' | 'bindings';
+type MobileTab = 'library' | 'categories';
 
 function useIsDesktop(): boolean {
   const [isDesktop, setIsDesktop] = useState<boolean>(() => {
@@ -33,7 +29,6 @@ function useIsDesktop(): boolean {
 
 const MOBILE_TABS: Array<{ id: MobileTab; label: string; Icon: React.FC<{ className?: string }> }> = [
   { id: 'library', label: '文库', Icon: List },
-  { id: 'bindings', label: 'AI 绑定', Icon: Link2 },
   { id: 'categories', label: '分类', Icon: Folder },
 ];
 
@@ -41,8 +36,6 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const { state, actions } = controller;
   const isDesktop = useIsDesktop();
   const [mobileTab, setMobileTab] = useState<MobileTab>('library');
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('library');
-  const [toastReassign, setToastReassign] = useState<{ docId: string; currentCategoryId: string } | null>(null);
   const didAutoSelectRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const visibleDocIdsRef = useRef<string[]>([]);
@@ -76,14 +69,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
         return;
       }
 
-      if (
-        sidebarTab !== 'library' ||
-        state.simulatorOpen ||
-        state.backupModalOpen ||
-        state.guideModalOpen ||
-        state.pendingClassify !== null ||
-        toastReassign !== null
-      ) {
+      if (state.simulatorOpen || state.backupModalOpen || state.guideModalOpen) {
         return;
       }
 
@@ -111,13 +97,10 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     isDesktop,
-    sidebarTab,
     state.activeDocId,
     state.simulatorOpen,
     state.backupModalOpen,
     state.guideModalOpen,
-    state.pendingClassify,
-    toastReassign,
     actions,
   ]);
 
@@ -195,7 +178,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   type="search"
                   value={state.searchQuery}
                   onChange={(e) => actions.setSearchQuery(e.target.value)}
-                  placeholder={sidebarTab === 'library' ? '搜索文档…' : '筛选绑定…'}
+                  placeholder="搜索文档…"
                   className="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none"
                   style={{ color: 'var(--zp-ink-primary)' }}
                 />
@@ -213,44 +196,12 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
               </div>
             </div>
 
-            {/* 2-item segmented switch */}
-            <div className="shrink-0 px-3 pb-2.5">
-              <div
-                className="grid grid-cols-2 rounded-[7px] p-0.5"
-                style={{ backgroundColor: 'var(--zp-surface-subtle)' }}
-              >
-                {(
-                  [
-                    ['library', '文库'],
-                    ['bindings', 'AI 绑定'],
-                  ] as const
-                ).map(([tab, label]) => {
-                  const active = sidebarTab === tab;
-                  return (
-                    <button
-                      key={tab}
-                      type="button"
-                      onClick={() => setSidebarTab(tab)}
-                      className={`h-[26px] rounded-[5px] text-[12px] font-medium transition-colors ${active ? 'zp-seg-active' : ''}`}
-                      style={!active ? { color: 'var(--zp-ink-secondary)' } : undefined}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             {/* Sidebar content */}
-            {sidebarTab === 'library' ? (
-              <PaperLibraryView
-                controller={controller}
-                variant="desktop-sidebar"
-                onVisibleDocIdsChange={handleVisibleDocIdsChange}
-              />
-            ) : (
-              <PaperBindingsView controller={controller} variant="desktop-sidebar" />
-            )}
+            <PaperLibraryView
+              controller={controller}
+              variant="desktop-sidebar"
+              onVisibleDocIdsChange={handleVisibleDocIdsChange}
+            />
           </aside>
 
           {/* Right flex-1 live preview pane */}
@@ -264,9 +215,6 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
           <main className="flex-1">
             {mobileTab === 'library' && (
               <PaperLibraryView controller={controller} variant="mobile-page" />
-            )}
-            {mobileTab === 'bindings' && (
-              <PaperBindingsView controller={controller} variant="mobile-page" />
             )}
             {mobileTab === 'categories' && (
               <PaperCategoriesView
@@ -308,34 +256,8 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
         </>
       )}
 
-      {/* First-time incoming classify sheet */}
-      <PaperIncomingSheet controller={controller} />
-
-      {/* 4000ms minimal dark capsule toast */}
-      <PaperAutoToast
-        controller={controller}
-        pausedByExternalModal={toastReassign !== null}
-        onRequestChangeCategory={(docId, currentCategoryId) =>
-          setToastReassign({ docId, currentCategoryId })
-        }
-      />
-
-      {/* Reassign sheet opened from capsule [更改] */}
-      <CategoryPickerSheet
-        open={toastReassign !== null}
-        title="更改分类"
-        subtitle="仅调整这篇文档，不影响已有绑定"
-        categories={state.categories}
-        selectedId={toastReassign?.currentCategoryId}
-        onSelect={async (catId) => {
-          if (toastReassign) {
-            await actions.reassignDocumentCategory(toastReassign.docId, catId);
-            actions.dismissAutoSaveEvent();
-          }
-        }}
-        onCreateCategory={(name, color) => actions.createCategory(name, color, 'folder')}
-        onClose={() => setToastReassign(null)}
-      />
+      {/* Minimal dark capsule notice toast */}
+      <PaperAutoToast controller={controller} />
     </div>
   );
 };

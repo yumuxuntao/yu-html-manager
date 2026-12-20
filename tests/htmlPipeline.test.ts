@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   extractMhtml,
+  extractShareUrl,
+  inferSourceAppIdFromUrl,
   normalizeHtmlForSandbox,
   prepareHtmlForViewing,
   sha256Hex,
@@ -650,5 +652,50 @@ describe('sha256Hex - WebCrypto and pure JS fallback parity', () => {
       },
     });
     expect(await sha256Hex('abc')).toBe(expected);
+  });
+});
+
+describe('extractShareUrl & inferSourceAppIdFromUrl - link share import', () => {
+  it('extracts Gemini and general share URLs from bare links or Chinese share text', () => {
+    expect(extractShareUrl('https://g.co/gemini/share/9d3a1f82c1')).toBe('https://g.co/gemini/share/9d3a1f82c1');
+    expect(extractShareUrl('看看我用 Gemini 做的交互页面：https://g.co/gemini/share/abc123。）')).toBe(
+      'https://g.co/gemini/share/abc123'
+    );
+    expect(extractShareUrl('「https://g.co/gemini/share/xyz999」（推荐打开）')).toBe(
+      'https://g.co/gemini/share/xyz999'
+    );
+    expect(extractShareUrl('《https://example.com/demo.html》')).toBe(
+      'https://example.com/demo.html'
+    );
+    expect(extractShareUrl('https://gemini.google.com/share/deadbeef?hl=zh-CN')).toBe(
+      'https://gemini.google.com/share/deadbeef?hl=zh-CN'
+    );
+    expect(extractShareUrl('https://claude.ai/public/artifacts/1234-5678')).toBe(
+      'https://claude.ai/public/artifacts/1234-5678'
+    );
+  });
+
+  it('never misclassifies raw HTML, Markdown HTML blocks, or data:text/html URLs as link shares', () => {
+    expect(
+      extractShareUrl('<!doctype html><html><head><script src="https://cdn.example.com/a.js"></script></head><body>Hi</body></html>')
+    ).toBeNull();
+    expect(
+      extractShareUrl('代码：\n```html\n<div><a href="https://example.com">link</a></div>\n```')
+    ).toBeNull();
+    expect(
+      extractShareUrl('<p>See <a href="https://example.com">link</a></p>')
+    ).toBeNull();
+    expect(extractShareUrl('data:text/html;charset=utf-8,%3Ch1%3EHi%3C/h1%3E')).toBeNull();
+    expect(extractShareUrl('javascript:alert(1)')).toBeNull();
+    expect(extractShareUrl('这是一段普通文本，没有任何链接')).toBeNull();
+  });
+
+  it('infers source app descriptor id from shared link hosts', () => {
+    expect(inferSourceAppIdFromUrl('https://g.co/gemini/share/abc')).toBe('gemini');
+    expect(inferSourceAppIdFromUrl('https://gemini.google.com/share/abc')).toBe('gemini');
+    expect(inferSourceAppIdFromUrl('https://claude.ai/public/artifacts/xyz')).toBe('claude');
+    expect(inferSourceAppIdFromUrl('https://chatgpt.com/share/xyz')).toBe('chatgpt');
+    expect(inferSourceAppIdFromUrl('https://chat.deepseek.com/a/chat/s/123')).toBe('deepseek');
+    expect(inferSourceAppIdFromUrl('https://example.com/demo.html')).toBe('browser');
   });
 });

@@ -5,7 +5,6 @@ import {
   ChevronUp,
   Code2,
   Download,
-  Link2,
   Monitor,
   MoreHorizontal,
   Pencil,
@@ -14,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { INBOX_CATEGORY_ID, getAppDescriptor } from '../../core/binding/aiRegistry';
+import { getAppDescriptor } from '../../core/binding/aiRegistry';
 import type { AppController, ViewportMode } from '../../core/types';
 import { SandboxFrame, SourceDrawer } from '../../shared';
 import { AiBadge } from './components/AiBadge';
@@ -23,13 +22,9 @@ import { findCategoryName, formatBytes } from './helpers';
 
 interface SpeedViewerProps {
   controller: AppController;
-  onQuickBindFromDoc: (docId: string) => void;
 }
 
-export const SpeedViewer: React.FC<SpeedViewerProps> = ({
-  controller,
-  onQuickBindFromDoc,
-}) => {
+export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
   const { state, actions } = controller;
   const doc = state.documents.find((d) => d.id === state.activeDocId) ?? null;
 
@@ -92,7 +87,7 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <AiBadge appId={doc.sourceAppId} size="xs" live={Boolean(doc.bindingId)} />
+            <AiBadge appId={doc.sourceAppId} size="xs" />
             <span className="truncate text-[13px] font-medium leading-tight">{doc.title}</span>
           </div>
           <button
@@ -185,18 +180,6 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
-                    onQuickBindFromDoc(doc.id);
-                  }}
-                  className="flex w-full items-center gap-2 border-t px-3 py-2.5 text-left text-[12.5px]"
-                  style={{ borderColor: 'var(--bento-border)' }}
-                >
-                  <Link2 className="h-3.5 w-3.5" style={{ color: 'var(--bento-text-muted)' }} />
-                  绑定此对话
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
                     void actions.exportDocumentHtml(doc.id);
                   }}
                   className="flex w-full items-center gap-2 border-t px-3 py-2.5 text-left text-[12.5px]"
@@ -267,11 +250,11 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
             <div className="flex shrink-0 items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => onQuickBindFromDoc(doc.id)}
+                onClick={() => setCatPickerOpen(true)}
                 className="text-[11.5px] font-medium"
-                style={{ color: doc.bindingId ? 'var(--bento-live)' : 'var(--bento-text)' }}
+                style={{ color: 'var(--bento-text)' }}
               >
-                {doc.bindingId ? '已绑定对话' : '绑定对话'}
+                分类
               </button>
               <button
                 type="button"
@@ -332,22 +315,6 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({
               }}
               onCreateCategory={(name, color) => actions.createCategory(name, color)}
             />
-            {doc.categoryId !== INBOX_CATEGORY_ID && (
-              <button
-                type="button"
-                onClick={() => {
-                  setCatPickerOpen(false);
-                  onQuickBindFromDoc(doc.id);
-                }}
-                className="mt-3 w-full rounded-[8px] border py-2 text-[12px] font-medium"
-                style={{
-                  borderColor: 'var(--bento-border)',
-                  color: 'var(--bento-text)',
-                }}
-              >
-                记住此对话，下次自动存入
-              </button>
-            )}
           </div>
         </div>
       )}

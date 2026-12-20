@@ -4,7 +4,6 @@ import {
   Code2,
   Download,
   Edit3,
-  Link2,
   Monitor,
   MoreHorizontal,
   Smartphone,
@@ -12,7 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { getAppDescriptor, INBOX_CATEGORY_ID } from '../../core/binding/aiRegistry';
+import { getAppDescriptor } from '../../core/binding/aiRegistry';
 import type { AppController } from '../../core/types';
 import { SandboxFrame, SourceDrawer } from '../../shared';
 import { formatBytes, formatRelTime } from './format';
@@ -80,12 +79,6 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
     setRenaming(false);
   };
 
-  const handleQuickBindAi = async () => {
-    if (app.kind !== 'ai' || doc.categoryId === INBOX_CATEGORY_ID) return;
-    await actions.setActiveSessionBinding(app.id, doc.categoryId, doc.conversationTitle || doc.title);
-    onQuickCatClose();
-  };
-
   return (
     <div className="fixed inset-0 z-30 flex flex-col" style={{ background: 'var(--sg-bg)' }}>
       {/* Clean 44px top bar */}
@@ -128,13 +121,6 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
             style={{ background: category?.color ?? 'var(--sg-text-muted)' }}
           />
           {category?.name ?? '未分类'}
-          {doc.bindingLevel && (
-            <span
-              className="h-1.5 w-1.5 rounded-full"
-              title="已开启自动归类"
-              style={{ background: 'var(--sg-emerald)' }}
-            />
-          )}
         </button>
 
         <button
@@ -250,21 +236,6 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
                 );
               })}
             </div>
-            {app.kind === 'ai' && !doc.relayAppId && doc.categoryId !== INBOX_CATEGORY_ID && (
-              <button
-                type="button"
-                onClick={() => void handleQuickBindAi()}
-                className="mt-4 flex w-full items-center justify-center gap-2 rounded-[8px] border py-2 text-xs font-medium"
-                style={{
-                  background: 'var(--sg-bg-subtle)',
-                  borderColor: 'var(--sg-border)',
-                  color: 'var(--sg-text)',
-                }}
-              >
-                <Link2 className="h-3.5 w-3.5" style={{ color: 'var(--sg-emerald)' }} />
-                将 {app.name} 后续文件自动存入「{category?.name}」
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -333,7 +304,7 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
               className="mb-2 flex w-full items-center justify-between rounded-[8px] border px-3 py-2 text-xs font-medium"
               style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
             >
-              <span>移动分类 / 绑定规则</span>
+              <span>移动分类</span>
               <span className="flex items-center gap-1.5" style={{ color: 'var(--sg-text-secondary)' }}>
                 <span className="h-1.5 w-1.5 rounded-full" style={{ background: category?.color ?? 'var(--sg-text-muted)' }} />
                 {category?.name ?? '未分类'}

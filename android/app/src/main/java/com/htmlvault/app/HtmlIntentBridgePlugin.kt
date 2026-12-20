@@ -30,6 +30,7 @@ class HtmlIntentBridgePlugin : Plugin() {
 
     override fun handleOnDestroy() {
         vault.setLiveListener(null)
+        HtmlUrlFetcher.cancelAllActive()
     }
 
     @PluginMethod
@@ -165,6 +166,7 @@ class HtmlIntentBridgePlugin : Plugin() {
                     val plain = item.coerceToText(act)?.toString()
                     text = when {
                         !plain.isNullOrBlank() && (plain.contains('<') || plain.contains("```")) -> plain
+                        !plain.isNullOrBlank() && Regex("https?://\\S+", RegexOption.IGNORE_CASE).containsMatchIn(plain) -> plain
                         !html.isNullOrBlank() -> html
                         !plain.isNullOrBlank() -> plain
                         else -> ""
@@ -175,6 +177,32 @@ class HtmlIntentBridgePlugin : Plugin() {
                 call.resolve(JSObject().put("text", ""))
             }
         }
+    }
+
+    @PluginMethod
+    fun fetchHtmlFromUrl(call: PluginCall) {
+        val rawUrl = call.getString("url")?.trim() ?: ""
+        if (rawUrl.isBlank()) {
+            call.reject("请输入有效链接")
+            return
+        }
+        HtmlUrlFetcher.fetchHtml(
+            activity = activity,
+            appContext = context.applicationContext,
+            rawUrl = rawUrl,
+            onSuccess = { res ->
+                val out = JSObject().apply {
+                    put("html", res.html)
+                    put("finalUrl", res.finalUrl)
+                    put("sourceKind", res.sourceKind)
+                    res.title?.let { put("title", it) }
+                }
+                call.resolve(out)
+            },
+            onError = { message ->
+                call.reject(message)
+            }
+        )
     }
 
     @PluginMethod

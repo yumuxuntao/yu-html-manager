@@ -86,7 +86,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
         ? state.selectedCategoryId
         : undefined;
     const res = await actions.importFromClipboard(targetCat);
-    if (res !== 'imported') {
+    if (res !== 'imported' && res !== 'fetch-failed') {
       actions.setSimulatorOpen(true);
     }
   };
@@ -348,7 +348,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           >
             <h3 className="text-[16px] font-semibold">删除文档？</h3>
             <p className="mt-1.5 text-[14px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
-              将永久删除「{deleteDoc.title}」，不影响已绑定的 AI 对话。
+              将永久删除「{deleteDoc.title}」，删除后无法恢复。
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -443,7 +443,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           >
             <h3 className="text-[14px] font-semibold">删除分类「{deleteCatTarget.name}」？</h3>
             <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
-              分类下 {categoryCounts.get(deleteCatTarget.id) ?? 0} 篇文档会移入「未分类」，关联的自动归类会暂停。
+              分类下 {categoryCounts.get(deleteCatTarget.id) ?? 0} 篇文档会移入「未分类」。
             </p>
             <div className="mt-3.5 flex justify-end gap-2">
               <button
@@ -498,7 +498,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           >
             <h3 className="text-[14px] font-semibold">删除所选 {selectedIds.size} 篇文档？</h3>
             <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
-              删除后无法恢复，不会影响已绑定的 AI 对话。
+              删除后无法恢复。
             </p>
             <div className="mt-3.5 flex justify-end gap-2">
               <button
@@ -1010,7 +1010,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             <p className="mt-2 max-w-[280px] text-[14px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
               {hasFilters
                 ? '换个关键词试试，或清除当前筛选。'
-                : '从其他应用「分享」或「用其他应用打开」，或直接复制 HTML 代码后一键粘贴导入。'}
+                : '从 Gemini、浏览器或其他应用「分享链接」，或复制链接 / HTML 代码后一键粘贴导入。'}
             </p>
             <div className="mt-6 flex w-full max-w-[280px] flex-col gap-2.5">
               {hasFilters ? (
@@ -1036,7 +1036,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                     style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
                   >
                     <ClipboardPaste className="h-5 w-5" />
-                    粘贴代码一键导入
+                    粘贴链接 / 代码导入
                   </button>
                   <button
                     type="button"

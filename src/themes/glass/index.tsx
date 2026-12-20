@@ -3,7 +3,6 @@ import {
   Archive,
   Folder,
   LayoutGrid,
-  Link2,
   Moon,
   Palette,
   Plus,
@@ -12,11 +11,11 @@ import {
 } from 'lucide-react';
 import type { SchemeViewProps } from '../../core/types';
 import './glass.css';
-import { AutoSaveCapsule, CaptureBindSheet, NoticePill } from './GlassOverlays';
-import { BindingsTab, GalleryTab, SpacesTab } from './GlassTabs';
+import { NoticePill } from './GlassOverlays';
+import { GalleryTab, SpacesTab } from './GlassTabs';
 import { GlassViewer } from './GlassViewer';
 
-type GlassTab = 'gallery' | 'bindings' | 'spaces';
+type GlassTab = 'gallery' | 'spaces';
 
 /**
  * Scheme B: 极简卡片画廊 (Orca-inspired quiet neutral gallery)
@@ -35,12 +34,11 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       {!isViewing && activeTab === 'gallery' && (
         <GalleryTab controller={controller} onOpenMenu={() => setMenuOpen(true)} />
       )}
-      {!isViewing && activeTab === 'bindings' && <BindingsTab controller={controller} />}
       {!isViewing && activeTab === 'spaces' && (
         <SpacesTab controller={controller} onJumpToGallery={() => setActiveTab('gallery')} />
       )}
 
-      {/* Clean flat frosted 52px bottom tab bar */}
+      {/* Clean flat frosted bottom tab bar */}
       {!isViewing && (
         <nav
           aria-label="主导航"
@@ -54,7 +52,6 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
             {(
               [
                 ['gallery', '画廊', LayoutGrid],
-                ['bindings', 'AI 绑定', Link2],
                 ['spaces', '分类', Folder],
               ] as const
             ).map(([id, label, Icon]) => {
@@ -118,7 +115,7 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                 style={{ borderColor: 'var(--sg-border)' }}
               >
                 <Plus className="h-5 w-5 opacity-70" />
-                导入 HTML（粘贴 / 文件）
+                导入 HTML（链接 / 粘贴 / 文件）
               </button>
               <button
                 type="button"
@@ -167,22 +164,6 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
           </div>
         </div>
       )}
-
-      {/* First-time classify & bind sheet */}
-      <CaptureBindSheet controller={controller} />
-
-      {/* 4000ms auto-filing feedback capsule */}
-      <AutoSaveCapsule
-        controller={controller}
-        elevated={isViewing}
-        onChangeCategory={(docId) => {
-          actions.dismissAutoSaveEvent();
-          if (state.activeDocId !== docId) {
-            void actions.openDocument(docId);
-          }
-          setQuickCatDocId(docId);
-        }}
-      />
 
       {/* Transient notice */}
       <NoticePill controller={controller} />

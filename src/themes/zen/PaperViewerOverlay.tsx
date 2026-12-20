@@ -5,9 +5,9 @@ import {
   ChevronLeft,
   Code2,
   Download,
+  ExternalLink,
   FolderInput,
   Info,
-  Link2,
   Monitor,
   MoreHorizontal,
   Pencil,
@@ -19,9 +19,10 @@ import {
 } from 'lucide-react';
 import { getAppDescriptor } from '../../core/binding/aiRegistry';
 import type { AppController, ViewportMode } from '../../core/types';
+import { htmlIntentBridge } from '../../native/htmlIntentBridge';
 import { SandboxFrame, SourceDrawer } from '../../shared';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
-import { LEVEL_LABELS, formatBytes, formatShortTime } from './helpers';
+import { formatBytes, formatShortTime } from './helpers';
 
 interface PaperViewerOverlayProps {
   controller: AppController;
@@ -42,7 +43,6 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
-  const [bindOpen, setBindOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -96,7 +96,6 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
     setMenuOpen(false);
     setInfoOpen(false);
     setMoveOpen(false);
-    setBindOpen(false);
     setRenaming(false);
     setConfirmDelete(false);
     setVersionMenuOpen(false);
@@ -133,7 +132,6 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
   const app = getAppDescriptor(doc.sourceAppId);
   const relayApp = doc.relayAppId ? getAppDescriptor(doc.relayAppId) : null;
   const category = state.categories.find((c) => c.id === doc.categoryId);
-  const canBindLatest = !doc.relayAppId && doc.sourceAppId !== 'manual' && doc.sourceAppId !== 'unknown';
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -402,19 +400,6 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                 />
                 {doc.starred ? '取消收藏' : '收藏'}
               </button>
-              {doc.sourceAppId !== 'unknown' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setBindOpen(true);
-                  }}
-                  className="zp-ghost flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
-                >
-                  <Link2 className="h-4 w-4" style={{ color: 'var(--zp-emerald)' }} />
-                  绑定此对话
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => {
@@ -471,7 +456,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
       {/* Comfortable 60px mobile bottom toolbar */}
       {!embedded && (
         <footer
-          className="relative z-[42] grid shrink-0 grid-cols-5 items-stretch border-t px-1"
+          className="relative z-[42] grid shrink-0 grid-cols-4 items-stretch border-t px-1"
           style={{
             backgroundColor: 'var(--zp-bg)',
             borderColor: 'var(--zp-border)',
@@ -487,17 +472,6 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
           >
             <FolderInput className="h-[19px] w-[19px]" />
             <span>分类</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={doc.sourceAppId === 'unknown'}
-            onClick={() => setBindOpen(true)}
-            className="flex flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70 disabled:opacity-35"
-            style={{ color: 'var(--zp-ink-secondary)' }}
-          >
-            <Link2 className="h-[19px] w-[19px]" style={{ color: 'var(--zp-emerald)' }} />
-            <span>绑定</span>
           </button>
 
           <button
@@ -559,44 +533,6 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
         onSelect={(catId) => actions.reassignDocumentCategory(doc.id, catId)}
         onCreateCategory={(name, color) => actions.createCategory(name, color, 'folder')}
         onClose={() => setMoveOpen(false)}
-      />
-
-      <CategoryPickerSheet
-        open={bindOpen}
-        title={`记住「${app.name}」此对话`}
-        subtitle={
-          doc.conversationKey
-            ? '下次打开相同对话的 HTML 时自动存入所选分类'
-            : canBindLatest
-              ? '下次从该应用直接打开的 HTML 将自动存入所选分类'
-              : '下次遇到相似标题时自动存入所选分类'
-        }
-        categories={state.categories.filter((c) => !c.isSystem)}
-        selectedId={doc.categoryId}
-        onSelect={async (catId) => {
-          if (doc.conversationKey) {
-            await actions.createBinding({
-              appId: doc.sourceAppId,
-              categoryId: catId,
-              level: 'L1',
-              label: doc.conversationTitle ?? doc.title,
-              conversationKey: doc.conversationKey,
-            });
-          } else if (canBindLatest) {
-            await actions.setActiveSessionBinding(doc.sourceAppId, catId, doc.conversationTitle ?? doc.title);
-          } else {
-            await actions.createBinding({
-              appId: doc.sourceAppId,
-              categoryId: catId,
-              level: 'L2',
-              label: doc.title,
-              titleKeywords: [doc.title.slice(0, 8)],
-            });
-          }
-          await actions.reassignDocumentCategory(doc.id, catId);
-        }}
-        onCreateCategory={(name, color) => actions.createCategory(name, color, 'folder')}
-        onClose={() => setBindOpen(false)}
       />
 
       {renaming && (
@@ -676,7 +612,6 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                 ['文件名', doc.fileName],
                 ['来源', relayApp ? `${app.name}（经 ${relayApp.name} 转发）` : app.name],
                 ['分类', category?.name ?? '未分类'],
-                ['归类方式', doc.bindingLevel ? LEVEL_LABELS[doc.bindingLevel] : '手动整理'],
                 ['大小与编码', `${formatBytes(doc.sizeBytes)} · ${doc.encoding.toUpperCase()}`],
                 ['保存时间', formatShortTime(doc.createdAt)],
               ].map(([k, v], idx) => (
@@ -693,6 +628,27 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   </dd>
                 </div>
               ))}
+              {doc.sourceUrl && (
+                <div
+                  className="flex items-start justify-between gap-4 border-t py-2"
+                  style={{ borderColor: 'var(--zp-border)' }}
+                >
+                  <dt className="shrink-0" style={{ color: 'var(--zp-ink-secondary)' }}>
+                    来源链接
+                  </dt>
+                  <dd className="min-w-0 text-right">
+                    <button
+                      type="button"
+                      onClick={() => void htmlIntentBridge.openExternalUrl(doc.sourceUrl!)}
+                      className="inline-flex max-w-full items-center gap-1 break-all text-right underline underline-offset-2"
+                      style={{ color: 'var(--zp-ink-primary)' }}
+                    >
+                      <span className="truncate">{doc.sourceUrl}</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                    </button>
+                  </dd>
+                </div>
+              )}
             </dl>
           </div>
         </div>
@@ -711,7 +667,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
           >
             <h3 className="text-[14px] font-semibold">删除文档？</h3>
             <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
-              将永久删除「{doc.title}」，不影响已绑定的 AI 对话。
+              将永久删除「{doc.title}」，删除后无法恢复。
             </p>
             <div className="mt-3.5 flex justify-end gap-2">
               <button
