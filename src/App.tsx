@@ -132,6 +132,14 @@ export const App: React.FC = () => {
             >
               {getUrlHostname(controller.state.importingUrl)}
             </div>
+            <button
+              type="button"
+              onClick={() => void controller.actions.cancelUrlImport()}
+              className="mt-1 inline-flex h-10 items-center justify-center rounded-xl border px-5 text-[14px] font-medium active:opacity-80"
+              style={{ borderColor: 'var(--hv-border)', color: 'var(--hv-text-muted)' }}
+            >
+              取消
+            </button>
           </div>
         </div>
       )}

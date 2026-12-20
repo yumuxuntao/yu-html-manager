@@ -285,6 +285,7 @@ export interface AppActions {
     url: string,
     options?: { categoryId?: string; titleHint?: string; sourceAppHint?: string }
   ) => Promise<boolean>;
+  cancelUrlImport: () => Promise<void>;
   importFromClipboard: (categoryId?: string) => Promise<'imported' | 'empty' | 'not-html' | 'denied' | 'fetch-failed'>;
   toggleStar: (docId: string) => Promise<void>;
   renameDocument: (docId: string, title: string) => Promise<void>;

@@ -18,6 +18,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -40,12 +42,15 @@ import java.util.zip.InflaterInputStream
  * Fetches and extracts standalone HTML from shared web & AI links (Gemini share/Canvas,
  * Claude artifacts, ChatGPT, DeepSeek, Kimi, static web pages, etc.).
  *
- * Pipeline:
- * 1) Fast HTTP GET (redirect-following without cross-origin cookie leak, gzip, charset sniffing)
- *    for direct/static HTML.
- * 2) Offscreen hardened Android WebView extractor for JS-rendered AI share pages & SPAs, prioritizing:
- *    iframe[srcdoc] -> visible same-origin iframe -> artifact iframe[src] (skipping failed/bootstrapper
- *    shells) -> embedded full HTML code block -> embedded JSON HTML fallback -> rendered DOM snapshot.
+ * Extraction layers:
+ * 1) Fast HTTP GET (per-hop cookies, gzip, UTF-8 -> meta -> GB18030 decoding) for direct/static HTML.
+ * 2) Recursive JSON-in-JSON HTML extractor for SSR/AF_initDataCallback payloads (e.g. Gemini Canvas).
+ * 3) Hardened offscreen Android WebView with:
+ *    - Document-start hook across ALL frames (XHR/fetch batchexecute, postMessage, MessagePort,
+ *      iframe.srcdoc, Blob, and cross-origin artifact subframes via WebViewCompat.addWebMessageListener).
+ *    - Auto-dismissal of Gemini's "此应用是由其他用户创建的 / This app was created by another user"
+ *      interstitial dialog ("继续" / "Continue") so the real HTML app actually mounts.
+ *    - Explicit guard rejecting Gemini/AI warning dialogs or empty SPA shells from being saved.
  */
 object HtmlUrlFetcher {
 
@@ -66,7 +71,7 @@ object HtmlUrlFetcher {
     private const val TAG = "HtmlUrlFetcher"
     private const val HTTP_CONNECT_TIMEOUT_MS = 8_000
     private const val HTTP_READ_TIMEOUT_MS = 10_000
-    private const val WEBVIEW_TIMEOUT_MS = 13_500L
+    private const val WEBVIEW_TIMEOUT_MS = 18_500L
     private const val POLL_INTERVAL_MS = 650L
     private const val MAX_REDIRECTS = 8
     private const val MAX_FETCH_BYTES = 15 * 1024 * 1024
@@ -106,7 +111,6 @@ object HtmlUrlFetcher {
         "bolt.new"
     )
 
-    // Narrow artifact/sandbox iframe hosts (excludes Google avatar hosts like lh3.googleusercontent.com)
     private val ARTIFACT_IFRAME_HOST_HINTS = listOf(
         "scf.usercontent.goog",
         "usercontent.goog",
@@ -169,7 +173,22 @@ object HtmlUrlFetcher {
             return
         }
 
+        val requestCancelled = AtomicBoolean(false)
+        val stage1Done = AtomicBoolean(false)
+        val stage1CancelHook: () -> Unit = {
+            requestCancelled.set(true)
+            if (stage1Done.compareAndSet(false, true)) {
+                onError("已取消链接导入")
+            }
+        }
+        activeCancelHooks.add(stage1CancelHook)
+
         netExecutor.execute {
+            if (requestCancelled.get()) {
+                activeCancelHooks.remove(stage1CancelHook)
+                return@execute
+            }
+
             val httpResp = try {
                 fetchViaHttpWithFallback(cleanUrl, useWebViewCookies = false, referer = null)
             } catch (e: Exception) {
@@ -177,11 +196,19 @@ object HtmlUrlFetcher {
                 null
             }
 
+            if (requestCancelled.get()) {
+                activeCancelHooks.remove(stage1CancelHook)
+                return@execute
+            }
+
             if (httpResp != null && httpResp.statusCode in 200..299) {
                 val mime = httpResp.contentType.substringBefore(';').trim().lowercase()
                 val isSvg = mime == "image/svg+xml" || httpResp.finalUrl.lowercase().substringBefore('?').endsWith(".svg")
                 if (!isSvg && (mime.startsWith("image/") || BLOCKED_BINARY_MIME_PREFIXES.any { mime.startsWith(it) } || mime in BLOCKED_BINARY_MIMES)) {
-                    onError("该链接指向非 HTML 文件（$mime），无法作为网页导入")
+                    activeCancelHooks.remove(stage1CancelHook)
+                    if (stage1Done.compareAndSet(false, true)) {
+                        onError("该链接指向非 HTML 文件（$mime），无法作为网页导入")
+                    }
                     return@execute
                 }
 
@@ -193,32 +220,58 @@ object HtmlUrlFetcher {
                         ensureBaseHref(httpResp.body, httpResp.finalUrl)
                     }
                     val title = extractHtmlTitle(prepared)
-                    onSuccess(
-                        FetchResult(
-                            html = prepared,
-                            title = title,
-                            finalUrl = httpResp.finalUrl,
-                            sourceKind = "http-static"
+                    activeCancelHooks.remove(stage1CancelHook)
+                    if (stage1Done.compareAndSet(false, true)) {
+                        onSuccess(
+                            FetchResult(
+                                html = prepared,
+                                title = title,
+                                finalUrl = httpResp.finalUrl,
+                                sourceKind = "http-static"
+                            )
                         )
-                    )
+                    }
                     return@execute
                 }
             }
 
-            // Embedded JSON HTML fallback (e.g., Gemini AF_initDataCallback raw HTML payload)
+            // Fast path for Gemini / AI SSR pages whose raw Canvas HTML is embedded cleanly in JSON
             val embeddedFallback = httpResp
                 ?.takeIf { it.statusCode in 200..299 }
                 ?.body
                 ?.let { extractEmbeddedHtmlFromRawPage(it) }
-            val startUrl = httpResp?.finalUrl ?: cleanUrl
 
-            // Stage 2: Offscreen hardened Android WebView extraction for Gemini share/Canvas, Claude artifacts, SPAs
+            val startUrl = httpResp?.finalUrl ?: cleanUrl
+            val isAiUrl = isAiOrDynamicHost(Uri.parse(startUrl).host ?: "")
+
+            if (!embeddedFallback.isNullOrBlank() && isAiUrl && isCleanUserHtmlDocument(embeddedFallback)) {
+                activeCancelHooks.remove(stage1CancelHook)
+                if (stage1Done.compareAndSet(false, true)) {
+                    onSuccess(
+                        FetchResult(
+                            html = embeddedFallback,
+                            title = extractHtmlTitle(embeddedFallback),
+                            finalUrl = startUrl,
+                            sourceKind = "embedded-json-fast"
+                        )
+                    )
+                }
+                return@execute
+            }
+
+            // Hand off cancellation ownership to Stage 2 WebView extractor
+            activeCancelHooks.remove(stage1CancelHook)
+            if (requestCancelled.get() || !stage1Done.compareAndSet(false, true)) {
+                return@execute
+            }
+
             extractViaOffscreenWebView(
                 activity = activity,
                 appContext = appContext,
                 targetUrl = startUrl,
                 httpFallback = httpResp?.takeIf { it.statusCode in 200..299 },
                 embeddedFallbackHtml = embeddedFallback,
+                requestCancelled = requestCancelled,
                 onSuccess = onSuccess,
                 onError = onError
             )
@@ -344,7 +397,6 @@ object HtmlUrlFetcher {
         if (headerCharset != null) {
             return String(bytes, headerCharset)
         }
-        // Strict UTF-8 check first (preserves valid UTF-8 even if meta charset is misleading)
         try {
             val dec = Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
@@ -439,18 +491,36 @@ object HtmlUrlFetcher {
     }
 
     /**
-     * Rejects tiny postMessage-listener sandbox bootstrapper shells (e.g., empty body with only
-     * a message-listener script) so extraction can advance to code-block / DOM snapshot fallback.
+     * Ensures extracted HTML is genuine user content and NOT Gemini's own outer Angular shell
+     * or interstitial warning dialog ("此应用是由其他用户创建的" / "This app was created by another user").
      */
+    private fun isCleanUserHtmlDocument(html: String): Boolean {
+        if (html.length < 100) return false
+        if (isGeminiWarningOrShell(html)) return false
+        val lower = html.lowercase()
+        return lower.contains("<!doctype html") ||
+            (lower.contains("<html") && lower.contains("</html>")) ||
+            (lower.contains("<svg") && lower.contains("</svg>"))
+    }
+
+    private fun isGeminiWarningOrShell(html: String): Boolean {
+        return html.contains("此应用是由其他用户创建的") ||
+            html.contains("This app was created by another user", ignoreCase = true) ||
+            html.contains("应用可能不安全") ||
+            html.contains("Apps may not be safe", ignoreCase = true) ||
+            html.contains("AF_initDataCallback") ||
+            html.contains("WIZ_global_data")
+    }
+
     private fun isSubstantialArtifactHtml(html: String): Boolean {
         if (!looksLikeUsableHtml(html)) return false
+        if (isGeminiWarningOrShell(html)) return false
         val lower = html.lowercase()
         if (lower.contains("<svg") || lower.contains("<canvas") || lower.contains("<table")) {
             return true
         }
         val visibleLen = estimateVisibleTextLength(html)
         if (visibleLen >= 60) return true
-        // Reject tiny shell whose only job is waiting for postMessage from parent frame
         val looksLikeBootstrap = lower.contains("addeventlistener") &&
             lower.contains("message") &&
             visibleLen < 30 &&
@@ -459,65 +529,68 @@ object HtmlUrlFetcher {
     }
 
     /**
-     * Scans raw SSR / AF_initDataCallback / Next.js JSON payloads for an embedded full HTML document,
-     * including leading whitespace, Markdown ```html fences, and double-encoded JSON strings.
+     * Extracts an embedded standalone HTML document from raw SSR / AF_initDataCallback / batchexecute
+     * responses by parsing the enclosing JSON string literal via JSONTokener (zero corruption of
+     * legitimate JS escapes like '\n', '\d', '\s' inside the HTML document).
      */
     private fun extractEmbeddedHtmlFromRawPage(rawBody: String): String? {
         if (rawBody.length < 200) return null
         var best: String? = null
 
         val markerRegex = Regex(
-            "\"(?:\\\\[nrt]|\\s)*(?:```(?:html|htm|xhtml)?(?:\\\\n|\\n))?(?:<!doctype\\s+html|<html|\\\\u003c!doctype|\\\\u003chtml|\\\\\"<!doctype|\\\\\"<html)",
+            "(?:\\\\*u003c|<)!doctype\\s+html\\b",
             RegexOption.IGNORE_CASE
         )
 
         var hits = 0
         for (match in markerRegex.findAll(rawBody)) {
             if (hits >= 16) break
+            val pos = match.range.first
+            // Skip the page's own leading <!DOCTYPE html>
+            if (pos < 32) continue
             hits++
-            val idx = match.range.first
-            val endQuote = findJsonStringEnd(rawBody, idx)
-            if (endQuote <= idx + 40 || endQuote - idx > 4 * 1024 * 1024) continue
-            val literal = rawBody.substring(idx, endQuote + 1)
+
+            val openQuote = findEnclosingJsonStringStart(rawBody, pos) ?: continue
+            val closeQuote = findJsonStringEnd(rawBody, openQuote)
+            if (closeQuote <= pos || closeQuote - openQuote > 4 * 1024 * 1024) continue
+
+            val literal = rawBody.substring(openQuote, closeQuote + 1)
             val decoded = try {
                 JSONTokener(literal).nextValue() as? String
             } catch (_: Exception) {
                 null
             } ?: continue
 
-            val candidate = unwrapEmbeddedHtmlCandidate(decoded) ?: continue
-            if (candidate.length > (best?.length ?: 100)) {
+            val candidate = unwrapJsonEmbeddedHtml(decoded, depth = 0) ?: continue
+            if (isCleanUserHtmlDocument(candidate) && candidate.length > (best?.length ?: 120)) {
                 best = candidate
             }
         }
         return best
     }
 
-    private fun unwrapEmbeddedHtmlCandidate(decoded: String): String? {
-        var text = decoded.trim()
-        // Handle double-encoded JSON string
-        if (text.startsWith("\"") && text.endsWith("\"") && text.length > 40) {
-            val inner = try {
-                JSONTokener(text).nextValue() as? String
-            } catch (_: Exception) {
-                null
+    /**
+     * Walks backwards from a <!doctype html> occurrence to locate the unescaped opening `"` of its
+     * enclosing JSON string literal (up to 4KB back for wrappers like `["<!doctype...` or markdown fences).
+     */
+    private fun findEnclosingJsonStringStart(src: String, pos: Int): Int? {
+        val minIdx = maxOf(0, pos - 4096)
+        var i = pos - 1
+        while (i >= minIdx) {
+            if (src[i] == '"') {
+                var backslashes = 0
+                var k = i - 1
+                while (k >= 0 && src[k] == '\\') {
+                    backslashes++
+                    k--
+                }
+                if (backslashes % 2 == 0) {
+                    return i
+                }
             }
-            if (!inner.isNullOrBlank()) {
-                text = inner.trim()
-            }
+            i--
         }
-        // Handle fenced Markdown ```html ... ```
-        if (text.startsWith("```")) {
-            val firstNl = text.indexOf('\n')
-            val lastFence = text.lastIndexOf("```")
-            if (firstNl > 0 && lastFence > firstNl) {
-                text = text.substring(firstNl + 1, lastFence).trim()
-            }
-        }
-        val lower = text.lowercase()
-        val hasDoc = lower.contains("<!doctype html") || (lower.contains("<html") && lower.contains("</html>"))
-        if (!hasDoc || !lower.contains("</html>")) return null
-        return text
+        return null
     }
 
     private fun findJsonStringEnd(src: String, openQuoteIdx: Int): Int {
@@ -537,6 +610,75 @@ object HtmlUrlFetcher {
         return -1
     }
 
+    /**
+     * Recursively unwraps JSON-in-JSON strings (e.g. Gemini AF_initDataCallback / wrb.fr) and
+     * Markdown ```html fences strictly via JSONTokener — never corrupting valid JS escapes.
+     */
+    private fun unwrapJsonEmbeddedHtml(value: Any?, depth: Int): String? {
+        if (depth > 8 || value == null) return null
+        when (value) {
+            is String -> {
+                val trimmed = value.trim()
+                if (trimmed.length < 100) return null
+                val lower = trimmed.lowercase()
+                if ((lower.startsWith("<!doctype html") || lower.startsWith("<html")) && lower.contains("</html>")) {
+                    return trimmed
+                }
+                val fencedMatch = Regex("```(?:html|htm|xhtml|svg)?\\s*\\r?\\n([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
+                    .find(trimmed)
+                if (fencedMatch != null) {
+                    val inner = fencedMatch.groupValues[1].trim()
+                    val innerLow = inner.lowercase()
+                    if ((innerLow.startsWith("<!doctype html") || innerLow.startsWith("<html")) && innerLow.contains("</html>")) {
+                        return inner
+                    }
+                }
+                if ((trimmed.startsWith("[") || trimmed.startsWith("{") || trimmed.startsWith("\"")) &&
+                    trimmed.length < 4 * 1024 * 1024 &&
+                    (lower.contains("doctype html") || lower.contains("<html") || lower.contains("u003c"))
+                ) {
+                    val parsed = try {
+                        JSONTokener(trimmed).nextValue()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (parsed != null && parsed != value) {
+                        return unwrapJsonEmbeddedHtml(parsed, depth + 1)
+                    }
+                }
+                return null
+            }
+
+            is JSONArray -> {
+                var best: String? = null
+                val limit = minOf(value.length(), 80)
+                for (i in 0 until limit) {
+                    val found = unwrapJsonEmbeddedHtml(value.opt(i), depth + 1)
+                    if (found != null && found.length > (best?.length ?: 0)) {
+                        best = found
+                    }
+                }
+                return best
+            }
+
+            is JSONObject -> {
+                var best: String? = null
+                val keys = value.keys()
+                var count = 0
+                while (keys.hasNext() && count < 40) {
+                    count++
+                    val found = unwrapJsonEmbeddedHtml(value.opt(keys.next()), depth + 1)
+                    if (found != null && found.length > (best?.length ?: 0)) {
+                        best = found
+                    }
+                }
+                return best
+            }
+
+            else -> return null
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun extractViaOffscreenWebView(
         activity: Activity?,
@@ -544,6 +686,7 @@ object HtmlUrlFetcher {
         targetUrl: String,
         httpFallback: HttpResponseData?,
         embeddedFallbackHtml: String?,
+        requestCancelled: AtomicBoolean,
         onSuccess: (FetchResult) -> Unit,
         onError: (String) -> Unit
     ) {
@@ -552,9 +695,16 @@ object HtmlUrlFetcher {
         val observedArtifactFrames = Collections.synchronizedList(ArrayList<String>())
         val attemptedIframeUrls = Collections.synchronizedSet(HashSet<String>())
         val latestSnapshot = AtomicReference<FetchResult?>(null)
+        val capturedByHook = AtomicReference<FetchResult?>(null)
         val currentLoadedUrl = AtomicReference(targetUrl)
 
         mainHandler.post {
+            if (requestCancelled.get()) {
+                if (finished.compareAndSet(false, true)) {
+                    onError("已取消链接导入")
+                }
+                return@post
+            }
             var webView: WebView? = null
             var attachedParent: ViewGroup? = null
             var pollRunnable: Runnable? = null
@@ -593,17 +743,24 @@ object HtmlUrlFetcher {
             }
 
             val hook = {
-                finishWithError("导入已取消")
+                finishWithError("已取消链接导入")
             }
             cancelHook = hook
             activeCancelHooks.add(hook)
 
             fun tryResolveWithFallbacks(loginWallDetected: Boolean) {
                 if (finished.get() || !fallbackStarted.compareAndSet(false, true)) return
+                val hookBest = capturedByHook.get()
+                if (hookBest != null && isCleanUserHtmlDocument(hookBest.html)) {
+                    finishWithSuccess(hookBest)
+                    return
+                }
+
                 val iframeCandidates = synchronized(observedArtifactFrames) {
                     observedArtifactFrames.toList().reversed()
                 }
                 val referer = currentLoadedUrl.get()
+                val isAiHost = isAiOrDynamicHost(Uri.parse(referer).host ?: "")
 
                 netExecutor.execute {
                     if (finished.get()) return@execute
@@ -629,7 +786,7 @@ object HtmlUrlFetcher {
                         }
                     }
 
-                    if (!embeddedFallbackHtml.isNullOrBlank()) {
+                    if (!embeddedFallbackHtml.isNullOrBlank() && isCleanUserHtmlDocument(embeddedFallbackHtml)) {
                         finishWithSuccess(
                             FetchResult(
                                 html = embeddedFallbackHtml,
@@ -642,17 +799,17 @@ object HtmlUrlFetcher {
                     }
 
                     if (loginWallDetected) {
-                        finishWithError("该链接需要登录才能访问。请先在原应用开启「公开分享」再分享链接，或直接复制 HTML 代码粘贴导入。")
+                        finishWithError("该链接需要登录才能访问。请在原应用开启「公开分享」再试，或直接复制 HTML 代码粘贴导入。")
                         return@execute
                     }
 
                     val snap = latestSnapshot.get()
-                    if (snap != null && looksLikeUsableHtml(snap.html)) {
+                    if (snap != null && looksLikeUsableHtml(snap.html) && !isGeminiWarningOrShell(snap.html)) {
                         finishWithSuccess(snap)
                         return@execute
                     }
 
-                    if (httpFallback != null && looksLikeUsableHtml(httpFallback.body)) {
+                    if (!isAiHost && httpFallback != null && looksLikeUsableHtml(httpFallback.body)) {
                         val prepared = ensureBaseHref(httpFallback.body, httpFallback.finalUrl)
                         finishWithSuccess(
                             FetchResult(
@@ -665,7 +822,7 @@ object HtmlUrlFetcher {
                         return@execute
                     }
 
-                    finishWithError("无法从该链接提取 HTML，请确认链接可公开访问，或直接复制 HTML 代码粘贴导入。")
+                    finishWithError("未能从该分享链接中提取到 HTML（页面可能受安全提示、登录或网络限制）。可尝试复制 HTML 代码后一键粘贴导入。")
                 }
             }
 
@@ -685,7 +842,6 @@ object HtmlUrlFetcher {
                     domStorageEnabled = true
                     @Suppress("DEPRECATION")
                     databaseEnabled = true
-                    // Hardening: block local file/content/geo access from untrusted pages
                     allowFileAccess = false
                     allowContentAccess = false
                     @Suppress("DEPRECATION")
@@ -697,7 +853,6 @@ object HtmlUrlFetcher {
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     useWideViewPort = true
                     loadWithOverviewMode = true
-                    // Strip "; wv" token so Google/Gemini serves standard mobile Chrome page
                     val defaultUa = userAgentString ?: MOBILE_CHROME_UA
                     userAgentString = defaultUa
                         .replace("; wv", "")
@@ -710,6 +865,58 @@ object HtmlUrlFetcher {
                     cm.setAcceptThirdPartyCookies(wv, true)
                 } catch (_: Exception) {
                     // Best-effort cookie configuration
+                }
+
+                // Inject document-start capture hook across ALL frames (main + cross-origin artifact subframes)
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+                    WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+                ) {
+                    try {
+                        WebViewCompat.addWebMessageListener(
+                            wv,
+                            "__hvNative",
+                            setOf("*")
+                        ) { _, message, sourceOrigin, isMainFrame, _ ->
+                            if (finished.get()) return@addWebMessageListener
+                            val data = message.data ?: return@addWebMessageListener
+                            try {
+                                val obj = JSONObject(data)
+                                val kind = obj.optString("kind")
+                                val html = obj.optString("html")
+                                val title = obj.optString("title").takeIf { it.isNotBlank() }
+                                if (html.isNotBlank() && isCleanUserHtmlDocument(html)) {
+                                    // For subframe DOM captures, require substantial artifact content (avoid saving spinner shells)
+                                    if (kind == "subframe-doc" && !isSubstantialArtifactHtml(html)) {
+                                        return@addWebMessageListener
+                                    }
+                                    val result = FetchResult(
+                                        html = if (!isMainFrame && sourceOrigin.scheme?.startsWith("http") == true) {
+                                            ensureBaseHref(html, sourceOrigin.toString())
+                                        } else {
+                                            html
+                                        },
+                                        title = extractHtmlTitle(html) ?: title,
+                                        finalUrl = currentLoadedUrl.get(),
+                                        sourceKind = "hook-$kind"
+                                    )
+                                    val prev = capturedByHook.get()
+                                    if (prev == null || result.html.length > prev.html.length) {
+                                        capturedByHook.set(result)
+                                    }
+                                    // Finish immediately for high-confidence raw HTML source captures;
+                                    // keep subframe-doc in capturedByHook so raw postMessage/XHR/srcdoc wins if it arrives.
+                                    if (kind == "srcdoc" || kind == "postmessage" || kind == "xhr" || kind == "blob") {
+                                        finishWithSuccess(result)
+                                    }
+                                }
+                            } catch (_: Exception) {
+                                // Ignore malformed hook message
+                            }
+                        }
+                        WebViewCompat.addDocumentStartJavaScript(wv, DOCUMENT_START_HOOK_JS, setOf("*"))
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Document-start hook unavailable: ${e.message}")
+                    }
                 }
 
                 val decor = safeActivity?.window?.decorView as? ViewGroup
@@ -734,10 +941,21 @@ object HtmlUrlFetcher {
                     override fun run() {
                         val selfTask = this
                         if (finished.get() || webView == null) return
+
+                        val hookBest = capturedByHook.get()
+                        val elapsedMs = System.currentTimeMillis() - startedAt
+                        if (hookBest != null && isCleanUserHtmlDocument(hookBest.html)) {
+                            // If captured from subframe-doc, give raw postMessage/XHR 2.5s to supersede; otherwise finish now
+                            if (hookBest.sourceKind != "hook-subframe-doc" || elapsedMs >= 4_500L) {
+                                finishWithSuccess(hookBest)
+                                return
+                            }
+                        }
+
                         val skipJson = synchronized(attemptedIframeUrls) {
                             JSONArray(attemptedIframeUrls.toList()).toString()
                         }
-                        val js = "window.__hvSkipUrls = $skipJson;\n$DOM_EXTRACTION_JS"
+                        val js = "window.__hvSkipUrls = $skipJson; window.__hvElapsedMs = $elapsedMs;\n$DOM_EXTRACTION_JS"
                         wv.evaluateJavascript(js) { rawJson ->
                             if (finished.get()) return@evaluateJavascript
                             try {
@@ -754,9 +972,9 @@ object HtmlUrlFetcher {
                                 currentLoadedUrl.set(finalUrl)
 
                                 when (status) {
-                                    "srcdoc", "blob-html", "same-origin-iframe", "code-html" -> {
+                                    "hook-html", "srcdoc", "blob-html", "same-origin-iframe", "code-html" -> {
                                         val extracted = obj.optString("html")
-                                        if (extracted.isNotBlank()) {
+                                        if (extracted.isNotBlank() && !isGeminiWarningOrShell(extracted)) {
                                             finishWithSuccess(
                                                 FetchResult(
                                                     html = extracted,
@@ -812,8 +1030,6 @@ object HtmlUrlFetcher {
                                                 } catch (e: Exception) {
                                                     Log.w(TAG, "Iframe URL fetch failed: ${e.message}")
                                                 }
-                                                // Failed or empty bootstrapper shell: URL is now in attemptedIframeUrls,
-                                                // so the next tick immediately advances to code-html / snapshot.
                                                 if (!finished.get()) {
                                                     mainHandler.postDelayed(selfTask, POLL_INTERVAL_MS)
                                                 }
@@ -831,7 +1047,7 @@ object HtmlUrlFetcher {
                                         val html = obj.optString("html")
                                         val textLen = obj.optInt("textLen", 0)
                                         val isAiHost = obj.optBoolean("isAiHost", false)
-                                        if (html.isNotBlank()) {
+                                        if (html.isNotBlank() && !isGeminiWarningOrShell(html)) {
                                             latestSnapshot.set(
                                                 FetchResult(
                                                     html = ensureBaseHref(html, finalUrl),
@@ -841,31 +1057,22 @@ object HtmlUrlFetcher {
                                                 )
                                             )
                                         }
-                                        if (textLen >= 160 && kotlin.math.abs(textLen - lastSnapshotLen) < 30) {
-                                            snapshotStableTicks++
-                                        } else {
-                                            snapshotStableTicks = 0
-                                            lastSnapshotLen = textLen
-                                        }
-                                        val elapsed = System.currentTimeMillis() - startedAt
-                                        val requiredStableTicks = if (isAiHost) 5 else 2
-                                        val minWaitMs = if (isAiHost) 4_200L else 1_200L
-                                        if (snapshotStableTicks >= requiredStableTicks && elapsed >= minWaitMs) {
-                                            val snap = latestSnapshot.get()
-                                            if (snap != null) {
-                                                if (isAiHost && !embeddedFallbackHtml.isNullOrBlank()) {
-                                                    finishWithSuccess(
-                                                        FetchResult(
-                                                            html = embeddedFallbackHtml,
-                                                            title = extractHtmlTitle(embeddedFallbackHtml) ?: snap.title,
-                                                            finalUrl = finalUrl,
-                                                            sourceKind = "embedded-json"
-                                                        )
-                                                    )
-                                                } else {
+                                        // On AI hosts (like Gemini), never finish early with a generic SPA shell snapshot;
+                                        // keep polling until the real artifact iframe/code/hook fires or timeout.
+                                        if (!isAiHost) {
+                                            if (textLen >= 160 && kotlin.math.abs(textLen - lastSnapshotLen) < 30) {
+                                                snapshotStableTicks++
+                                            } else {
+                                                snapshotStableTicks = 0
+                                                lastSnapshotLen = textLen
+                                            }
+                                            val elapsed = System.currentTimeMillis() - startedAt
+                                            if (snapshotStableTicks >= 2 && elapsed >= 1_200L) {
+                                                val snap = latestSnapshot.get()
+                                                if (snap != null) {
                                                     finishWithSuccess(snap)
+                                                    return@evaluateJavascript
                                                 }
-                                                return@evaluateJavascript
                                             }
                                         }
                                     }
@@ -893,7 +1100,6 @@ object HtmlUrlFetcher {
                         request: WebResourceRequest?
                     ): Boolean {
                         val scheme = request?.url?.scheme?.lowercase()
-                        // Block non-http(s) navigations (file://, content://, intent://, market://, tel:, etc.)
                         return scheme != "http" && scheme != "https"
                     }
 
@@ -909,7 +1115,7 @@ object HtmlUrlFetcher {
                                 ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
                                 ?.value?.lowercase() ?: ""
                             val isImageOrMedia = accept.startsWith("image/") ||
-                                host.startsWith("lh") && host.endsWith("googleusercontent.com")
+                                (host.startsWith("lh") && host.endsWith("googleusercontent.com"))
                             val isStaticAsset = path.endsWith(".js") || path.endsWith(".css") ||
                                 path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") ||
                                 path.endsWith(".webp") || path.endsWith(".gif") ||
@@ -933,7 +1139,7 @@ object HtmlUrlFetcher {
                         if (!url.isNullOrBlank()) {
                             currentLoadedUrl.set(url)
                         }
-                        ensurePollingStarted(700L)
+                        ensurePollingStarted(600L)
                     }
 
                     override fun onRenderProcessGone(
@@ -959,7 +1165,7 @@ object HtmlUrlFetcher {
 
                 val kickTask = Runnable { ensurePollingStarted(0L) }
                 kickPollRunnable = kickTask
-                mainHandler.postDelayed(kickTask, 3_500L)
+                mainHandler.postDelayed(kickTask, 2_800L)
 
                 wv.loadUrl(targetUrl)
             } catch (e: Exception) {
@@ -985,9 +1191,6 @@ object HtmlUrlFetcher {
         return raw?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotBlank() }?.take(120)
     }
 
-    /**
-     * Inserts <base href="..."> after the real <head> tag while skipping HTML comments and <script>/<style> blocks.
-     */
     private fun ensureBaseHref(html: String, baseUrl: String): String {
         val headEnd = findRealHeadTagEnd(html) ?: return html
         val afterHeadSample = html.substring(headEnd, minOf(html.length, headEnd + 6144))
@@ -1036,11 +1239,218 @@ object HtmlUrlFetcher {
     }
 
     /**
-     * Runs inside the offscreen WebView to detect & extract:
-     * 1) Sandboxed HTML artifact iframes (srcdoc, blob:, data:text/html, visible same-origin, or artifact host src)
-     * 2) Full HTML code blocks on AI share pages (Gemini / ChatGPT / Claude / DeepSeek / Kimi / etc.)
-     * 3) Login-wall redirects (accounts.google.com, exact /ServiceLogin|/signin|/login paths)
-     * 4) Full rendered DOM snapshot for normal web pages
+     * Injected BEFORE any page script runs (in BOTH the main frame AND cross-origin artifact subframes)
+     * via WebViewCompat.addDocumentStartJavaScript.
+     * Captures standalone HTML documents passed via XHR/fetch (Gemini batchexecute), postMessage /
+     * MessagePort, iframe.srcdoc, Blob URLs, or rendered directly inside *.usercontent.goog subframes.
+     */
+    private val DOCUMENT_START_HOOK_JS = """
+        (function() {
+          if (window.__hvHookInstalled) return;
+          window.__hvHookInstalled = true;
+
+          function isShell(s) {
+            return s.indexOf('AF_initDataCallback') !== -1 ||
+              s.indexOf('WIZ_global_data') !== -1 ||
+              s.indexOf('此应用是由其他用户创建的') !== -1 ||
+              s.indexOf('This app was created by another user') !== -1 ||
+              s.indexOf('应用可能不安全') !== -1 ||
+              s.indexOf('Apps may not be safe') !== -1;
+          }
+
+          function isStandaloneHtml(s) {
+            if (typeof s !== 'string' || s.length < 120) return false;
+            var t = s.trim();
+            if (isShell(t)) return false;
+            return (/^<!doctype\s+html\b/i.test(t) && /<\/html>/i.test(t)) ||
+              (/^<html\b/i.test(t) && /<\/html>/i.test(t)) ||
+              (/^<svg\b/i.test(t) && /<\/svg>\s*$/i.test(t));
+          }
+
+          function report(html, kind) {
+            if (!isStandaloneHtml(html)) return;
+            var trimmed = html.trim();
+            if (!window.__hvCapturedHtml || trimmed.length > window.__hvCapturedHtml.length) {
+              window.__hvCapturedHtml = trimmed;
+            }
+            try {
+              if (window.__hvNative && typeof window.__hvNative.postMessage === 'function') {
+                window.__hvNative.postMessage(JSON.stringify({
+                  kind: kind,
+                  html: trimmed,
+                  title: String(document.title || '').trim()
+                }));
+              }
+            } catch (_) {}
+          }
+
+          function unwrapFenced(str) {
+            var m = /```(?:html|htm|xhtml|svg)?\s*\r?\n([\s\S]*?)```/i.exec(str);
+            return m && m[1] ? m[1].trim() : null;
+          }
+
+          function scanValue(val, kind, depth) {
+            if (depth > 16 || val == null) return;
+            if (typeof val === 'string') {
+              if (val.length < 120) return;
+              if (isStandaloneHtml(val)) {
+                report(val, kind);
+                return;
+              }
+              var fenced = unwrapFenced(val);
+              if (fenced && isStandaloneHtml(fenced)) {
+                report(fenced, kind);
+                return;
+              }
+              if ((val.charAt(0) === '[' || val.charAt(0) === '{' || val.charAt(0) === '"') &&
+                  val.length < 4000000 &&
+                  (/doctype\s+html|<html|u003c!doctype|u003chtml/i.test(val))) {
+                try {
+                  scanValue(JSON.parse(val), kind, depth + 1);
+                } catch (_) {}
+              }
+              return;
+            }
+            if (Array.isArray(val)) {
+              for (var i = 0; i < val.length && i < 80; i++) scanValue(val[i], kind, depth + 1);
+              return;
+            }
+            if (typeof val === 'object') {
+              var keys = Object.keys(val);
+              for (var j = 0; j < keys.length && j < 40; j++) {
+                try { scanValue(val[keys[j]], kind, depth + 1); } catch (_) {}
+              }
+            }
+          }
+
+          function scanRawNetworkText(text, kind) {
+            if (typeof text !== 'string' || text.length < 160 || text.length > 6000000) return;
+            if (!(/doctype\s+html|<html|u003c!doctype|u003chtml/i.test(text))) return;
+            var cleaned = text.replace(/^\)\]\}'\s*/, '');
+            var lines = cleaned.split(/\r?\n/);
+            for (var i = 0; i < lines.length; i++) {
+              var line = lines[i].trim();
+              if (line.length < 120) continue;
+              if (line.charAt(0) === '[' || line.charAt(0) === '{') {
+                try { scanValue(JSON.parse(line), kind, 0); } catch (_) {}
+              }
+            }
+          }
+
+          // 1. Hook Window.prototype.postMessage & MessagePort.prototype.postMessage
+          try {
+            var origWinPost = Window.prototype.postMessage;
+            Window.prototype.postMessage = function(msg) {
+              try { scanValue(msg, 'postmessage', 0); } catch (_) {}
+              return origWinPost.apply(this, arguments);
+            };
+          } catch (_) {}
+
+          try {
+            var origPortPost = MessagePort.prototype.postMessage;
+            MessagePort.prototype.postMessage = function(msg) {
+              try { scanValue(msg, 'postmessage', 0); } catch (_) {}
+              return origPortPost.apply(this, arguments);
+            };
+          } catch (_) {}
+
+          // 2. Hook iframe.srcdoc property setter
+          try {
+            var desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'srcdoc');
+            if (desc && desc.set) {
+              Object.defineProperty(HTMLIFrameElement.prototype, 'srcdoc', {
+                configurable: true,
+                get: desc.get,
+                set: function(v) {
+                  try { if (typeof v === 'string') report(v, 'srcdoc'); } catch (_) {}
+                  return desc.set.call(this, v);
+                }
+              });
+            }
+          } catch (_) {}
+
+          // 3. Hook XMLHttpRequest & fetch for Gemini batchexecute / API responses
+          try {
+            var origSend = XMLHttpRequest.prototype.send;
+            XMLHttpRequest.prototype.send = function() {
+              this.addEventListener('load', function() {
+                try {
+                  if (typeof this.responseText === 'string') {
+                    scanRawNetworkText(this.responseText, 'xhr');
+                  }
+                } catch (_) {}
+              });
+              return origSend.apply(this, arguments);
+            };
+          } catch (_) {}
+
+          try {
+            var origFetch = window.fetch;
+            if (typeof origFetch === 'function') {
+              window.fetch = function() {
+                return origFetch.apply(this, arguments).then(function(resp) {
+                  try {
+                    var ct = (resp.headers && resp.headers.get('content-type')) || '';
+                    if (/json|text|javascript/i.test(ct)) {
+                      resp.clone().text().then(function(t) { scanRawNetworkText(t, 'xhr'); }).catch(function(){});
+                    }
+                  } catch (_) {}
+                  return resp;
+                });
+              };
+            }
+          } catch (_) {}
+
+          // 4. Hook URL.createObjectURL for text/html Blobs
+          try {
+            var origCreateUrl = URL.createObjectURL;
+            URL.createObjectURL = function(obj) {
+              try {
+                if (obj instanceof Blob && obj.size >= 120 && obj.size < 4000000 &&
+                    (!obj.type || /html|svg|xml/i.test(obj.type))) {
+                  obj.text().then(function(t) { report(t, 'blob'); }).catch(function(){});
+                }
+              } catch (_) {}
+              return origCreateUrl.apply(this, arguments);
+            };
+          } catch (_) {}
+
+          // 5. Inside cross-origin artifact subframes (e.g. *.scf.usercontent.goog), capture rendered HTML or incoming postMessage
+          try {
+            var isSubframe = window !== window.top;
+            var subHost = String(location.hostname || '').toLowerCase();
+            var isArtifactHost = /(?:usercontent\.goog|claudeusercontent\.com|oaiusercontent\.com|cdpn\.io|csb\.app|webcontainer\.io)$/.test(subHost);
+            if (isSubframe && isArtifactHost) {
+              window.addEventListener('message', function(ev) {
+                try { scanValue(ev.data, 'postmessage', 0); } catch (_) {}
+              }, true);
+
+              var checkSubframeDom = function() {
+                try {
+                  if (!document.documentElement || !document.body) return;
+                  var bodyText = (document.body.innerText || '').trim();
+                  var hasRichEl = !!document.querySelector('canvas,svg,table,button,input,h1,h2,p,section,main');
+                  if (bodyText.length >= 40 || hasRichEl) {
+                    var full = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+                    report(full, 'subframe-doc');
+                  }
+                } catch (_) {}
+              };
+              window.addEventListener('load', function() { setTimeout(checkSubframeDom, 700); });
+              setTimeout(checkSubframeDom, 1800);
+              setTimeout(checkSubframeDom, 3600);
+            }
+          } catch (_) {}
+        })();
+    """.trimIndent()
+
+    /**
+     * Runs inside the main frame of the offscreen WebView to:
+     * 0) Return any HTML already captured by the document-start hook
+     * 1) Auto-click Gemini's "此应用是由其他用户创建的 / Continue" warning modal (never snapshotting it!)
+     * 2) Extract sandboxed HTML artifact iframes (srcdoc, blob:, data:text/html, visible same-origin, artifact src)
+     * 3) Extract full HTML/SVG code blocks on AI share pages (and click "代码/Code" tab if needed after 5s)
+     * 4) Snapshot rendered DOM for normal non-AI web pages
      */
     private val DOM_EXTRACTION_JS = """
         (function() {
@@ -1050,6 +1460,7 @@ object HtmlUrlFetcher {
             var pathname = String(location.pathname || '');
             var title = String(document.title || '').trim();
             var skipUrls = Array.isArray(window.__hvSkipUrls) ? window.__hvSkipUrls : [];
+            var elapsedMs = Number(window.__hvElapsedMs || 0);
             var aiHosts = [
               'gemini.google.com','g.co','bard.google.com','claude.ai','chatgpt.com',
               'chat.openai.com','chat.deepseek.com','kimi.moonshot.cn','kimi.com',
@@ -1067,6 +1478,10 @@ object HtmlUrlFetcher {
               return JSON.stringify({ status: 'login-wall', finalUrl: href, title: title });
             }
 
+            if (window.__hvCapturedHtml && typeof window.__hvCapturedHtml === 'string' && window.__hvCapturedHtml.length >= 120) {
+              return JSON.stringify({ status: 'hook-html', html: window.__hvCapturedHtml, title: title, finalUrl: href });
+            }
+
             if (window.__hvBlobHtml && typeof window.__hvBlobHtml === 'string' && window.__hvBlobHtml.length > 60) {
               return JSON.stringify({ status: 'blob-html', html: window.__hvBlobHtml, title: title, finalUrl: href });
             }
@@ -1078,6 +1493,55 @@ object HtmlUrlFetcher {
               var all = root.querySelectorAll('*');
               for (var j = 0; j < all.length; j++) {
                 if (all[j].shadowRoot) collectAll(all[j].shadowRoot, selector, out);
+              }
+            }
+
+            function clickEl(el) {
+              try { el.focus(); } catch (_) {}
+              try { el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true })); } catch (_) {}
+              try { el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); } catch (_) {}
+              try { el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true })); } catch (_) {}
+              try { el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true })); } catch (_) {}
+              try { el.click(); } catch (_) {}
+            }
+
+            // Detect & auto-dismiss Gemini / AI third-party app warning modal ("此应用是由其他用户创建的" -> "继续")
+            // Only wait when an actionable visible continue button exists (throttled to avoid click loops / footer deadlocks).
+            var bodyTextNow = (document.body && document.body.innerText) ? document.body.innerText : '';
+            var hasInterstitial =
+              bodyTextNow.indexOf('此应用是由其他用户创建的') !== -1 ||
+              bodyTextNow.indexOf('This app was created by another user') !== -1 ||
+              bodyTextNow.indexOf('应用可能不安全') !== -1 ||
+              bodyTextNow.indexOf('Apps may not be safe') !== -1;
+
+            if (hasInterstitial) {
+              var btns = [];
+              collectAll(document, 'button, [role="button"], a[role="button"]', btns);
+              var continueRe = /^(?:继续|Continue|Proceed|打开应用|Open app|Run|运行|続行|계속|Continuer|Weiter)$/i;
+              var continueBtn = null;
+              for (var b = 0; b < btns.length; b++) {
+                var el = btns[b];
+                if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+                if (el.offsetWidth <= 0 || el.offsetHeight <= 0) continue;
+                var txt = String(el.innerText || el.textContent || '').trim();
+                var aria = String(el.getAttribute('aria-label') || '').trim();
+                if (continueRe.test(txt) || continueRe.test(aria)) {
+                  continueBtn = el;
+                  break;
+                }
+              }
+              if (continueBtn) {
+                var nowTs = Date.now();
+                var clickCount = Number(window.__hvContinueClicks || 0);
+                var lastClickTs = Number(window.__hvLastContinueTs || 0);
+                if (clickCount < 3 && (nowTs - lastClickTs) >= 2000) {
+                  window.__hvContinueClicks = clickCount + 1;
+                  window.__hvLastContinueTs = nowTs;
+                  clickEl(continueBtn);
+                }
+                if (clickCount < 3 || (nowTs - lastClickTs) < 2500) {
+                  return JSON.stringify({ status: 'pending', finalUrl: href, title: title });
+                }
               }
             }
 
@@ -1157,13 +1621,29 @@ object HtmlUrlFetcher {
               if (bestCode) {
                 return JSON.stringify({ status: 'code-html', html: bestCode, title: title, finalUrl: href });
               }
+
+              // If nothing captured after 5s on Gemini/AI share page, try clicking "代码 / Code" toggle tab once
+              if (elapsedMs >= 5000 && !window.__hvClickedCodeTab) {
+                window.__hvClickedCodeTab = true;
+                var tabBtns = [];
+                collectAll(document, 'button, [role="tab"], [role="button"]', tabBtns);
+                var codeTabRe = /^(?:代码|查看代码|源码|Code|View code|Source)$/i;
+                for (var t = 0; t < tabBtns.length; t++) {
+                  var label = String(tabBtns[t].innerText || tabBtns[t].textContent || tabBtns[t].getAttribute('aria-label') || '').trim();
+                  if (codeTabRe.test(label)) {
+                    clickEl(tabBtns[t]);
+                    break;
+                  }
+                }
+              }
+              return JSON.stringify({ status: 'pending', finalUrl: href, title: title });
             }
 
-            // Priority 4: Rendered page snapshot once DOM has meaningful content
+            // Priority 4: Rendered page snapshot for non-AI web pages once DOM has meaningful content
             if (document.readyState !== 'complete') {
               return JSON.stringify({ status: 'pending', finalUrl: href, title: title });
             }
-            var bodyText = (document.body && document.body.innerText) ? document.body.innerText.trim() : '';
+            var bodyText = bodyTextNow.trim();
             var docHtml = document.documentElement ? ('<!DOCTYPE html>\n' + document.documentElement.outerHTML) : '';
             if (bodyText.length < 40 && docHtml.length < 800) {
               return JSON.stringify({ status: 'pending', finalUrl: href, title: title });

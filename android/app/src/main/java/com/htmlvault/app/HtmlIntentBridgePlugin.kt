@@ -206,6 +206,12 @@ class HtmlIntentBridgePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun cancelUrlImport(call: PluginCall) {
+        HtmlUrlFetcher.cancelAllActive()
+        call.resolve()
+    }
+
+    @PluginMethod
     fun openExternalUrl(call: PluginCall) {
         val rawUrl = call.getString("url")?.trim() ?: ""
         val uri = try {

@@ -180,6 +180,7 @@ export function useAppController(): AppController {
   const lastOpenedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const undoRef = useRef<UndoSnapshot | null>(null);
   const openReqRef = useRef(0);
+  const urlImportReqRef = useRef(0);
   const incomingQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   docsRef.current = documents;
@@ -522,9 +523,11 @@ export function useAppController(): AppController {
         return false;
       }
 
+      const reqId = ++urlImportReqRef.current;
       setImportingUrl(targetUrl);
       try {
         const fetched = await htmlIntentBridge.fetchHtmlFromUrl(targetUrl);
+        if (urlImportReqRef.current !== reqId) return false;
         const finalUrl = fetched.finalUrl || targetUrl;
         const inferredAppId = options?.sourceAppHint || inferSourceAppIdFromUrl(finalUrl);
         const titleHint = fetched.title?.trim() || options?.titleHint?.trim() || undefined;
@@ -544,15 +547,24 @@ export function useAppController(): AppController {
         });
         return res !== null;
       } catch (err) {
+        if (urlImportReqRef.current !== reqId) return false;
         const msg = err instanceof Error ? err.message : '链接导入失败，请检查网络后重试';
         showNotice(msg, 'error');
         return false;
       } finally {
-        setImportingUrl(null);
+        if (urlImportReqRef.current === reqId) {
+          setImportingUrl(null);
+        }
       }
     },
     [ingestIncoming, showNotice]
   );
+
+  const cancelUrlImport = useCallback(async () => {
+    urlImportReqRef.current += 1;
+    setImportingUrl(null);
+    await htmlIntentBridge.cancelUrlImport();
+  }, []);
 
   // Initial load + Android native cold/hot queue + PWA share-target handoff
   useEffect(() => {
@@ -1400,6 +1412,7 @@ export function useAppController(): AppController {
       importLocalFiles,
       importRawHtml,
       importFromUrl,
+      cancelUrlImport,
       importFromClipboard,
       toggleStar,
       renameDocument,
@@ -1440,6 +1453,7 @@ export function useAppController(): AppController {
       importLocalFiles,
       importRawHtml,
       importFromUrl,
+      cancelUrlImport,
       importFromClipboard,
       toggleStar,
       renameDocument,

@@ -24,6 +24,7 @@ interface HtmlIntentBridgePluginContract {
     finalUrl: string;
     sourceKind?: string;
   }>;
+  cancelUrlImport(): Promise<void>;
   addListener(
     eventName: 'incomingHtml',
     listenerFunc: (envelope: NativeIncomingEnvelope) => void
@@ -223,6 +224,15 @@ export const htmlIntentBridge = {
       };
     } catch {
       throw new Error('浏览器模式受跨域限制无法直接抓取此链接，请在 Android 客户端使用分享链接导入，或直接复制 HTML 代码粘贴');
+    }
+  },
+
+  async cancelUrlImport(): Promise<void> {
+    if (!isNativeAndroid()) return;
+    try {
+      await NativeBridge.cancelUrlImport();
+    } catch {
+      // Ignore cancel failure
     }
   },
 
