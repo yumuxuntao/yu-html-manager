@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { getAppDescriptor } from '../../core/binding/aiRegistry';
 import type { AppController } from '../../core/types';
-import { SandboxFrame, SourceDrawer } from '../../shared';
+import { BACK_PRIORITY, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
 import { formatBytes, formatRelTime } from './format';
 
 interface GlassViewerProps {
@@ -53,6 +53,12 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
     setSourceOpen(false);
     setRenaming(false);
   }, [state.activeDocId, state.settings.defaultViewport]);
+
+  const viewerActive = Boolean(doc);
+  useBackHandler(viewerActive, () => actions.closeDocument(), BACK_PRIORITY.VIEWER);
+  useBackHandler(viewerActive && moreOpen, () => setMoreOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && sourceOpen, () => setSourceOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && renaming, () => setRenaming(false), BACK_PRIORITY.MODAL);
 
   if (!doc) return null;
 

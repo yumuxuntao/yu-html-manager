@@ -14,6 +14,7 @@ import {
   getAppDescriptor,
 } from '../../core/binding/aiRegistry';
 import type { AppController, HtmlDocument } from '../../core/types';
+import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useLongPress } from '../../shared/useLongPress';
 import { CATEGORY_PRESET_COLORS, formatRelTime } from './format';
 import { SemanticCover, StackedPreview } from './SemanticCover';
@@ -69,6 +70,24 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
     setCreatingMoveCat(false);
     setNewMoveCatName('');
   };
+
+  useBackHandler(batchMode, () => { if (!batchBusy) exitBatchMode(); }, BACK_PRIORITY.BATCH_MODE);
+  useBackHandler(
+    batchMoveOpen,
+    () => {
+      if (!batchBusy) {
+        setBatchMoveOpen(false);
+        setCreatingMoveCat(false);
+        setNewMoveCatName('');
+      }
+    },
+    BACK_PRIORITY.SHEET
+  );
+  useBackHandler(
+    batchDeleteConfirm,
+    () => { if (!batchBusy) setBatchDeleteConfirm(false); },
+    BACK_PRIORITY.MODAL
+  );
 
   const enterBatchModeWith = (docId: string) => {
     setBatchMode(true);
@@ -639,6 +658,9 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
   const [color, setColor] = useState<string>(CATEGORY_PRESET_COLORS[0]);
   const [editCatId, setEditCatId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
+
+  useBackHandler(newOpen, () => setNewOpen(false), BACK_PRIORITY.MODAL);
+  useBackHandler(Boolean(editCatId), () => setEditCatId(null), BACK_PRIORITY.MODAL);
 
   const docsByCat = useMemo(() => {
     const map = new Map<string, HtmlDocument[]>();

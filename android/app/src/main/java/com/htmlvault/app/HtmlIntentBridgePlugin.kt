@@ -32,6 +32,27 @@ class HtmlIntentBridgePlugin : Plugin() {
         HtmlUrlFetcher.cancelAllActive()
     }
 
+    fun dispatchBackPress(): Boolean {
+        if (!hasListeners("hardwareBackPress")) {
+            return false
+        }
+        notifyListeners("hardwareBackPress", JSObject())
+        return true
+    }
+
+    @PluginMethod
+    fun setBackInterceptEnabled(call: PluginCall) {
+        val enabled = call.getBoolean("enabled") ?: false
+        (activity as? MainActivity)?.setBackInterceptEnabled(enabled)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun minimizeApp(call: PluginCall) {
+        (activity as? MainActivity)?.minimizeAppToBackground()
+        call.resolve()
+    }
+
     @PluginMethod
     fun markReadyAndDrain(call: PluginCall) {
         val items = vault.markReadyAndDrain()

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronRight, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { INBOX_CATEGORY_ID } from '../../core/binding/aiRegistry';
 import type { AppController, Category } from '../../core/types';
+import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { ZEN_CATEGORY_SWATCHES, ZEN_ICON_KEYS, renderCategoryIcon } from './helpers';
 
 interface PaperCategoriesViewProps {
@@ -20,6 +21,16 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   const [colorDraft, setColorDraft] = useState<string>(ZEN_CATEGORY_SWATCHES[0]);
   const [iconDraft, setIconDraft] = useState<string>('folder');
   const [deleteTarget, setDeleteTarget] = useState<Category | null>(null);
+
+  useBackHandler(
+    Boolean(editorMode),
+    () => {
+      setEditorMode(null);
+      setEditingCat(null);
+    },
+    BACK_PRIORITY.MODAL
+  );
+  useBackHandler(Boolean(deleteTarget), () => setDeleteTarget(null), BACK_PRIORITY.MODAL);
 
   const docCounts = useMemo(() => {
     const m = new Map<string, number>();

@@ -25,9 +25,15 @@ interface HtmlIntentBridgePluginContract {
     sourceKind?: string;
   }>;
   cancelUrlImport(): Promise<void>;
+  setBackInterceptEnabled(options: { enabled: boolean }): Promise<void>;
+  minimizeApp(): Promise<void>;
   addListener(
     eventName: 'incomingHtml',
     listenerFunc: (envelope: NativeIncomingEnvelope) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'hardwareBackPress',
+    listenerFunc: () => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -234,6 +240,48 @@ export const htmlIntentBridge = {
     } catch {
       // Ignore cancel failure
     }
+  },
+
+  async setBackInterceptEnabled(enabled: boolean): Promise<void> {
+    if (!isNativeAndroid()) return;
+    try {
+      await NativeBridge.setBackInterceptEnabled({ enabled });
+    } catch {
+      // Ignore native bridge unavailability
+    }
+  },
+
+  async minimizeApp(): Promise<void> {
+    if (!isNativeAndroid()) return;
+    try {
+      await NativeBridge.minimizeApp();
+    } catch {
+      // Ignore minimize failure
+    }
+  },
+
+  onHardwareBackPress(listener: () => void): () => void {
+    if (!isNativeAndroid()) return () => {};
+    let active = true;
+    let handle: PluginListenerHandle | null = null;
+    void NativeBridge.addListener('hardwareBackPress', () => {
+      if (active) listener();
+    })
+      .then((h) => {
+        if (active) {
+          handle = h;
+        } else {
+          void h.remove().catch(() => {});
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (handle) {
+        void handle.remove().catch(() => {});
+        handle = null;
+      }
+    };
   },
 
   async openExternalUrl(url: string): Promise<void> {

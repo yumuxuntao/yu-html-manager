@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, FolderInput, Trash2, X } from 'lucide-react';
 import type { AppController } from '../../../core/types';
+import { BACK_PRIORITY, useBackHandler } from '../../../shared/useBackHandler';
 import { CategoryPicker } from './CategoryPicker';
 
 interface BentoSelectDotProps {
@@ -95,6 +96,10 @@ export const BentoBatchEditOverlays: React.FC<BentoBatchEditOverlaysProps> = ({
 }) => {
   const { state, actions } = controller;
   const [busy, setBusy] = useState(false);
+
+  useBackHandler(true, () => { if (!busy) onExitBatchMode(); }, BACK_PRIORITY.BATCH_MODE);
+  useBackHandler(moveOpen, () => { if (!busy) onCloseMove(); }, BACK_PRIORITY.SHEET);
+  useBackHandler(deleteConfirmOpen, () => { if (!busy) onCloseDeleteConfirm(); }, BACK_PRIORITY.MODAL);
 
   return (
     <>

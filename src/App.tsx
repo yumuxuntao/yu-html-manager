@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { FileUp, Loader2 } from 'lucide-react';
 import { getUrlHostname } from './core/html';
 import { useAppController } from './core/useAppController';
+import { BACK_PRIORITY, installAndroidBackBridge, useBackHandler } from './shared/useBackHandler';
 
 const ZenThemeShell = lazy(() =>
   import('./themes/zen').then((m) => ({ default: m.ZenThemeShell }))
@@ -36,6 +37,31 @@ export const App: React.FC = () => {
   const { scheme, colorMode } = controller.state.settings;
   const [draggingFile, setDraggingFile] = useState(false);
   const dragCounterRef = useRef(0);
+
+  useEffect(() => installAndroidBackBridge(), []);
+
+  useBackHandler(
+    Boolean(controller.state.importingUrl),
+    () => {
+      void controller.actions.cancelUrlImport();
+    },
+    BACK_PRIORITY.BLOCKING
+  );
+  useBackHandler(
+    controller.state.simulatorOpen,
+    () => controller.actions.setSimulatorOpen(false),
+    BACK_PRIORITY.MODAL
+  );
+  useBackHandler(
+    controller.state.backupModalOpen,
+    () => controller.actions.setBackupModalOpen(false),
+    BACK_PRIORITY.MODAL
+  );
+  useBackHandler(
+    controller.state.guideModalOpen,
+    () => controller.actions.setGuideModalOpen(false),
+    BACK_PRIORITY.MODAL
+  );
 
   useEffect(() => {
     const root = document.documentElement;

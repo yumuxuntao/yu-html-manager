@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { INBOX_CATEGORY_ID, getAppDescriptor } from '../../core/binding/aiRegistry';
 import type { AppController, Category, HtmlDocument } from '../../core/types';
+import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useLongPress } from '../../shared/useLongPress';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
 import { ZEN_CATEGORY_SWATCHES, formatShortTime, groupDocumentsByTime } from './helpers';
@@ -135,6 +136,25 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     setBatchDeleteConfirm(false);
     setBatchBusy(false);
   };
+
+  useBackHandler(batchMode, () => { if (!batchBusy) exitBatchMode(); }, BACK_PRIORITY.BATCH_MODE);
+  useBackHandler(moreOpen, () => setMoreOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(Boolean(catMenuId), () => setCatMenuId(null), BACK_PRIORITY.SHEET);
+  useBackHandler(Boolean(actionDoc), () => setActionDoc(null), BACK_PRIORITY.SHEET);
+  useBackHandler(Boolean(moveDoc), () => setMoveDoc(null), BACK_PRIORITY.SHEET);
+  useBackHandler(batchMoveOpen, () => { if (!batchBusy) setBatchMoveOpen(false); }, BACK_PRIORITY.SHEET);
+  useBackHandler(batchDeleteConfirm, () => { if (!batchBusy) setBatchDeleteConfirm(false); }, BACK_PRIORITY.MODAL);
+  useBackHandler(Boolean(renameDoc), () => setRenameDoc(null), BACK_PRIORITY.MODAL);
+  useBackHandler(Boolean(deleteDoc), () => setDeleteDoc(null), BACK_PRIORITY.MODAL);
+  useBackHandler(
+    creatingCat || Boolean(editingCat),
+    () => {
+      setCreatingCat(false);
+      setEditingCat(null);
+    },
+    BACK_PRIORITY.MODAL
+  );
+  useBackHandler(Boolean(deleteCatTarget), () => setDeleteCatTarget(null), BACK_PRIORITY.MODAL);
 
   const enterBatchModeWith = (docId: string) => {
     setMoreOpen(false);

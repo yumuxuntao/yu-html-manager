@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Folder, List, Plus, Search, Settings, X } from 'lucide-react';
 import type { SchemeViewProps } from '../../core/types';
+import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { PaperAutoToast } from './PaperAutoToast';
 import { PaperCategoriesView } from './PaperCategoriesView';
 import { PaperLibraryView } from './PaperLibraryView';
@@ -43,6 +44,12 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const handleVisibleDocIdsChange = useCallback((ids: string[]) => {
     visibleDocIdsRef.current = ids;
   }, []);
+
+  useBackHandler(
+    !isDesktop && mobileTab !== 'library',
+    () => setMobileTab('library'),
+    BACK_PRIORITY.TAB
+  );
 
   // Desktop keyboard shortcuts: Cmd/Ctrl+K focuses sidebar search, ↑/↓ navigates documents
   useEffect(() => {

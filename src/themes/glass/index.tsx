@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Archive,
   Folder,
@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { SchemeViewProps } from '../../core/types';
+import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import './glass.css';
 import { NoticePill } from './GlassOverlays';
 import { GalleryTab, SpacesTab } from './GlassTabs';
@@ -28,6 +29,22 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const [quickCatDocId, setQuickCatDocId] = useState<string | null>(null);
 
   const isViewing = Boolean(state.activeDocId);
+
+  useEffect(() => {
+    setQuickCatDocId(null);
+  }, [state.activeDocId]);
+
+  useBackHandler(
+    !isViewing && activeTab !== 'gallery',
+    () => setActiveTab('gallery'),
+    BACK_PRIORITY.TAB
+  );
+  useBackHandler(menuOpen, () => setMenuOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(
+    isViewing && quickCatDocId === state.activeDocId,
+    () => setQuickCatDocId(null),
+    BACK_PRIORITY.SHEET
+  );
 
   return (
     <div className="sg-root">

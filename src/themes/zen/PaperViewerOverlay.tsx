@@ -20,7 +20,7 @@ import {
 import { getAppDescriptor } from '../../core/binding/aiRegistry';
 import type { AppController, ViewportMode } from '../../core/types';
 import { htmlIntentBridge } from '../../native/htmlIntentBridge';
-import { SandboxFrame, SourceDrawer } from '../../shared';
+import { BACK_PRIORITY, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
 import { formatBytes, formatShortTime } from './helpers';
 
@@ -100,6 +100,16 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
     setConfirmDelete(false);
     setVersionMenuOpen(false);
   }, [state.activeDocId, state.settings.defaultViewport]);
+
+  const viewerActive = Boolean(doc);
+  useBackHandler(!embedded && viewerActive, () => actions.closeDocument(), BACK_PRIORITY.VIEWER);
+  useBackHandler(viewerActive && versionMenuOpen, () => setVersionMenuOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && menuOpen, () => setMenuOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && moveOpen, () => setMoveOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && sourceOpen, () => setSourceOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && infoOpen, () => setInfoOpen(false), BACK_PRIORITY.MODAL);
+  useBackHandler(viewerActive && renaming, () => setRenaming(false), BACK_PRIORITY.MODAL);
+  useBackHandler(viewerActive && confirmDelete, () => setConfirmDelete(false), BACK_PRIORITY.MODAL);
 
   if (!doc) {
     if (!embedded) return null;

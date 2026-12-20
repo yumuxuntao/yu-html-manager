@@ -7,14 +7,26 @@ import android.util.Log
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.BridgeWebViewClient
 
 class MainActivity : BridgeActivity() {
 
+    private val backCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            val plugin = bridge?.getPlugin("HtmlIntentBridge")?.instance as? HtmlIntentBridgePlugin
+            if (plugin != null && plugin.dispatchBackPress()) {
+                return
+            }
+            minimizeAppToBackground()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(HtmlIntentBridgePlugin::class.java)
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, backCallback)
 
         bridge?.webView?.apply {
             settings.apply {
@@ -49,6 +61,31 @@ class MainActivity : BridgeActivity() {
         }
 
         handleIncomingIntent(intent, isNewIntent = false)
+    }
+
+    fun setBackInterceptEnabled(enabled: Boolean) {
+        runOnUiThread {
+            if (!isDestroyed) {
+                backCallback.isEnabled = enabled
+            }
+        }
+    }
+
+    fun minimizeAppToBackground() {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (!moveTaskToBack(true)) {
+                val prev = backCallback.isEnabled
+                backCallback.isEnabled = false
+                try {
+                    onBackPressedDispatcher.onBackPressed()
+                } finally {
+                    if (!isDestroyed) {
+                        backCallback.isEnabled = prev
+                    }
+                }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

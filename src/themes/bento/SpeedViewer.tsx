@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { getAppDescriptor } from '../../core/binding/aiRegistry';
 import type { AppController, ViewportMode } from '../../core/types';
-import { SandboxFrame, SourceDrawer } from '../../shared';
+import { BACK_PRIORITY, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
 import { AiBadge } from './components/AiBadge';
 import { CategoryPicker } from './components/CategoryPicker';
 import { findCategoryName, formatBytes } from './helpers';
@@ -43,6 +43,13 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
     setRenaming(false);
     setSourceOpen(false);
   }, [state.activeDocId, state.settings.defaultViewport]);
+
+  const viewerActive = Boolean(doc);
+  useBackHandler(viewerActive, () => actions.closeDocument(), BACK_PRIORITY.VIEWER);
+  useBackHandler(viewerActive && menuOpen, () => setMenuOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && catPickerOpen, () => setCatPickerOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && sourceOpen, () => setSourceOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && renaming, () => setRenaming(false), BACK_PRIORITY.MODAL);
 
   const handleSwitchCompatible = React.useCallback(() => {
     void actions.setSecurityMode('compatible');

@@ -16,6 +16,7 @@ import {
   Sun,
 } from 'lucide-react';
 import type { SchemeViewProps, ThemeScheme } from '../../core/types';
+import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { CommandPalette } from './CommandPalette';
 import { DashboardView } from './DashboardView';
 import { NoticeToast } from './IncomingAndToast';
@@ -39,6 +40,13 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   const viewerOpen = state.activeDocId !== null;
+
+  useBackHandler(
+    !viewerOpen && tab !== 'dashboard',
+    () => setTab('dashboard'),
+    BACK_PRIORITY.TAB
+  );
+  useBackHandler(paletteOpen, () => setPaletteOpen(false), BACK_PRIORITY.MODAL);
 
   const handleJumpToIndex = (
     mode: 'categories' | 'channels',

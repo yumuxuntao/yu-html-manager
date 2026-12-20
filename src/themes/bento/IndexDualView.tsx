@@ -16,6 +16,7 @@ import {
   getAppDescriptor,
 } from '../../core/binding/aiRegistry';
 import type { AppController } from '../../core/types';
+import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useLongPress } from '../../shared/useLongPress';
 import { AiBadge } from './components/AiBadge';
 import {
@@ -55,6 +56,27 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
 
   const hasDocFilter =
     state.selectedCategoryId !== null || state.selectedAppId !== null || state.onlyStarred;
+
+  useBackHandler(
+    hasDocFilter,
+    () => {
+      actions.setSelectedCategoryId(null);
+      actions.setSelectedAppId(null);
+      actions.setOnlyStarred(false);
+    },
+    BACK_PRIORITY.SUB_VIEW
+  );
+  useBackHandler(
+    !hasDocFilter && mode === 'categories' && creatingCat,
+    () => setCreatingCat(false),
+    BACK_PRIORITY.SUB_VIEW
+  );
+
+  useEffect(() => {
+    if (hasDocFilter || mode !== 'categories') {
+      setCreatingCat(false);
+    }
+  }, [hasDocFilter, mode]);
 
   const exitBatchMode = () => {
     setBatchMode(false);
