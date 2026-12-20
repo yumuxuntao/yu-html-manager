@@ -4,9 +4,13 @@ import type { AppController } from '../../core/types';
 
 interface PaperAutoToastProps {
   controller: AppController;
+  hasBottomBar?: boolean;
 }
 
-export const PaperAutoToast: React.FC<PaperAutoToastProps> = ({ controller }) => {
+export const PaperAutoToast: React.FC<PaperAutoToastProps> = ({
+  controller,
+  hasBottomBar = false,
+}) => {
   const { state, actions } = controller;
   const notice = state.lastNotice;
 
@@ -20,7 +24,9 @@ export const PaperAutoToast: React.FC<PaperAutoToastProps> = ({ controller }) =>
 
   const bottomClass = state.activeDocId
     ? 'bottom-[74px] md:bottom-5'
-    : 'bottom-[76px] md:bottom-5';
+    : hasBottomBar
+      ? 'bottom-[80px] md:bottom-5'
+      : 'bottom-5';
 
   return (
     <div

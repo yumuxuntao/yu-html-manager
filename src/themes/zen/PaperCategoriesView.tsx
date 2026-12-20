@@ -433,7 +433,14 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
         </div>
       )}
 
-      <div className="flex-1 px-4 pt-4" style={{ paddingBottom: 'calc(88px + var(--hv-safe-bottom))' }}>
+      <div
+        className="flex-1 px-4 pt-4"
+        style={{
+          paddingBottom: batchMode
+            ? 'calc(84px + var(--hv-safe-bottom))'
+            : 'calc(28px + var(--hv-safe-bottom))',
+        }}
+      >
         {!hasAnyFolder ? (
           <div
             className="mt-6 flex flex-col items-center rounded-3xl border px-6 py-12 text-center"
@@ -675,7 +682,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
         )}
       </div>
 
-      {/* Multi-select bottom action bar (overlays z-30 bottom nav) */}
+      {/* Multi-select bottom action bar */}
       {batchMode && (
         <div
           data-no-swipe="true"

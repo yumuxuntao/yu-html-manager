@@ -4,9 +4,7 @@ import {
   ClipboardPaste,
   Database,
   FileUp,
-  Folder,
   FolderPlus,
-  List,
   Moon,
   Plus,
   Search,
@@ -43,14 +41,7 @@ function useIsDesktop(): boolean {
   return isDesktop;
 }
 
-const VIEW_META: Record<HomePrimaryView, { label: string; Icon: React.FC<{ className?: string }> }> = {
-  docs: { label: '全部 HTML', Icon: List },
-  folders: { label: '文件夹', Icon: Folder },
-};
-
 type PageFlipDir = 'from-right' | 'from-left';
-
-const FIXED_BOTTOM_TABS: HomePrimaryView[] = ['docs', 'folders'];
 
 export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const { state, actions } = controller;
@@ -768,44 +759,15 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
             </div>
           )}
 
-          <nav
-            aria-label="主导航"
-            className="fixed inset-x-0 bottom-0 z-30 flex items-stretch border-t"
-            style={{
-              backgroundColor: 'var(--zp-bg)',
-              borderColor: 'var(--zp-border)',
-              paddingBottom: 'var(--hv-safe-bottom)',
-              height: 'calc(64px + var(--hv-safe-bottom))',
-            }}
-          >
-            {FIXED_BOTTOM_TABS.map((id) => {
-              const { label, Icon } = VIEW_META[id];
-              const active =
-                hasCategoryDetail || Boolean(quickImportCategoryId)
-                  ? id === 'folders'
-                  : activeMobileView === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => handleSelectMobileView(id)}
-                  className="flex flex-1 flex-col items-center justify-center gap-1 transition-colors"
-                  style={{ color: active ? 'var(--zp-ink-primary)' : 'var(--zp-ink-tertiary)' }}
-                >
-                  <Icon className="h-[22px] w-[22px]" />
-                  <span className="text-[12px] font-medium">{label}</span>
-                </button>
-              );
-            })}
-          </nav>
-
           <PaperViewerOverlay controller={controller} />
         </>
       )}
 
       {/* Minimal dark capsule notice toast */}
-      <PaperAutoToast controller={controller} />
+      <PaperAutoToast
+        controller={controller}
+        hasBottomBar={!isDesktop && (libraryBatchMode || folderBatchMode || Boolean(quickImportCategoryId))}
+      />
     </div>
   );
 };

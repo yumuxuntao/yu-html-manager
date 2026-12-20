@@ -1391,7 +1391,15 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
       )}
 
       {/* Clean mobile list */}
-      <div className="flex-1" style={{ paddingBottom: 'calc(84px + var(--hv-safe-bottom))' }}>
+      <div
+        className="flex-1"
+        style={{
+          paddingBottom:
+            inQuickImport || batchMode
+              ? 'calc(84px + var(--hv-safe-bottom))'
+              : 'calc(24px + var(--hv-safe-bottom))',
+        }}
+      >
         {mobileGroups.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
             <p className="text-[17px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
