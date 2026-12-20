@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
@@ -23,24 +23,18 @@ import {
   X,
 } from 'lucide-react';
 import { INBOX_CATEGORY_ID, getAppDescriptor } from '../../core/binding/aiRegistry';
-import type { AppController, Category, HomePrimaryView, HtmlDocument } from '../../core/types';
+import type { AppController, Category, HtmlDocument } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useLongPress } from '../../shared/useLongPress';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
-import { ZenHomeSwitcherBar, type SwitcherPillAnim } from './ZenHomeSwitcherBar';
 import { ZEN_CATEGORY_SWATCHES, formatShortTime, groupDocumentsByTime, renderCategoryIcon } from './helpers';
 
 interface PaperLibraryViewProps {
   controller: AppController;
   variant: 'desktop-sidebar' | 'mobile-page';
   onVisibleDocIdsChange?: (ids: string[]) => void;
-  primaryView?: HomePrimaryView;
-  activeView?: HomePrimaryView;
-  foldersCount?: number;
-  onSelectView?: (view: HomePrimaryView) => void;
-  onSwapOrder?: () => void;
-  pillAnim?: SwitcherPillAnim | null;
-  swapSpinNonce?: number;
+  hideHomeHeader?: boolean;
+  enterBatchNonce?: number;
   onExitFolderDetail?: () => void;
   onBatchModeChange?: (active: boolean) => void;
   quickImportCategoryId?: string | null;
@@ -51,13 +45,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   controller,
   variant,
   onVisibleDocIdsChange,
-  primaryView = 'docs',
-  activeView = 'docs',
-  foldersCount = 0,
-  onSelectView,
-  onSwapOrder,
-  pillAnim = null,
-  swapSpinNonce = 0,
+  hideHomeHeader = false,
+  enterBatchNonce = 0,
   onExitFolderDetail,
   onBatchModeChange,
   quickImportCategoryId = null,
@@ -90,6 +79,16 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   const [quickImportBusy, setQuickImportBusy] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastEnterBatchNonceRef = useRef(enterBatchNonce);
+
+  useEffect(() => {
+    if (enterBatchNonce > lastEnterBatchNonceRef.current) {
+      lastEnterBatchNonceRef.current = enterBatchNonce;
+      if (!quickImportCategoryId) {
+        setBatchMode(true);
+      }
+    }
+  }, [enterBatchNonce, quickImportCategoryId]);
 
   const categoryMap = useMemo(
     () => new Map(state.categories.map((c) => [c.id, c])),
@@ -195,7 +194,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     }
   }, [quickImportCategoryId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onBatchModeChange?.(batchMode || inQuickImport);
     return () => {
       onBatchModeChange?.(false);
@@ -1112,211 +1111,242 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   }
 
   // ==================== MOBILE: Comfortable Native-Scale Single-Pane List ====================
+  const showOwnHeader = !hideHomeHeader || batchMode || inQuickImport || inFolderDetail;
+
   return (
-    <div className="flex min-h-[100dvh] flex-col" style={{ backgroundColor: 'var(--zp-bg)' }}>
-      <header
-        className="sticky top-0 z-20 border-b"
-        style={{
-          backgroundColor: 'var(--zp-bg)',
-          borderColor: 'var(--zp-border)',
-          paddingTop: 'var(--hv-safe-top)',
-        }}
-      >
-        {/* 56px mobile header — Quick Import / Edit Mode / Folder Detail / Home */}
-        {inQuickImport && quickImportCategory ? (
-          <div className="flex h-14 items-center justify-between gap-2 px-4">
-            <button
-              type="button"
-              disabled={quickImportBusy}
-              onClick={() => onFinishQuickImport?.()}
-              className="-ml-2 flex min-h-[44px] shrink-0 items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
-              style={{ color: 'var(--zp-ink-secondary)' }}
-            >
-              取消
-            </button>
-            <div className="min-w-0 flex-1 text-center">
-              <div
-                className="truncate text-[15.5px] font-semibold leading-tight"
-                style={{ color: 'var(--zp-ink-primary)' }}
-              >
-                导入到「{quickImportCategory.name}」
-              </div>
-              <div
-                className="mt-0.5 text-[12px] tabular-nums"
-                style={{ color: 'var(--zp-ink-secondary)' }}
-              >
-                已选 {quickImportSelectedIds.size} 篇
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={importableDocIds.length === 0 || quickImportBusy}
-              onClick={toggleSelectAllImportable}
-              className="-mr-2 flex min-h-[44px] shrink-0 items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
-              style={{ color: 'var(--zp-ink-primary)' }}
-            >
-              {allImportableSelected ? '取消全选' : '全选'}
-            </button>
-          </div>
-        ) : batchMode ? (
-          <div className="flex h-14 items-center justify-between gap-2 px-4">
-            <button
-              type="button"
-              onClick={exitBatchMode}
-              className="-ml-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70"
-              style={{ color: 'var(--zp-ink-secondary)' }}
-            >
-              取消
-            </button>
-            <span
-              className="text-[16px] font-semibold tabular-nums"
-              style={{ color: 'var(--zp-ink-primary)' }}
-            >
-              已选 {selectedIds.size} 项
-            </span>
-            <button
-              type="button"
-              disabled={visibleDocIds.length === 0}
-              onClick={toggleSelectAllVisible}
-              className="-mr-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
-              style={{ color: 'var(--zp-ink-primary)' }}
-            >
-              {allVisibleSelected ? '取消全选' : '全选'}
-            </button>
-          </div>
-        ) : inFolderDetail ? (
-          <div className="flex h-14 items-center justify-between gap-2 px-3">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+    <div
+      className={`flex flex-col ${showOwnHeader ? 'min-h-[100dvh]' : 'flex-1'}`}
+      style={{ backgroundColor: 'var(--zp-bg)' }}
+    >
+      {showOwnHeader ? (
+        <header
+          className="sticky top-0 z-20 border-b"
+          style={{
+            backgroundColor: 'var(--zp-bg)',
+            borderColor: 'var(--zp-border)',
+            paddingTop: 'var(--hv-safe-top)',
+          }}
+        >
+          {/* 56px mobile header — Quick Import / Edit Mode / Folder Detail / Standalone Home */}
+          {inQuickImport && quickImportCategory ? (
+            <div className="flex h-14 items-center justify-between gap-2 px-4">
               <button
                 type="button"
-                aria-label="返回文件夹总览"
-                onClick={() => {
-                  if (onExitFolderDetail) {
-                    onExitFolderDetail();
-                  } else {
-                    actions.setSelectedCategoryId(null);
-                    actions.setSelectedAppId(null);
-                    actions.setOnlyStarred(false);
-                  }
-                }}
-                className="zp-ghost flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
-                style={{ color: 'var(--zp-ink-primary)' }}
+                disabled={quickImportBusy}
+                onClick={() => onFinishQuickImport?.()}
+                className="-ml-2 flex min-h-[44px] shrink-0 items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+                style={{ color: 'var(--zp-ink-secondary)' }}
               >
-                <ChevronLeft className="h-6 w-6" />
+                取消
               </button>
-              {activeCategory && (
-                <span
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
-                  style={{
-                    backgroundColor: activeCategory.isSystem
-                      ? 'var(--zp-surface-subtle)'
-                      : `${activeCategory.color}1A`,
-                  }}
-                >
-                  {renderCategoryIcon(
-                    activeCategory.icon || 'folder',
-                    'h-[18px] w-[18px]',
-                    activeCategory.isSystem ? 'var(--zp-ink-secondary)' : activeCategory.color
-                  )}
-                </span>
-              )}
-              <div className="min-w-0 flex-1 pl-0.5">
-                <h1
-                  className="truncate text-[17.5px] font-bold tracking-tight"
+              <div className="min-w-0 flex-1 text-center">
+                <div
+                  className="truncate text-[15.5px] font-semibold leading-tight"
                   style={{ color: 'var(--zp-ink-primary)' }}
                 >
-                  {activeFolderTitle}
-                </h1>
+                  导入到「{quickImportCategory.name}」
+                </div>
+                <div
+                  className="mt-0.5 text-[12px] tabular-nums"
+                  style={{ color: 'var(--zp-ink-secondary)' }}
+                >
+                  已选 {quickImportSelectedIds.size} 篇
+                </div>
               </div>
-              <span
-                className="shrink-0 pr-1 text-[13px] tabular-nums"
-                style={{ color: 'var(--zp-ink-tertiary)' }}
-              >
-                {state.filteredDocuments.length} 篇
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
-                onClick={() => void handleQuickClipboardImport()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
-                style={{
-                  borderColor: 'var(--zp-border-strong)',
-                  backgroundColor: 'var(--zp-surface-subtle)',
-                  color: 'var(--zp-ink-primary)',
-                }}
-              >
-                <ClipboardPaste className="h-4 w-4" />
-                粘贴
-              </button>
-              <button
-                type="button"
-                aria-label="导入 HTML"
-                onClick={() => actions.setSimulatorOpen(true)}
-                className="zp-ghost -mr-1 flex h-11 w-11 items-center justify-center rounded-xl"
+                disabled={importableDocIds.length === 0 || quickImportBusy}
+                onClick={toggleSelectAllImportable}
+                className="-mr-2 flex min-h-[44px] shrink-0 items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
                 style={{ color: 'var(--zp-ink-primary)' }}
               >
-                <Plus className="h-[22px] w-[22px]" />
+                {allImportableSelected ? '取消全选' : '全选'}
               </button>
             </div>
-          </div>
-        ) : (
-          <div className="flex h-14 items-center justify-between gap-2 px-4">
-            <h1 className="text-[20px] font-bold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
-              Yu's HTML
-            </h1>
-            <div className="flex items-center gap-1">
+          ) : batchMode ? (
+            <div className="flex h-14 items-center justify-between gap-2 px-4">
               <button
                 type="button"
-                onClick={() => void handleQuickClipboardImport()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
-                style={{
-                  borderColor: 'var(--zp-border-strong)',
-                  backgroundColor: 'var(--zp-surface-subtle)',
-                  color: 'var(--zp-ink-primary)',
-                }}
-              >
-                <ClipboardPaste className="h-4 w-4" />
-                粘贴
-              </button>
-              <button
-                type="button"
-                aria-label="导入 HTML"
-                onClick={() => actions.setSimulatorOpen(true)}
-                className="zp-ghost flex h-11 w-11 items-center justify-center rounded-xl"
-                style={{ color: 'var(--zp-ink-primary)' }}
-              >
-                <Plus className="h-[22px] w-[22px]" />
-              </button>
-              <button
-                type="button"
-                aria-label="更多设置"
-                onClick={() => setMoreOpen((v) => !v)}
-                className="zp-ghost -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
+                onClick={exitBatchMode}
+                className="-ml-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
-                <Settings className="h-[21px] w-[21px]" />
+                取消
+              </button>
+              <span
+                className="text-[16px] font-semibold tabular-nums"
+                style={{ color: 'var(--zp-ink-primary)' }}
+              >
+                已选 {selectedIds.size} 项
+              </span>
+              <button
+                type="button"
+                disabled={visibleDocIds.length === 0}
+                onClick={toggleSelectAllVisible}
+                className="-mr-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+                style={{ color: 'var(--zp-ink-primary)' }}
+              >
+                {allVisibleSelected ? '取消全选' : '全选'}
               </button>
             </div>
+          ) : inFolderDetail ? (
+            <div className="flex h-14 items-center justify-between gap-2 px-3">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="返回文件夹总览"
+                  onClick={() => {
+                    if (onExitFolderDetail) {
+                      onExitFolderDetail();
+                    } else {
+                      actions.setSelectedCategoryId(null);
+                      actions.setSelectedAppId(null);
+                      actions.setOnlyStarred(false);
+                    }
+                  }}
+                  className="zp-ghost flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                  style={{ color: 'var(--zp-ink-primary)' }}
+                >
+                  <ChevronLeft className="h-6 w-6" />
+                </button>
+                {activeCategory && (
+                  <span
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+                    style={{
+                      backgroundColor: activeCategory.isSystem
+                        ? 'var(--zp-surface-subtle)'
+                        : `${activeCategory.color}1A`,
+                    }}
+                  >
+                    {renderCategoryIcon(
+                      activeCategory.icon || 'folder',
+                      'h-[18px] w-[18px]',
+                      activeCategory.isSystem ? 'var(--zp-ink-secondary)' : activeCategory.color
+                    )}
+                  </span>
+                )}
+                <div className="min-w-0 flex-1 pl-0.5">
+                  <h1
+                    className="truncate text-[17.5px] font-bold tracking-tight"
+                    style={{ color: 'var(--zp-ink-primary)' }}
+                  >
+                    {activeFolderTitle}
+                  </h1>
+                </div>
+                <span
+                  className="shrink-0 pr-1 text-[13px] tabular-nums"
+                  style={{ color: 'var(--zp-ink-tertiary)' }}
+                >
+                  {state.filteredDocuments.length} 篇
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void handleQuickClipboardImport()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+                  style={{
+                    borderColor: 'var(--zp-border-strong)',
+                    backgroundColor: 'var(--zp-surface-subtle)',
+                    color: 'var(--zp-ink-primary)',
+                  }}
+                >
+                  <ClipboardPaste className="h-4 w-4" />
+                  粘贴
+                </button>
+                <button
+                  type="button"
+                  aria-label="导入 HTML"
+                  onClick={() => actions.setSimulatorOpen(true)}
+                  className="zp-ghost -mr-1 flex h-11 w-11 items-center justify-center rounded-xl"
+                  style={{ color: 'var(--zp-ink-primary)' }}
+                >
+                  <Plus className="h-[22px] w-[22px]" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex h-14 items-center justify-between gap-2 px-4">
+              <h1 className="text-[20px] font-bold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
+                Yu's HTML
+              </h1>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void handleQuickClipboardImport()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+                  style={{
+                    borderColor: 'var(--zp-border-strong)',
+                    backgroundColor: 'var(--zp-surface-subtle)',
+                    color: 'var(--zp-ink-primary)',
+                  }}
+                >
+                  <ClipboardPaste className="h-4 w-4" />
+                  粘贴
+                </button>
+                <button
+                  type="button"
+                  aria-label="导入 HTML"
+                  onClick={() => actions.setSimulatorOpen(true)}
+                  className="zp-ghost flex h-11 w-11 items-center justify-center rounded-xl"
+                  style={{ color: 'var(--zp-ink-primary)' }}
+                >
+                  <Plus className="h-[22px] w-[22px]" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="更多设置"
+                  onClick={() => setMoreOpen((v) => !v)}
+                  className="zp-ghost -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
+                  style={{ color: 'var(--zp-ink-secondary)' }}
+                >
+                  <Settings className="h-[21px] w-[21px]" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* 44px mobile search input */}
+          <div className="px-4 pb-3">
+            <div
+              className="flex h-11 items-center gap-2.5 rounded-xl px-3.5"
+              style={{ backgroundColor: 'var(--zp-surface-subtle)' }}
+            >
+              <Search className="h-[18px] w-[18px] shrink-0" style={{ color: 'var(--zp-ink-tertiary)' }} />
+              <input
+                type="search"
+                value={state.searchQuery}
+                onChange={(e) => actions.setSearchQuery(e.target.value)}
+                placeholder={
+                  inQuickImport
+                    ? '搜索要导入的 HTML…'
+                    : inFolderDetail
+                      ? `在「${activeFolderTitle}」中搜索…`
+                      : '搜索标题或正文…'
+                }
+                className="min-w-0 flex-1 bg-transparent text-[15px] outline-none"
+                style={{ color: 'var(--zp-ink-primary)' }}
+              />
+              {state.searchQuery && (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => actions.setSearchQuery('')}
+                  className="flex h-8 w-8 items-center justify-center rounded-full"
+                  style={{ color: 'var(--zp-ink-tertiary)' }}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
           </div>
-        )}
-
-        {/* Home top switcher bar (Docs <-> Folders + Swap order) */}
-        {!batchMode && !inQuickImport && !inFolderDetail && onSelectView && onSwapOrder && (
-          <ZenHomeSwitcherBar
-            primaryView={primaryView}
-            activeView={activeView}
-            docsCount={state.documents.length}
-            foldersCount={foldersCount}
-            onSelectView={onSelectView}
-            onSwapOrder={onSwapOrder}
-            pillAnim={pillAnim}
-            swapSpinNonce={swapSpinNonce}
-          />
-        )}
-
-        {/* 44px mobile search input */}
-        <div className="px-4 pb-3">
+        </header>
+      ) : (
+        /* Search bar moves with the document list content while steady home header stays anchored above */
+        <div
+          className="border-b px-4 py-2.5"
+          style={{ backgroundColor: 'var(--zp-bg)', borderColor: 'var(--zp-border)' }}
+        >
           <div
             className="flex h-11 items-center gap-2.5 rounded-xl px-3.5"
             style={{ backgroundColor: 'var(--zp-surface-subtle)' }}
@@ -1326,13 +1356,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               type="search"
               value={state.searchQuery}
               onChange={(e) => actions.setSearchQuery(e.target.value)}
-              placeholder={
-                inQuickImport
-                  ? '搜索要导入的 HTML…'
-                  : inFolderDetail
-                    ? `在「${activeFolderTitle}」中搜索…`
-                    : '搜索标题或正文…'
-              }
+              placeholder="搜索标题或正文…"
               className="min-w-0 flex-1 bg-transparent text-[15px] outline-none"
               style={{ color: 'var(--zp-ink-primary)' }}
             />
@@ -1349,8 +1373,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             )}
           </div>
         </div>
-
-      </header>
+      )}
 
       {/* Clean mobile list */}
       <div className="flex-1" style={{ paddingBottom: 'calc(84px + var(--hv-safe-bottom))' }}>

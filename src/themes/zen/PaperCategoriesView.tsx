@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   FolderInput,
@@ -11,21 +11,15 @@ import {
   X,
 } from 'lucide-react';
 import { INBOX_CATEGORY_ID } from '../../core/binding/aiRegistry';
-import type { AppController, Category, HomePrimaryView } from '../../core/types';
+import type { AppController, Category } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useLongPress } from '../../shared/useLongPress';
-import { ZenHomeSwitcherBar, type SwitcherPillAnim } from './ZenHomeSwitcherBar';
 import { ZEN_CATEGORY_SWATCHES, ZEN_ICON_KEYS, formatShortTime, renderCategoryIcon } from './helpers';
 
 interface PaperCategoriesViewProps {
   controller: AppController;
-  primaryView: HomePrimaryView;
-  activeView: HomePrimaryView;
-  foldersCount: number;
-  onSelectView: (view: HomePrimaryView) => void;
-  onSwapOrder: () => void;
-  pillAnim?: SwitcherPillAnim | null;
-  swapSpinNonce?: number;
+  hideHomeHeader?: boolean;
+  createFolderNonce?: number;
   onOpenCategoryInLibrary: (categoryId: string) => void;
   onStartQuickImport: (categoryId: string) => void;
   onBatchModeChange?: (active: boolean) => void;
@@ -33,13 +27,8 @@ interface PaperCategoriesViewProps {
 
 export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   controller,
-  primaryView,
-  activeView,
-  foldersCount,
-  onSelectView,
-  onSwapOrder,
-  pillAnim = null,
-  swapSpinNonce = 0,
+  hideHomeHeader = false,
+  createFolderNonce = 0,
   onOpenCategoryInLibrary,
   onStartQuickImport,
   onBatchModeChange,
@@ -65,7 +54,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
     setBatchBusy(false);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onBatchModeChange?.(batchMode);
     return () => {
       onBatchModeChange?.(false);
@@ -222,13 +211,21 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   const inboxStats = inboxCategory ? folderStats.get(inboxCategory.id) : undefined;
   const hasAnyFolder = customCategories.length > 0 || Boolean(inboxStats && inboxStats.count > 0);
 
-  const openCreate = () => {
+  const openCreate = useCallback(() => {
     setEditorMode('create');
     setEditingCat(null);
     setNameDraft('');
     setColorDraft(ZEN_CATEGORY_SWATCHES[customCategories.length % ZEN_CATEGORY_SWATCHES.length]);
     setIconDraft('folder');
-  };
+  }, [customCategories.length]);
+
+  const lastCreateNonceRef = useRef(createFolderNonce);
+  useEffect(() => {
+    if (createFolderNonce > lastCreateNonceRef.current) {
+      lastCreateNonceRef.current = createFolderNonce;
+      openCreate();
+    }
+  }, [createFolderNonce, openCreate]);
 
   const openEdit = (cat: Category) => {
     setEditorMode('edit');
@@ -254,45 +251,50 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
     setEditingCat(null);
   };
 
+  const showOwnHeader = !hideHomeHeader || batchMode;
+
   return (
-    <div className="flex min-h-[100dvh] flex-col" style={{ backgroundColor: 'var(--zp-bg)' }}>
-      <header
-        className="sticky top-0 z-20 border-b"
-        style={{
-          backgroundColor: 'var(--zp-bg)',
-          borderColor: 'var(--zp-border)',
-          paddingTop: 'var(--hv-safe-top)',
-        }}
-      >
-        {batchMode ? (
-          <div className="flex h-14 items-center justify-between gap-2 px-4">
-            <button
-              type="button"
-              disabled={batchBusy}
-              onClick={exitBatchMode}
-              className="-ml-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
-              style={{ color: 'var(--zp-ink-secondary)' }}
-            >
-              取消
-            </button>
-            <span
-              className="text-[16px] font-semibold tabular-nums"
-              style={{ color: 'var(--zp-ink-primary)' }}
-            >
-              已选 {selectedIds.size} 个文件夹
-            </span>
-            <button
-              type="button"
-              disabled={customCatIds.length === 0 || batchBusy}
-              onClick={toggleSelectAll}
-              className="-mr-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
-              style={{ color: 'var(--zp-ink-primary)' }}
-            >
-              {allSelected ? '取消全选' : '全选'}
-            </button>
-          </div>
-        ) : (
-          <>
+    <div
+      className={`flex flex-col ${showOwnHeader ? 'min-h-[100dvh]' : 'flex-1'}`}
+      style={{ backgroundColor: 'var(--zp-bg)' }}
+    >
+      {showOwnHeader && (
+        <header
+          className="sticky top-0 z-20 border-b"
+          style={{
+            backgroundColor: 'var(--zp-bg)',
+            borderColor: 'var(--zp-border)',
+            paddingTop: 'var(--hv-safe-top)',
+          }}
+        >
+          {batchMode ? (
+            <div className="flex h-14 items-center justify-between gap-2 px-4">
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={exitBatchMode}
+                className="-ml-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+                style={{ color: 'var(--zp-ink-secondary)' }}
+              >
+                取消
+              </button>
+              <span
+                className="text-[16px] font-semibold tabular-nums"
+                style={{ color: 'var(--zp-ink-primary)' }}
+              >
+                已选 {selectedIds.size} 个文件夹
+              </span>
+              <button
+                type="button"
+                disabled={customCatIds.length === 0 || batchBusy}
+                onClick={toggleSelectAll}
+                className="-mr-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+                style={{ color: 'var(--zp-ink-primary)' }}
+              >
+                {allSelected ? '取消全选' : '全选'}
+              </button>
+            </div>
+          ) : (
             <div className="flex h-14 items-center justify-between gap-2 px-4">
               <h1 className="text-[20px] font-bold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
                 Yu's HTML
@@ -322,20 +324,9 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                 </button>
               </div>
             </div>
-
-            <ZenHomeSwitcherBar
-              primaryView={primaryView}
-              activeView={activeView}
-              docsCount={state.documents.length}
-              foldersCount={foldersCount}
-              onSelectView={onSelectView}
-              onSwapOrder={onSwapOrder}
-              pillAnim={pillAnim}
-              swapSpinNonce={swapSpinNonce}
-            />
-          </>
-        )}
-      </header>
+          )}
+        </header>
+      )}
 
       <div className="flex-1 px-4 pt-4" style={{ paddingBottom: 'calc(88px + var(--hv-safe-bottom))' }}>
         {!hasAnyFolder ? (

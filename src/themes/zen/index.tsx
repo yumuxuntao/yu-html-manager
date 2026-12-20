@@ -1,5 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Folder, List, Plus, Search, Settings, X } from 'lucide-react';
+import {
+  CheckSquare,
+  ClipboardPaste,
+  Database,
+  FileUp,
+  Folder,
+  FolderPlus,
+  List,
+  Moon,
+  Plus,
+  Search,
+  Settings,
+  Sun,
+  X,
+} from 'lucide-react';
 import { INBOX_CATEGORY_ID } from '../../core/binding/aiRegistry';
 import type { HomePrimaryView, SchemeViewProps } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
@@ -8,7 +22,7 @@ import { PaperAutoToast } from './PaperAutoToast';
 import { PaperCategoriesView } from './PaperCategoriesView';
 import { PaperLibraryView } from './PaperLibraryView';
 import { PaperViewerOverlay } from './PaperViewerOverlay';
-import type { SwitcherPillAnim } from './ZenHomeSwitcherBar';
+import { ZenHomeSwitcherBar } from './ZenHomeSwitcherBar';
 import './zen.css';
 
 function useIsDesktop(): boolean {
@@ -47,8 +61,10 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const [folderBatchMode, setFolderBatchMode] = useState(false);
   const [quickImportCategoryId, setQuickImportCategoryId] = useState<string | null>(null);
   const [pageAnim, setPageAnim] = useState<{ dir: PageFlipDir; nonce: number } | null>(null);
-  const [pillAnim, setPillAnim] = useState<SwitcherPillAnim | null>(null);
   const [swapSpinNonce, setSwapSpinNonce] = useState(0);
+  const [createFolderNonce, setCreateFolderNonce] = useState(0);
+  const [enterBatchNonce, setEnterBatchNonce] = useState(0);
+  const [homeMoreOpen, setHomeMoreOpen] = useState(false);
   const [dragOffsetX, setDragOffsetX] = useState(0);
   const [isRebounding, setIsRebounding] = useState(false);
   const didAutoSelectRef = useRef(false);
@@ -56,10 +72,10 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const userNavigatedRef = useRef(false);
   const folderReturnViewRef = useRef<HomePrimaryView>('folders');
   const animTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pillTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const swapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const swapSpinCounterRef = useRef(0);
   const reboundTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const homeFileInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const visibleDocIdsRef = useRef<string[]>([]);
 
@@ -67,22 +83,14 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     state.selectedCategoryId || state.onlyStarred || state.selectedAppId
   );
 
+  useBackHandler(!isDesktop && homeMoreOpen, () => setHomeMoreOpen(false), BACK_PRIORITY.SHEET);
+
   useEffect(() => {
     return () => {
       if (animTimerRef.current) clearTimeout(animTimerRef.current);
-      if (pillTimerRef.current) clearTimeout(pillTimerRef.current);
       if (swapTimerRef.current) clearTimeout(swapTimerRef.current);
       if (reboundTimerRef.current) clearTimeout(reboundTimerRef.current);
     };
-  }, []);
-
-  const triggerPillSlide = useCallback((dir: 'to-right' | 'to-left') => {
-    setPillAnim((prev) => ({ dir, nonce: (prev?.nonce ?? 0) + 1 }));
-    if (pillTimerRef.current) clearTimeout(pillTimerRef.current);
-    pillTimerRef.current = setTimeout(() => {
-      setPillAnim(null);
-      pillTimerRef.current = null;
-    }, 260);
   }, []);
 
   const triggerSwapSpin = useCallback(() => {
@@ -94,6 +102,13 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       swapTimerRef.current = null;
     }, 280);
   }, []);
+
+  const handleHomeClipboardImport = useCallback(async () => {
+    const res = await actions.importFromClipboard();
+    if (res !== 'imported' && res !== 'fetch-failed') {
+      actions.setSimulatorOpen(true);
+    }
+  }, [actions]);
 
   const triggerPageFlip = useCallback((dir: PageFlipDir) => {
     if (reboundTimerRef.current) {
@@ -143,9 +158,6 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
         primaryView === 'docs' ? ['docs', 'folders'] : ['folders', 'docs'];
       const fromIdx = ordered.indexOf(activeMobileView);
       const toIdx = ordered.indexOf(view);
-      if (!leavingSubView && view !== activeMobileView) {
-        triggerPillSlide(toIdx > fromIdx ? 'to-right' : 'to-left');
-      }
       if (explicitDir) {
         triggerPageFlip(explicitDir);
       } else if (leavingSubView) {
@@ -164,7 +176,6 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       state.selectedAppId,
       state.selectedCategoryId,
       triggerPageFlip,
-      triggerPillSlide,
     ]
   );
 
@@ -185,15 +196,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       actions.setSearchQuery('');
     }
     triggerSwapSpin();
-    if (!leavingSubView && activeMobileView === nextPrimary) {
-      // User was on slot 1 (right) and swapped it to slot 0 (left) — animate pill sliding left
-      triggerPillSlide('to-left');
-    } else {
-      if (pillTimerRef.current) {
-        clearTimeout(pillTimerRef.current);
-        pillTimerRef.current = null;
-      }
-      setPillAnim(null);
+    if (leavingSubView || activeMobileView !== nextPrimary) {
       triggerPageFlip('from-right');
     }
     setActiveMobileView(nextPrimary);
@@ -207,7 +210,6 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     state.selectedAppId,
     state.selectedCategoryId,
     triggerPageFlip,
-    triggerPillSlide,
     triggerSwapSpin,
   ]);
 
@@ -275,7 +277,6 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   useBackHandler(
     !isDesktop && !quickImportCategoryId && !hasCategoryDetail && activeMobileView !== primaryView,
     () => {
-      triggerPillSlide('to-left');
       triggerPageFlip('from-left');
       setActiveMobileView(primaryView);
     },
@@ -288,6 +289,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     !quickImportCategoryId &&
     !libraryBatchMode &&
     !folderBatchMode &&
+    !homeMoreOpen &&
     !state.activeDocId &&
     !state.simulatorOpen &&
     !state.backupModalOpen &&
@@ -534,9 +536,104 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       ) : (
         /* ==================== MOBILE: Clean Single-Pane Orca Layout ==================== */
         <>
-          <main className="zp-page-stage flex-1" {...swipeHandlers}>
+          <input
+            ref={homeFileInputRef}
+            type="file"
+            multiple
+            accept=".html,.htm,.xhtml,.mhtml,.mht,.svg,text/html,text/plain"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void actions.importLocalFiles(e.target.files);
+                e.target.value = '';
+              }
+            }}
+          />
+
+          {/* Steady mobile home header — stays completely anchored while only content below flips */}
+          {!hasCategoryDetail && !quickImportCategoryId && !libraryBatchMode && !folderBatchMode && (
+            <header
+              className="sticky top-0 z-20 border-b"
+              style={{
+                backgroundColor: 'var(--zp-bg)',
+                borderColor: 'var(--zp-border)',
+                paddingTop: 'var(--hv-safe-top)',
+              }}
+            >
+              <div className="flex h-14 items-center justify-between gap-2 px-4">
+                <h1 className="text-[20px] font-bold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
+                  Yu's HTML
+                </h1>
+                <div className="flex items-center gap-1">
+                  <div key={activeMobileView} className="zp-action-swap flex items-center gap-1">
+                    {activeMobileView === 'docs' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleHomeClipboardImport()}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+                          style={{
+                            borderColor: 'var(--zp-border-strong)',
+                            backgroundColor: 'var(--zp-surface-subtle)',
+                            color: 'var(--zp-ink-primary)',
+                          }}
+                        >
+                          <ClipboardPaste className="h-4 w-4" />
+                          粘贴
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="导入 HTML"
+                          onClick={() => actions.setSimulatorOpen(true)}
+                          className="zp-ghost flex h-11 w-11 items-center justify-center rounded-xl"
+                          style={{ color: 'var(--zp-ink-primary)' }}
+                        >
+                          <Plus className="h-[22px] w-[22px]" />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setCreateFolderNonce((n) => n + 1)}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+                        style={{
+                          borderColor: 'var(--zp-border-strong)',
+                          backgroundColor: 'var(--zp-surface-subtle)',
+                          color: 'var(--zp-ink-primary)',
+                        }}
+                      >
+                        <FolderPlus className="h-4 w-4" />
+                        新建文件夹
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="更多设置"
+                    onClick={() => setHomeMoreOpen(true)}
+                    className="zp-ghost -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
+                    style={{ color: 'var(--zp-ink-secondary)' }}
+                  >
+                    <Settings className="h-[21px] w-[21px]" />
+                  </button>
+                </div>
+              </div>
+
+              <ZenHomeSwitcherBar
+                primaryView={primaryView}
+                activeView={activeMobileView}
+                docsCount={state.documents.length}
+                foldersCount={foldersCount}
+                onSelectView={handleSelectMobileView}
+                onSwapOrder={handleSwapHomeOrder}
+                swapSpinNonce={swapSpinNonce}
+              />
+            </header>
+          )}
+
+          <main className="zp-page-stage flex flex-1 flex-col" {...swipeHandlers}>
             <div
-              className={`min-h-[100dvh] ${pageAnimClass}`}
+              className={`flex flex-1 flex-col ${pageAnimClass}`}
               style={pageDragStyle}
               onAnimationEnd={(e) => {
                 if (e.target === e.currentTarget) {
@@ -552,13 +649,8 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                 <PaperLibraryView
                   controller={controller}
                   variant="mobile-page"
-                  primaryView={primaryView}
-                  activeView={activeMobileView}
-                  foldersCount={foldersCount}
-                  onSelectView={handleSelectMobileView}
-                  onSwapOrder={handleSwapHomeOrder}
-                  pillAnim={pillAnim}
-                  swapSpinNonce={swapSpinNonce}
+                  hideHomeHeader
+                  enterBatchNonce={enterBatchNonce}
                   onExitFolderDetail={handleExitFolderDetail}
                   onBatchModeChange={setLibraryBatchMode}
                   quickImportCategoryId={quickImportCategoryId}
@@ -567,13 +659,8 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
               ) : (
                 <PaperCategoriesView
                   controller={controller}
-                  primaryView={primaryView}
-                  activeView={activeMobileView}
-                  foldersCount={foldersCount}
-                  onSelectView={handleSelectMobileView}
-                  onSwapOrder={handleSwapHomeOrder}
-                  pillAnim={pillAnim}
-                  swapSpinNonce={swapSpinNonce}
+                  hideHomeHeader
+                  createFolderNonce={createFolderNonce}
                   onOpenCategoryInLibrary={handleOpenCategory}
                   onStartQuickImport={handleStartQuickImport}
                   onBatchModeChange={setFolderBatchMode}
@@ -581,6 +668,105 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
               )}
             </div>
           </main>
+
+          {/* Unified mobile "More" action sheet anchored to steady Settings button */}
+          {homeMoreOpen && (
+            <div
+              data-no-swipe="true"
+              className="fixed inset-0 z-[65] flex items-end justify-center zp-anim-fade"
+              style={{ backgroundColor: 'var(--zp-scrim)' }}
+              onClick={() => setHomeMoreOpen(false)}
+            >
+              <div
+                className="max-h-[85dvh] w-full overflow-y-auto rounded-t-3xl border-t px-4 pt-2.5 zp-float zp-anim-sheet no-scrollbar"
+                style={{
+                  backgroundColor: 'var(--zp-surface-elevated)',
+                  borderColor: 'var(--zp-border)',
+                  paddingBottom: 'calc(18px + var(--hv-safe-bottom))',
+                }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="mx-auto mb-3 h-1.5 w-11 rounded-full opacity-20" style={{ backgroundColor: 'var(--zp-ink-primary)' }} />
+                <div className="mb-1.5 border-b px-2 pb-3 text-[17.5px] font-semibold" style={{ borderColor: 'var(--zp-border)', color: 'var(--zp-ink-primary)' }}>
+                  更多
+                </div>
+                <div className="space-y-0.5 py-1">
+                  {activeMobileView === 'docs' && state.documents.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHomeMoreOpen(false);
+                        setEnterBatchNonce((n) => n + 1);
+                      }}
+                      className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                    >
+                      <CheckSquare className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                      批量整理
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHomeMoreOpen(false);
+                      void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light');
+                    }}
+                    className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                  >
+                    {state.settings.colorMode === 'light' ? (
+                      <Moon className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                    ) : (
+                      <Sun className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                    )}
+                    {state.settings.colorMode === 'light' ? '深色模式' : '浅色模式'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHomeMoreOpen(false);
+                      homeFileInputRef.current?.click();
+                    }}
+                    className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                  >
+                    <FileUp className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                    导入本地文件
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHomeMoreOpen(false);
+                      actions.setBackupModalOpen(true);
+                    }}
+                    className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                  >
+                    <Database className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                    备份与恢复
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHomeMoreOpen(false);
+                      actions.setGuideModalOpen(true);
+                    }}
+                    className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                  >
+                    <Settings className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                    界面与设置
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHomeMoreOpen(false)}
+                  className="mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80"
+                  style={{
+                    backgroundColor: 'var(--zp-surface-subtle)',
+                    color: 'var(--zp-ink-secondary)',
+                  }}
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          )}
 
           <nav
             aria-label="主导航"
