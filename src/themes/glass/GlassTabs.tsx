@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  ChevronLeft,
   FolderInput,
   MoreHorizontal,
   Plus,
@@ -26,9 +27,14 @@ import { SemanticCover, StackedPreview } from './SemanticCover';
 interface GalleryTabProps {
   controller: AppController;
   onOpenMenu: () => void;
+  onExitCategoryFilter?: () => void;
 }
 
-export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }) => {
+export const GalleryTab: React.FC<GalleryTabProps> = ({
+  controller,
+  onOpenMenu,
+  onExitCategoryFilter,
+}) => {
   const { state, actions } = controller;
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -196,11 +202,35 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
           </>
         ) : (
           <>
-            <div className="flex items-baseline gap-2">
-              <h1 className="text-[20px] font-bold tracking-tight">Yu's HTML</h1>
-              <span className="text-[13.5px] tabular-nums" style={{ color: 'var(--sg-text-muted)' }}>
-                {state.documents.length}
-              </span>
+            <div className="flex min-w-0 items-center gap-1.5">
+              {(state.selectedCategoryId || state.selectedAppId || state.onlyStarred) &&
+                onExitCategoryFilter && (
+                  <button
+                    type="button"
+                    aria-label="返回分类"
+                    onClick={onExitCategoryFilter}
+                    className="-ml-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                    style={{ color: 'var(--sg-text)' }}
+                  >
+                    <ChevronLeft className="h-5 w-5" />
+                  </button>
+                )}
+              <div className="flex min-w-0 items-baseline gap-2">
+                <h1 className="truncate text-[20px] font-bold tracking-tight">
+                  {state.selectedCategoryId
+                    ? state.categories.find((c) => c.id === state.selectedCategoryId)?.name ?? "Yu's HTML"
+                    : state.onlyStarred
+                      ? '星标'
+                      : activeApp
+                        ? activeApp.name
+                        : "Yu's HTML"}
+                </h1>
+                <span className="shrink-0 text-[13.5px] tabular-nums" style={{ color: 'var(--sg-text-muted)' }}>
+                  {state.selectedCategoryId || state.selectedAppId || state.onlyStarred
+                    ? docs.length
+                    : state.documents.length}
+                </span>
+              </div>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -723,6 +753,8 @@ export const SpacesTab: React.FC<SpacesTabProps> = ({ controller, onJumpToGaller
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
+                  actions.setOnlyStarred(false);
+                  actions.setSelectedAppId(null);
                   actions.setSelectedCategoryId(cat.id);
                   onJumpToGallery();
                 }

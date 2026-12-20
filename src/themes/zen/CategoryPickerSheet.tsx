@@ -69,6 +69,7 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
 
   return (
     <div
+      data-no-swipe="true"
       className="fixed inset-0 z-[70] flex items-end justify-center md:items-center md:p-4 zp-anim-fade"
       style={{ backgroundColor: 'var(--zp-scrim)' }}
       onClick={onClose}

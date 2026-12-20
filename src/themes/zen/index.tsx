@@ -1,14 +1,14 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Folder, List, Plus, Search, Settings, X } from 'lucide-react';
-import type { SchemeViewProps } from '../../core/types';
+import { INBOX_CATEGORY_ID } from '../../core/binding/aiRegistry';
+import type { HomePrimaryView, SchemeViewProps } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
+import { useHorizontalSwipe } from '../../shared/useHorizontalSwipe';
 import { PaperAutoToast } from './PaperAutoToast';
 import { PaperCategoriesView } from './PaperCategoriesView';
 import { PaperLibraryView } from './PaperLibraryView';
 import { PaperViewerOverlay } from './PaperViewerOverlay';
 import './zen.css';
-
-type MobileTab = 'library' | 'categories';
 
 function useIsDesktop(): boolean {
   const [isDesktop, setIsDesktop] = useState<boolean>(() => {
@@ -28,28 +28,129 @@ function useIsDesktop(): boolean {
   return isDesktop;
 }
 
-const MOBILE_TABS: Array<{ id: MobileTab; label: string; Icon: React.FC<{ className?: string }> }> = [
-  { id: 'library', label: '文库', Icon: List },
-  { id: 'categories', label: '分类', Icon: Folder },
-];
+const VIEW_META: Record<HomePrimaryView, { label: string; Icon: React.FC<{ className?: string }> }> = {
+  docs: { label: '全部 HTML', Icon: List },
+  folders: { label: '文件夹', Icon: Folder },
+};
 
 export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const { state, actions } = controller;
   const isDesktop = useIsDesktop();
-  const [mobileTab, setMobileTab] = useState<MobileTab>('library');
+  const primaryView: HomePrimaryView = state.settings.homePrimaryView ?? 'docs';
+  const [activeMobileView, setActiveMobileView] = useState<HomePrimaryView>(primaryView);
+  const [libraryBatchMode, setLibraryBatchMode] = useState(false);
   const didAutoSelectRef = useRef(false);
+  const didSyncInitialViewRef = useRef(false);
+  const userNavigatedRef = useRef(false);
+  const folderReturnViewRef = useRef<HomePrimaryView>('folders');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const visibleDocIdsRef = useRef<string[]>([]);
+
+  const hasCategoryDetail = Boolean(
+    state.selectedCategoryId || state.onlyStarred || state.selectedAppId
+  );
+
+  // Sync initial home tab with persisted homePrimaryView once IndexedDB finishes loading
+  useEffect(() => {
+    if (!state.ready || didSyncInitialViewRef.current) return;
+    didSyncInitialViewRef.current = true;
+    if (!userNavigatedRef.current) {
+      setActiveMobileView(primaryView);
+    }
+  }, [state.ready, primaryView]);
 
   const handleVisibleDocIdsChange = useCallback((ids: string[]) => {
     visibleDocIdsRef.current = ids;
   }, []);
 
+  const handleSelectMobileView = useCallback(
+    (view: HomePrimaryView) => {
+      userNavigatedRef.current = true;
+      if (state.selectedCategoryId || state.onlyStarred || state.selectedAppId) {
+        actions.setSelectedCategoryId(null);
+        actions.setSelectedAppId(null);
+        actions.setOnlyStarred(false);
+        actions.setSearchQuery('');
+      }
+      setActiveMobileView(view);
+    },
+    [actions, state.onlyStarred, state.selectedAppId, state.selectedCategoryId]
+  );
+
+  const handleSwapHomeOrder = useCallback(() => {
+    const nextPrimary: HomePrimaryView = primaryView === 'docs' ? 'folders' : 'docs';
+    userNavigatedRef.current = true;
+    if (state.selectedCategoryId || state.onlyStarred || state.selectedAppId) {
+      actions.setSelectedCategoryId(null);
+      actions.setSelectedAppId(null);
+      actions.setOnlyStarred(false);
+      actions.setSearchQuery('');
+    }
+    setActiveMobileView(nextPrimary);
+    void actions.setHomePrimaryView(nextPrimary);
+  }, [actions, primaryView, state.onlyStarred, state.selectedAppId, state.selectedCategoryId]);
+
+  const handleOpenCategory = useCallback(
+    (categoryId: string) => {
+      userNavigatedRef.current = true;
+      folderReturnViewRef.current = 'folders';
+      actions.setSearchQuery('');
+      actions.setOnlyStarred(false);
+      actions.setSelectedAppId(null);
+      actions.setSelectedCategoryId(categoryId);
+      setActiveMobileView('docs');
+    },
+    [actions]
+  );
+
+  const handleExitFolderDetail = useCallback(() => {
+    actions.setSelectedCategoryId(null);
+    actions.setSelectedAppId(null);
+    actions.setOnlyStarred(false);
+    actions.setSearchQuery('');
+    setActiveMobileView(folderReturnViewRef.current);
+  }, [actions]);
+
+  // Back inside a folder detail returns to the folder overview instead of exiting the app
   useBackHandler(
-    !isDesktop && mobileTab !== 'library',
-    () => setMobileTab('library'),
+    !isDesktop && hasCategoryDetail,
+    handleExitFolderDetail,
+    BACK_PRIORITY.SUB_VIEW
+  );
+
+  // Back on the secondary home view returns to the user's primary home view
+  useBackHandler(
+    !isDesktop && !hasCategoryDetail && activeMobileView !== primaryView,
+    () => setActiveMobileView(primaryView),
     BACK_PRIORITY.TAB
   );
+
+  const swipeEnabled =
+    !isDesktop &&
+    !hasCategoryDetail &&
+    !libraryBatchMode &&
+    !state.activeDocId &&
+    !state.simulatorOpen &&
+    !state.backupModalOpen &&
+    !state.guideModalOpen &&
+    !state.importingUrl;
+
+  const swipeHandlers = useHorizontalSwipe({
+    enabled: swipeEnabled,
+    onSwipeLeft: () => handleSelectMobileView(activeMobileView === 'docs' ? 'folders' : 'docs'),
+    onSwipeRight: () => handleSelectMobileView(activeMobileView === 'docs' ? 'folders' : 'docs'),
+  });
+
+  const foldersCount = useMemo(() => {
+    const customCount = state.categories.filter(
+      (c) => c.id !== INBOX_CATEGORY_ID && !c.isSystem
+    ).length;
+    const hasInboxDocs = state.documents.some((d) => d.categoryId === INBOX_CATEGORY_ID);
+    return customCount + (hasInboxDocs ? 1 : 0);
+  }, [state.categories, state.documents]);
+
+  const orderedBottomTabs: HomePrimaryView[] =
+    primaryView === 'docs' ? ['docs', 'folders'] : ['folders', 'docs'];
 
   // Desktop keyboard shortcuts: Cmd/Ctrl+K focuses sidebar search, ↑/↓ navigates documents
   useEffect(() => {
@@ -123,13 +224,6 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       void actions.openDocument(state.documents[0].id);
     }
   }, [isDesktop, state.ready, state.activeDocId, state.documents, actions]);
-
-  const handleOpenCategory = (categoryId: string) => {
-    actions.setOnlyStarred(false);
-    actions.setSelectedAppId(null);
-    actions.setSelectedCategoryId(categoryId);
-    setMobileTab('library');
-  };
 
   return (
     <div
@@ -219,13 +313,27 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
       ) : (
         /* ==================== MOBILE: Clean Single-Pane Orca Layout ==================== */
         <>
-          <main className="flex-1">
-            {mobileTab === 'library' && (
-              <PaperLibraryView controller={controller} variant="mobile-page" />
-            )}
-            {mobileTab === 'categories' && (
+          <main className="flex-1" {...swipeHandlers}>
+            {activeMobileView === 'docs' || hasCategoryDetail ? (
+              <PaperLibraryView
+                controller={controller}
+                variant="mobile-page"
+                primaryView={primaryView}
+                activeView={activeMobileView}
+                foldersCount={foldersCount}
+                onSelectView={handleSelectMobileView}
+                onSwapOrder={handleSwapHomeOrder}
+                onExitFolderDetail={handleExitFolderDetail}
+                onBatchModeChange={setLibraryBatchMode}
+              />
+            ) : (
               <PaperCategoriesView
                 controller={controller}
+                primaryView={primaryView}
+                activeView={activeMobileView}
+                foldersCount={foldersCount}
+                onSelectView={handleSelectMobileView}
+                onSwapOrder={handleSwapHomeOrder}
                 onOpenCategoryInLibrary={handleOpenCategory}
               />
             )}
@@ -241,14 +349,15 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
               height: 'calc(64px + var(--hv-safe-bottom))',
             }}
           >
-            {MOBILE_TABS.map(({ id, label, Icon }) => {
-              const active = mobileTab === id;
+            {orderedBottomTabs.map((id) => {
+              const { label, Icon } = VIEW_META[id];
+              const active = hasCategoryDetail ? id === 'folders' : activeMobileView === id;
               return (
                 <button
                   key={id}
                   type="button"
                   aria-current={active ? 'page' : undefined}
-                  onClick={() => setMobileTab(id)}
+                  onClick={() => handleSelectMobileView(id)}
                   className="flex flex-1 flex-col items-center justify-center gap-1 transition-colors"
                   style={{ color: active ? 'var(--zp-ink-primary)' : 'var(--zp-ink-tertiary)' }}
                 >

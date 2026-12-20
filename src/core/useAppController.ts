@@ -29,6 +29,7 @@ import type {
   ClassifyAndBindInput,
   ColorMode,
   CreateBindingInput,
+  HomePrimaryView,
   HtmlDocument,
   IncomingHtmlPayload,
   NativeIncomingEnvelope,
@@ -1337,6 +1338,13 @@ export function useAppController(): AppController {
     [patchSettings, showNotice]
   );
 
+  const setHomePrimaryView = useCallback(
+    async (homePrimaryView: HomePrimaryView) => {
+      await patchSettings({ homePrimaryView });
+    },
+    [patchSettings]
+  );
+
   const runSimulatorScenario = useCallback(
     async (scenarioId: string): Promise<BindingMatchResult | null> => {
       const scenario = SIMULATOR_SCENARIOS.find((s) => s.id === scenarioId);
@@ -1434,6 +1442,7 @@ export function useAppController(): AppController {
       setSecurityMode,
       setDefaultViewport,
       setFallbackAliasEnabled,
+      setHomePrimaryView,
       setSimulatorOpen,
       setBackupModalOpen,
       setGuideModalOpen,
@@ -1475,6 +1484,7 @@ export function useAppController(): AppController {
       setSecurityMode,
       setDefaultViewport,
       setFallbackAliasEnabled,
+      setHomePrimaryView,
       runSimulatorScenario,
       exportLibraryJson,
       importLibraryJson,

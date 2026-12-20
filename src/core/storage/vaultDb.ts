@@ -29,6 +29,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   securityMode: 'compatible',
   defaultViewport: 'mobile',
   fallbackAliasEnabled: true,
+  homePrimaryView: 'docs',
 };
 
 interface MetaEntry<T = unknown> {

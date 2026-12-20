@@ -215,4 +215,81 @@ describe('useBackHandler', () => {
     expect(setInterceptSpy).toHaveBeenLastCalledWith(false);
     expect(dispatchBackPress()).toBe(false);
   });
+
+  it('unwinds folder detail -> folder overview -> primary home view -> minimize in strict order', () => {
+    const minimizeSpy = vi.spyOn(htmlIntentBridge, 'minimizeApp').mockResolvedValue(undefined);
+    let nativeListener: (() => void) | null = null;
+    vi.spyOn(htmlIntentBridge, 'onHardwareBackPress').mockImplementation((fn) => {
+      nativeListener = fn;
+      return () => {
+        nativeListener = null;
+      };
+    });
+    vi.spyOn(htmlIntentBridge, 'setBackInterceptEnabled').mockResolvedValue(undefined);
+
+    const cleanupBridge = installAndroidBackBridge();
+
+    let setView!: React.Dispatch<React.SetStateAction<'docs' | 'folders'>>;
+    let setFolderId!: React.Dispatch<React.SetStateAction<string | null>>;
+    let setBatch!: React.Dispatch<React.SetStateAction<boolean>>;
+
+    const Harness: React.FC = () => {
+      const [view, _setView] = useState<'docs' | 'folders'>('folders');
+      const [folderId, _setFolderId] = useState<string | null>('cat-1');
+      const [batch, _setBatch] = useState(true);
+      setView = _setView;
+      setFolderId = _setFolderId;
+      setBatch = _setBatch;
+
+      useBackHandler(batch, () => setBatch(false), BACK_PRIORITY.BATCH_MODE);
+      useBackHandler(
+        Boolean(folderId),
+        () => {
+          setFolderId(null);
+          setView('folders');
+        },
+        BACK_PRIORITY.SUB_VIEW
+      );
+      useBackHandler(!folderId && view !== 'docs', () => setView('docs'), BACK_PRIORITY.TAB);
+
+      return <div data-testid="nav" data-view={view} data-folder={folderId ?? ''} data-batch={String(batch)} />;
+    };
+
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    const snap = () => {
+      const el = container.querySelector('[data-testid="nav"]')!;
+      return {
+        view: el.getAttribute('data-view'),
+        folder: el.getAttribute('data-folder'),
+        batch: el.getAttribute('data-batch') === 'true',
+      };
+    };
+
+    // 1st back: exit multi-select, stay inside folder detail
+    act(() => nativeListener?.());
+    expect(snap()).toEqual({ view: 'folders', folder: 'cat-1', batch: false });
+
+    // 2nd back: exit folder detail, return to folder overview
+    act(() => nativeListener?.());
+    expect(snap()).toEqual({ view: 'folders', folder: '', batch: false });
+
+    // 3rd back: return from folder overview to primary home view ('docs')
+    act(() => nativeListener?.());
+    expect(snap()).toEqual({ view: 'docs', folder: '', batch: false });
+    expect(minimizeSpy).not.toHaveBeenCalled();
+
+    // 4th back: now at root home view -> minimize app
+    act(() => nativeListener?.());
+    expect(minimizeSpy).toHaveBeenCalledTimes(1);
+
+    // Silence unused setter warnings in strict TS
+    expect(typeof setView).toBe('function');
+    expect(typeof setFolderId).toBe('function');
+    expect(typeof setBatch).toBe('function');
+
+    cleanupBridge();
+  });
 });

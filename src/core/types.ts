@@ -2,6 +2,7 @@ export type ThemeScheme = 'zen' | 'glass' | 'bento';
 export type ColorMode = 'light' | 'dark';
 export type ViewportMode = 'mobile' | 'desktop';
 export type SecurityMode = 'compatible' | 'strict-offline';
+export type HomePrimaryView = 'docs' | 'folders';
 export type BindingLevel = 'L1' | 'L2' | 'L3';
 export type SourceKind = 'ai' | 'im' | 'browser' | 'files' | 'custom' | 'manual';
 export type SniffVerdict = 'ok' | 'url' | 'non-html' | 'too-large' | 'read-error';
@@ -203,6 +204,7 @@ export interface AppSettings {
   securityMode: SecurityMode;
   defaultViewport: ViewportMode;
   fallbackAliasEnabled: boolean;
+  homePrimaryView: HomePrimaryView;
 }
 
 export interface SimulatorScenario {
@@ -312,6 +314,7 @@ export interface AppActions {
   setSecurityMode: (mode: SecurityMode) => Promise<void>;
   setDefaultViewport: (mode: ViewportMode) => Promise<void>;
   setFallbackAliasEnabled: (enabled: boolean) => Promise<void>;
+  setHomePrimaryView: (view: HomePrimaryView) => Promise<void>;
   setSimulatorOpen: (open: boolean) => void;
   setBackupModalOpen: (open: boolean) => void;
   setGuideModalOpen: (open: boolean) => void;

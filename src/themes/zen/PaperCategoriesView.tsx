@@ -1,17 +1,28 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronRight, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { FolderPlus, MoreHorizontal, Pencil, Plus, Settings, Trash2, X } from 'lucide-react';
 import { INBOX_CATEGORY_ID } from '../../core/binding/aiRegistry';
-import type { AppController, Category } from '../../core/types';
+import type { AppController, Category, HomePrimaryView } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
-import { ZEN_CATEGORY_SWATCHES, ZEN_ICON_KEYS, renderCategoryIcon } from './helpers';
+import { ZenHomeSwitcherBar } from './ZenHomeSwitcherBar';
+import { ZEN_CATEGORY_SWATCHES, ZEN_ICON_KEYS, formatShortTime, renderCategoryIcon } from './helpers';
 
 interface PaperCategoriesViewProps {
   controller: AppController;
+  primaryView: HomePrimaryView;
+  activeView: HomePrimaryView;
+  foldersCount: number;
+  onSelectView: (view: HomePrimaryView) => void;
+  onSwapOrder: () => void;
   onOpenCategoryInLibrary: (categoryId: string) => void;
 }
 
 export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   controller,
+  primaryView,
+  activeView,
+  foldersCount,
+  onSelectView,
+  onSwapOrder,
   onOpenCategoryInLibrary,
 }) => {
   const { state, actions } = controller;
@@ -20,8 +31,10 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   const [nameDraft, setNameDraft] = useState('');
   const [colorDraft, setColorDraft] = useState<string>(ZEN_CATEGORY_SWATCHES[0]);
   const [iconDraft, setIconDraft] = useState<string>('folder');
+  const [menuTarget, setMenuTarget] = useState<Category | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Category | null>(null);
 
+  useBackHandler(Boolean(menuTarget), () => setMenuTarget(null), BACK_PRIORITY.SHEET);
   useBackHandler(
     Boolean(editorMode),
     () => {
@@ -32,10 +45,18 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   );
   useBackHandler(Boolean(deleteTarget), () => setDeleteTarget(null), BACK_PRIORITY.MODAL);
 
-  const docCounts = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const d of state.documents) m.set(d.categoryId, (m.get(d.categoryId) ?? 0) + 1);
-    return m;
+  const folderStats = useMemo(() => {
+    const map = new Map<string, { count: number; latestAt: number }>();
+    for (const d of state.documents) {
+      const prev = map.get(d.categoryId);
+      if (!prev) {
+        map.set(d.categoryId, { count: 1, latestAt: d.updatedAt });
+      } else {
+        prev.count += 1;
+        if (d.updatedAt > prev.latestAt) prev.latestAt = d.updatedAt;
+      }
+    }
+    return map;
   }, [state.documents]);
 
   const inboxCategory = useMemo(
@@ -50,6 +71,9 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
         .sort((a, b) => a.sortOrder - b.sortOrder),
     [state.categories]
   );
+
+  const inboxStats = inboxCategory ? folderStats.get(inboxCategory.id) : undefined;
+  const hasAnyFolder = customCategories.length > 0 || Boolean(inboxStats && inboxStats.count > 0);
 
   const openCreate = () => {
     setEditorMode('create');
@@ -86,138 +110,268 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   return (
     <div className="flex min-h-[100dvh] flex-col" style={{ backgroundColor: 'var(--zp-bg)' }}>
       <header
-        className="sticky top-0 z-20 flex items-center justify-between border-b px-4"
+        className="sticky top-0 z-20 border-b"
         style={{
           backgroundColor: 'var(--zp-bg)',
           borderColor: 'var(--zp-border)',
           paddingTop: 'var(--hv-safe-top)',
-          height: 'calc(56px + var(--hv-safe-top))',
         }}
       >
-        <h1 className="text-[20px] font-bold tracking-tight">分类</h1>
-        <button
-          type="button"
-          aria-label="新建分类"
-          onClick={openCreate}
-          className="-mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
-          style={{ color: 'var(--zp-ink-primary)' }}
-        >
-          <Plus className="h-[22px] w-[22px]" />
-        </button>
+        <div className="flex h-14 items-center justify-between gap-2 px-4">
+          <h1 className="text-[20px] font-bold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
+            Yu's HTML
+          </h1>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+              style={{
+                borderColor: 'var(--zp-border-strong)',
+                backgroundColor: 'var(--zp-surface-subtle)',
+                color: 'var(--zp-ink-primary)',
+              }}
+            >
+              <FolderPlus className="h-4 w-4" />
+              新建文件夹
+            </button>
+            <button
+              type="button"
+              aria-label="外观与设置"
+              onClick={() => actions.setGuideModalOpen(true)}
+              className="zp-ghost -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
+              style={{ color: 'var(--zp-ink-secondary)' }}
+            >
+              <Settings className="h-[21px] w-[21px]" />
+            </button>
+          </div>
+        </div>
+
+        <ZenHomeSwitcherBar
+          primaryView={primaryView}
+          activeView={activeView}
+          docsCount={state.documents.length}
+          foldersCount={foldersCount}
+          onSelectView={onSelectView}
+          onSwapOrder={onSwapOrder}
+        />
       </header>
 
       <div className="flex-1 px-4 pt-4" style={{ paddingBottom: 'calc(88px + var(--hv-safe-bottom))' }}>
-        <section>
-          <div className="mb-2 px-0.5 text-[13px] font-medium" style={{ color: 'var(--zp-ink-secondary)' }}>
-            我的分类
-          </div>
-          {customCategories.length === 0 ? (
+        {!hasAnyFolder ? (
+          <div
+            className="mt-6 flex flex-col items-center rounded-3xl border px-6 py-12 text-center"
+            style={{ backgroundColor: 'var(--zp-surface)', borderColor: 'var(--zp-border)' }}
+          >
             <div
-              className="rounded-2xl border px-5 py-8 text-center"
-              style={{ backgroundColor: 'var(--zp-surface)', borderColor: 'var(--zp-border)' }}
+              className="flex h-14 w-14 items-center justify-center rounded-2xl"
+              style={{ backgroundColor: 'var(--zp-surface-subtle)', color: 'var(--zp-ink-secondary)' }}
             >
-              <p className="text-[15.5px] font-medium" style={{ color: 'var(--zp-ink-primary)' }}>
-                还没有分类
-              </p>
-              <p className="mt-1.5 text-[13.5px]" style={{ color: 'var(--zp-ink-secondary)' }}>
-                新建分类后，可以把保存的 HTML 页面按主题整理起来。
-              </p>
-              <button
-                type="button"
-                onClick={openCreate}
-                className="mt-5 inline-flex h-12 items-center justify-center gap-2 rounded-2xl px-6 text-[15px] font-semibold"
-                style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
-              >
-                <Plus className="h-5 w-5" />
-                新建分类
-              </button>
+              <FolderPlus className="h-7 w-7" />
             </div>
-          ) : (
-            <>
-              <div
-                className="overflow-hidden rounded-2xl border"
-                style={{ backgroundColor: 'var(--zp-surface)', borderColor: 'var(--zp-border)' }}
-              >
-                {customCategories.map((cat, idx) => (
-                  <div
-                    key={cat.id}
-                    className={`flex min-h-[64px] items-center gap-2 px-4 ${idx > 0 ? 'border-t' : ''}`}
-                    style={idx > 0 ? { borderColor: 'var(--zp-border)' } : undefined}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onOpenCategoryInLibrary(cat.id)}
-                      className="flex min-w-0 flex-1 items-center gap-3.5 py-3 text-left"
-                    >
-                      {renderCategoryIcon(cat.icon, 'h-5 w-5 shrink-0', cat.color)}
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[16px] font-medium">{cat.name}</div>
-                        <div className="mt-0.5 text-[13px] tabular-nums" style={{ color: 'var(--zp-ink-secondary)' }}>
-                          {docCounts.get(cat.id) ?? 0} 篇
-                        </div>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`编辑 ${cat.name}`}
-                      onClick={() => openEdit(cat)}
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
-                      style={{ color: 'var(--zp-ink-secondary)' }}
-                    >
-                      <Pencil className="h-[18px] w-[18px]" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`删除 ${cat.name}`}
-                      onClick={() => setDeleteTarget(cat)}
-                      className="-mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
-                      style={{ color: 'var(--zp-ink-tertiary)' }}
-                    >
-                      <Trash2 className="h-[18px] w-[18px]" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                onClick={openCreate}
-                className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-dashed text-[15px] font-medium"
-                style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-secondary)' }}
-              >
-                <Plus className="h-5 w-5" />
-                新建分类
-              </button>
-            </>
-          )}
-        </section>
-
-        {inboxCategory && (docCounts.get(inboxCategory.id) ?? 0) > 0 && (
-          <section className="mt-5">
-            <div className="mb-2 px-0.5 text-[13px] font-medium" style={{ color: 'var(--zp-ink-secondary)' }}>
-              暂未归类
-            </div>
+            <p className="mt-4 text-[17px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
+              还没有文件夹
+            </p>
+            <p className="mt-1.5 max-w-[260px] text-[14px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
+              新建文件夹后，可以把保存的 HTML 按主题放进不同大分类里查看。
+            </p>
             <button
               type="button"
-              onClick={() => onOpenCategoryInLibrary(inboxCategory.id)}
-              className="zp-ghost flex min-h-[60px] w-full items-center gap-3.5 rounded-2xl border px-4 text-left"
-              style={{ backgroundColor: 'var(--zp-surface)', borderColor: 'var(--zp-border)' }}
+              onClick={openCreate}
+              className="mt-6 inline-flex h-12 items-center justify-center gap-2 rounded-2xl px-6 text-[15px] font-semibold active:opacity-90"
+              style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
             >
-              {renderCategoryIcon(inboxCategory.icon || 'inbox', 'h-5 w-5 shrink-0', 'var(--zp-ink-secondary)')}
-              <div className="min-w-0 flex-1">
-                <div className="text-[15.5px] font-medium">{inboxCategory.name}</div>
-                <div className="mt-0.5 text-[13px] tabular-nums" style={{ color: 'var(--zp-ink-secondary)' }}>
-                  {docCounts.get(inboxCategory.id) ?? 0} 篇
-                </div>
-              </div>
-              <ChevronRight className="h-5 w-5 shrink-0" style={{ color: 'var(--zp-ink-tertiary)' }} />
+              <Plus className="h-5 w-5" />
+              新建文件夹
             </button>
-          </section>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {customCategories.map((cat) => {
+              const stats = folderStats.get(cat.id);
+              const count = stats?.count ?? 0;
+              return (
+                <div
+                  key={cat.id}
+                  className="relative flex min-h-[132px] min-w-0 flex-col overflow-hidden rounded-2xl border transition-colors"
+                  style={{
+                    backgroundColor: 'var(--zp-surface)',
+                    borderColor: 'var(--zp-border)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenCategoryInLibrary(cat.id)}
+                    className="flex w-full min-w-0 flex-1 flex-col justify-between p-4 text-left active:opacity-75"
+                  >
+                    <div className="flex items-start justify-between pr-7">
+                      <span
+                        className="flex h-11 w-11 items-center justify-center rounded-2xl"
+                        style={{ backgroundColor: `${cat.color}1A` }}
+                      >
+                        {renderCategoryIcon(cat.icon, 'h-6 w-6', cat.color)}
+                      </span>
+                    </div>
+                    <div className="mt-4 min-w-0">
+                      <div
+                        className="truncate text-[16px] font-semibold leading-snug"
+                        style={{ color: 'var(--zp-ink-primary)' }}
+                      >
+                        {cat.name}
+                      </div>
+                      <div
+                        className="mt-1 flex items-center gap-1.5 truncate text-[12.5px] tabular-nums"
+                        style={{ color: 'var(--zp-ink-secondary)' }}
+                      >
+                        <span>{count} 篇</span>
+                        {stats?.latestAt ? (
+                          <>
+                            <span>·</span>
+                            <span className="truncate">{formatShortTime(stats.latestAt)}</span>
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={`${cat.name} 操作`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMenuTarget(cat);
+                    }}
+                    className="absolute right-2 top-2.5 flex h-9 w-9 items-center justify-center rounded-xl active:opacity-70"
+                    style={{ color: 'var(--zp-ink-tertiary)' }}
+                  >
+                    <MoreHorizontal className="h-[18px] w-[18px]" />
+                  </button>
+                </div>
+              );
+            })}
+
+            {inboxCategory && inboxStats && inboxStats.count > 0 && (
+              <button
+                type="button"
+                onClick={() => onOpenCategoryInLibrary(inboxCategory.id)}
+                className="flex min-h-[132px] min-w-0 flex-col justify-between overflow-hidden rounded-2xl border p-4 text-left transition-colors active:opacity-75"
+                style={{
+                  backgroundColor: 'var(--zp-surface)',
+                  borderColor: 'var(--zp-border)',
+                }}
+              >
+                <span
+                  className="flex h-11 w-11 items-center justify-center rounded-2xl"
+                  style={{ backgroundColor: 'var(--zp-surface-subtle)' }}
+                >
+                  {renderCategoryIcon(inboxCategory.icon || 'inbox', 'h-6 w-6', 'var(--zp-ink-secondary)')}
+                </span>
+                <div className="mt-4 min-w-0">
+                  <div
+                    className="truncate text-[16px] font-semibold leading-snug"
+                    style={{ color: 'var(--zp-ink-primary)' }}
+                  >
+                    {inboxCategory.name}
+                  </div>
+                  <div
+                    className="mt-1 flex items-center gap-1.5 truncate text-[12.5px] tabular-nums"
+                    style={{ color: 'var(--zp-ink-secondary)' }}
+                  >
+                    <span>{inboxStats.count} 篇</span>
+                    <span>·</span>
+                    <span className="truncate">{formatShortTime(inboxStats.latestAt)}</span>
+                  </div>
+                </div>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={openCreate}
+              className="flex min-h-[132px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed p-4 text-center active:opacity-75"
+              style={{
+                borderColor: 'var(--zp-border-strong)',
+                color: 'var(--zp-ink-secondary)',
+              }}
+            >
+              <Plus className="h-6 w-6" />
+              <span className="text-[14.5px] font-medium">新建文件夹</span>
+            </button>
+          </div>
         )}
       </div>
 
+      {/* Folder action sheet */}
+      {menuTarget && (
+        <div
+          data-no-swipe="true"
+          className="fixed inset-0 z-[65] flex items-end justify-center zp-anim-fade"
+          style={{ backgroundColor: 'var(--zp-scrim)' }}
+          onClick={() => setMenuTarget(null)}
+        >
+          <div
+            className="max-h-[85dvh] w-full overflow-y-auto rounded-t-3xl border-t px-4 pt-2.5 zp-float zp-anim-sheet no-scrollbar"
+            style={{
+              backgroundColor: 'var(--zp-surface-elevated)',
+              borderColor: 'var(--zp-border)',
+              paddingBottom: 'calc(18px + var(--hv-safe-bottom))',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-3 h-1.5 w-11 rounded-full opacity-20" style={{ backgroundColor: 'var(--zp-ink-primary)' }} />
+            <div className="mb-1.5 border-b px-2 pb-3" style={{ borderColor: 'var(--zp-border)' }}>
+              <div className="truncate text-[17.5px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
+                {menuTarget.name}
+              </div>
+              <div className="mt-0.5 text-[13px] tabular-nums" style={{ color: 'var(--zp-ink-secondary)' }}>
+                {folderStats.get(menuTarget.id)?.count ?? 0} 篇 HTML
+              </div>
+            </div>
+            <div className="space-y-0.5 py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = menuTarget;
+                  setMenuTarget(null);
+                  openEdit(target);
+                }}
+                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+              >
+                <Pencil className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                编辑名称与配色
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = menuTarget;
+                  setMenuTarget(null);
+                  setDeleteTarget(target);
+                }}
+                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ color: 'var(--zp-danger)' }}
+              >
+                <Trash2 className="h-[22px] w-[22px] shrink-0" />
+                删除文件夹
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMenuTarget(null)}
+              className="mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80"
+              style={{
+                backgroundColor: 'var(--zp-surface-subtle)',
+                color: 'var(--zp-ink-secondary)',
+              }}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
       {editorMode && (
         <div
+          data-no-swipe="true"
           className="fixed inset-0 z-[65] flex items-end justify-center zp-anim-fade"
           style={{ backgroundColor: 'var(--zp-scrim)' }}
           onClick={() => setEditorMode(null)}
@@ -225,7 +379,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
           <form
             onSubmit={handleSave}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md space-y-4 rounded-t-3xl border-t px-5 pt-4 zp-float zp-anim-sheet"
+            className="max-h-[85dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-t-3xl border-t px-5 pt-4 zp-float zp-anim-sheet no-scrollbar"
             style={{
               backgroundColor: 'var(--zp-surface-elevated)',
               borderColor: 'var(--zp-border)',
@@ -234,7 +388,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
           >
             <div className="flex items-center justify-between">
               <h3 className="text-[17px] font-semibold">
-                {editorMode === 'create' ? '新建分类' : '编辑分类'}
+                {editorMode === 'create' ? '新建文件夹' : '编辑文件夹'}
               </h3>
               <button
                 type="button"
@@ -253,7 +407,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               maxLength={24}
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value)}
-              placeholder="分类名称"
+              placeholder="文件夹名称"
               className="h-12 w-full rounded-xl border px-4 text-[15.5px] outline-none"
               style={{
                 backgroundColor: 'var(--zp-surface)',
@@ -313,6 +467,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
 
       {deleteTarget && (
         <div
+          data-no-swipe="true"
           className="fixed inset-0 z-[70] flex items-center justify-center p-5 zp-anim-fade"
           style={{ backgroundColor: 'var(--zp-scrim)' }}
           onClick={() => setDeleteTarget(null)}
@@ -322,9 +477,9 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
             style={{ backgroundColor: 'var(--zp-surface-elevated)', borderColor: 'var(--zp-border)' }}
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-[17px] font-semibold">删除分类「{deleteTarget.name}」？</h3>
+            <h3 className="text-[17px] font-semibold">删除文件夹「{deleteTarget.name}」？</h3>
             <p className="mt-1.5 text-[14.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
-              分类下 {docCounts.get(deleteTarget.id) ?? 0} 篇文档会移入「未分类」。
+              文件夹下 {folderStats.get(deleteTarget.id)?.count ?? 0} 篇文档会移入「未分类」。
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button

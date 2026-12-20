@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Folder,
@@ -27,15 +27,40 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const [activeTab, setActiveTab] = useState<GlassTab>('gallery');
   const [menuOpen, setMenuOpen] = useState(false);
   const [quickCatDocId, setQuickCatDocId] = useState<string | null>(null);
+  const filterOriginTabRef = useRef<GlassTab>('gallery');
 
   const isViewing = Boolean(state.activeDocId);
+  const hasCategoryFilter = Boolean(
+    state.selectedCategoryId || state.selectedAppId || state.onlyStarred
+  );
+
+  const handleExitCategoryFilter = useCallback(() => {
+    actions.setSelectedCategoryId(null);
+    actions.setSelectedAppId(null);
+    actions.setOnlyStarred(false);
+    if (filterOriginTabRef.current === 'spaces') {
+      actions.setSearchQuery('');
+    }
+    setActiveTab(filterOriginTabRef.current);
+  }, [actions]);
 
   useEffect(() => {
     setQuickCatDocId(null);
   }, [state.activeDocId]);
 
+  useEffect(() => {
+    if (!hasCategoryFilter && activeTab === 'gallery') {
+      filterOriginTabRef.current = 'gallery';
+    }
+  }, [hasCategoryFilter, activeTab]);
+
   useBackHandler(
-    !isViewing && activeTab !== 'gallery',
+    !isViewing && hasCategoryFilter,
+    handleExitCategoryFilter,
+    BACK_PRIORITY.SUB_VIEW
+  );
+  useBackHandler(
+    !isViewing && !hasCategoryFilter && activeTab !== 'gallery',
     () => setActiveTab('gallery'),
     BACK_PRIORITY.TAB
   );
@@ -49,10 +74,20 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   return (
     <div className="sg-root">
       {!isViewing && activeTab === 'gallery' && (
-        <GalleryTab controller={controller} onOpenMenu={() => setMenuOpen(true)} />
+        <GalleryTab
+          controller={controller}
+          onOpenMenu={() => setMenuOpen(true)}
+          onExitCategoryFilter={handleExitCategoryFilter}
+        />
       )}
       {!isViewing && activeTab === 'spaces' && (
-        <SpacesTab controller={controller} onJumpToGallery={() => setActiveTab('gallery')} />
+        <SpacesTab
+          controller={controller}
+          onJumpToGallery={() => {
+            filterOriginTabRef.current = 'spaces';
+            setActiveTab('gallery');
+          }}
+        />
       )}
 
       {/* Clean flat frosted bottom tab bar */}
@@ -77,7 +112,15 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setActiveTab(id)}
+                  onClick={() => {
+                    filterOriginTabRef.current = id;
+                    if (hasCategoryFilter) {
+                      actions.setSelectedCategoryId(null);
+                      actions.setSelectedAppId(null);
+                      actions.setOnlyStarred(false);
+                    }
+                    setActiveTab(id);
+                  }}
                   className="flex flex-1 flex-col items-center justify-center gap-1 py-1 text-[12px] font-medium transition-colors"
                   style={{ color: active ? 'var(--sg-text)' : 'var(--sg-text-muted)' }}
                 >

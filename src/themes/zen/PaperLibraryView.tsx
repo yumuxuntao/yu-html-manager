@@ -3,6 +3,7 @@ import {
   Check,
   CheckSquare,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ClipboardPaste,
   Database,
@@ -21,22 +22,37 @@ import {
   X,
 } from 'lucide-react';
 import { INBOX_CATEGORY_ID, getAppDescriptor } from '../../core/binding/aiRegistry';
-import type { AppController, Category, HtmlDocument } from '../../core/types';
+import type { AppController, Category, HomePrimaryView, HtmlDocument } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useLongPress } from '../../shared/useLongPress';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
-import { ZEN_CATEGORY_SWATCHES, formatShortTime, groupDocumentsByTime } from './helpers';
+import { ZenHomeSwitcherBar } from './ZenHomeSwitcherBar';
+import { ZEN_CATEGORY_SWATCHES, formatShortTime, groupDocumentsByTime, renderCategoryIcon } from './helpers';
 
 interface PaperLibraryViewProps {
   controller: AppController;
   variant: 'desktop-sidebar' | 'mobile-page';
   onVisibleDocIdsChange?: (ids: string[]) => void;
+  primaryView?: HomePrimaryView;
+  activeView?: HomePrimaryView;
+  foldersCount?: number;
+  onSelectView?: (view: HomePrimaryView) => void;
+  onSwapOrder?: () => void;
+  onExitFolderDetail?: () => void;
+  onBatchModeChange?: (active: boolean) => void;
 }
 
 export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   controller,
   variant,
   onVisibleDocIdsChange,
+  primaryView = 'docs',
+  activeView = 'docs',
+  foldersCount = 0,
+  onSelectView,
+  onSwapOrder,
+  onExitFolderDetail,
+  onBatchModeChange,
 }) => {
   const { state, actions } = controller;
   const isSidebar = variant === 'desktop-sidebar';
@@ -78,10 +94,22 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     [state.categories]
   );
 
-  const hasCustomCategories = useMemo(
-    () => state.categories.some((c) => !c.isSystem && c.id !== INBOX_CATEGORY_ID),
-    [state.categories]
-  );
+  const activeCategory = state.selectedCategoryId
+    ? categoryMap.get(state.selectedCategoryId) ?? null
+    : null;
+  const activeSourceApp = state.selectedAppId
+    ? getAppDescriptor(state.selectedAppId)
+    : null;
+  const inFolderDetail =
+    !isSidebar &&
+    Boolean(state.selectedCategoryId || state.onlyStarred || state.selectedAppId);
+  const activeFolderTitle = activeCategory
+    ? activeCategory.name
+    : state.onlyStarred
+      ? '星标文档'
+      : activeSourceApp
+        ? activeSourceApp.name
+        : '文件夹';
 
   const handleQuickClipboardImport = async () => {
     const targetCat =
@@ -136,6 +164,13 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     setBatchDeleteConfirm(false);
     setBatchBusy(false);
   };
+
+  useEffect(() => {
+    onBatchModeChange?.(batchMode);
+    return () => {
+      onBatchModeChange?.(false);
+    };
+  }, [batchMode, onBatchModeChange]);
 
   useBackHandler(batchMode, () => { if (!batchBusy) exitBatchMode(); }, BACK_PRIORITY.BATCH_MODE);
   useBackHandler(moreOpen, () => setMoreOpen(false), BACK_PRIORITY.SHEET);
@@ -315,6 +350,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
 
       {actionDoc && (
         <div
+          data-no-swipe="true"
           className="fixed inset-0 z-[65] flex items-end justify-center md:items-center md:p-4 zp-anim-fade"
           style={{ backgroundColor: 'var(--zp-scrim)' }}
           onClick={() => setActionDoc(null)}
@@ -418,6 +454,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
 
       {renameDoc && (
         <div
+          data-no-swipe="true"
           className="fixed inset-0 z-[70] flex items-center justify-center p-5 zp-anim-fade"
           style={{ backgroundColor: 'var(--zp-scrim)' }}
           onClick={() => setRenameDoc(null)}
@@ -468,6 +505,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
 
       {deleteDoc && (
         <div
+          data-no-swipe="true"
           className="fixed inset-0 z-[70] flex items-center justify-center p-5 zp-anim-fade"
           style={{ backgroundColor: 'var(--zp-scrim)' }}
           onClick={() => setDeleteDoc(null)}
@@ -509,6 +547,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
 
       {(creatingCat || editingCat) && (
         <div
+          data-no-swipe="true"
           className="fixed inset-0 z-[70] flex items-center justify-center p-5 zp-anim-fade"
           style={{ backgroundColor: 'var(--zp-scrim)' }}
           onClick={() => {
@@ -563,6 +602,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
 
       {deleteCatTarget && (
         <div
+          data-no-swipe="true"
           className="fixed inset-0 z-[70] flex items-center justify-center p-5 zp-anim-fade"
           style={{ backgroundColor: 'var(--zp-scrim)' }}
           onClick={() => setDeleteCatTarget(null)}
@@ -625,6 +665,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
 
       {batchDeleteConfirm && (
         <div
+          data-no-swipe="true"
           className="fixed inset-0 z-[70] flex items-center justify-center p-5 zp-anim-fade"
           style={{ backgroundColor: 'var(--zp-scrim)' }}
           onClick={() => {
@@ -965,7 +1006,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           paddingTop: 'var(--hv-safe-top)',
         }}
       >
-        {/* 56px mobile header — transforms into Edit Mode bar during multi-select */}
+        {/* 56px mobile header — Edit Mode / Folder Detail / Home */}
         {batchMode ? (
           <div className="flex h-14 items-center justify-between gap-2 px-4">
             <button
@@ -991,6 +1032,82 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             >
               {allVisibleSelected ? '取消全选' : '全选'}
             </button>
+          </div>
+        ) : inFolderDetail ? (
+          <div className="flex h-14 items-center justify-between gap-2 px-3">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="返回文件夹总览"
+                onClick={() => {
+                  if (onExitFolderDetail) {
+                    onExitFolderDetail();
+                  } else {
+                    actions.setSelectedCategoryId(null);
+                    actions.setSelectedAppId(null);
+                    actions.setOnlyStarred(false);
+                  }
+                }}
+                className="zp-ghost flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                style={{ color: 'var(--zp-ink-primary)' }}
+              >
+                <ChevronLeft className="h-6 w-6" />
+              </button>
+              {activeCategory && (
+                <span
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+                  style={{
+                    backgroundColor: activeCategory.isSystem
+                      ? 'var(--zp-surface-subtle)'
+                      : `${activeCategory.color}1A`,
+                  }}
+                >
+                  {renderCategoryIcon(
+                    activeCategory.icon || 'folder',
+                    'h-[18px] w-[18px]',
+                    activeCategory.isSystem ? 'var(--zp-ink-secondary)' : activeCategory.color
+                  )}
+                </span>
+              )}
+              <div className="min-w-0 flex-1 pl-0.5">
+                <h1
+                  className="truncate text-[17.5px] font-bold tracking-tight"
+                  style={{ color: 'var(--zp-ink-primary)' }}
+                >
+                  {activeFolderTitle}
+                </h1>
+              </div>
+              <span
+                className="shrink-0 pr-1 text-[13px] tabular-nums"
+                style={{ color: 'var(--zp-ink-tertiary)' }}
+              >
+                {state.filteredDocuments.length} 篇
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void handleQuickClipboardImport()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+                style={{
+                  borderColor: 'var(--zp-border-strong)',
+                  backgroundColor: 'var(--zp-surface-subtle)',
+                  color: 'var(--zp-ink-primary)',
+                }}
+              >
+                <ClipboardPaste className="h-4 w-4" />
+                粘贴
+              </button>
+              <button
+                type="button"
+                aria-label="导入 HTML"
+                onClick={() => actions.setSimulatorOpen(true)}
+                className="zp-ghost -mr-1 flex h-11 w-11 items-center justify-center rounded-xl"
+                style={{ color: 'var(--zp-ink-primary)' }}
+              >
+                <Plus className="h-[22px] w-[22px]" />
+              </button>
+            </div>
           </div>
         ) : (
           <div className="flex h-14 items-center justify-between gap-2 px-4">
@@ -1033,8 +1150,20 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           </div>
         )}
 
+        {/* Home top switcher bar (Docs <-> Folders + Swap order) */}
+        {!batchMode && !inFolderDetail && onSelectView && onSwapOrder && (
+          <ZenHomeSwitcherBar
+            primaryView={primaryView}
+            activeView={activeView}
+            docsCount={state.documents.length}
+            foldersCount={foldersCount}
+            onSelectView={onSelectView}
+            onSwapOrder={onSwapOrder}
+          />
+        )}
+
         {/* 44px mobile search input */}
-        <div className={`px-4 ${hasCustomCategories ? 'pb-2.5' : 'pb-3'}`}>
+        <div className="px-4 pb-3">
           <div
             className="flex h-11 items-center gap-2.5 rounded-xl px-3.5"
             style={{ backgroundColor: 'var(--zp-surface-subtle)' }}
@@ -1044,7 +1173,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               type="search"
               value={state.searchQuery}
               onChange={(e) => actions.setSearchQuery(e.target.value)}
-              placeholder="搜索标题或正文…"
+              placeholder={inFolderDetail ? `在「${activeFolderTitle}」中搜索…` : '搜索标题或正文…'}
               className="min-w-0 flex-1 bg-transparent text-[15px] outline-none"
               style={{ color: 'var(--zp-ink-primary)' }}
             />
@@ -1062,58 +1191,6 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           </div>
         </div>
 
-        {/* Category filter tabs (shown once user creates custom categories) */}
-        {hasCustomCategories && (
-          <div className="no-scrollbar flex items-center gap-5 overflow-x-auto px-4">
-            <button
-              type="button"
-              onClick={() => {
-                actions.setSelectedCategoryId(null);
-                actions.setOnlyStarred(false);
-              }}
-              className="relative flex min-h-[42px] shrink-0 items-center text-[14.5px] font-medium transition-colors"
-              style={{
-                color:
-                  !state.selectedCategoryId && !state.onlyStarred
-                    ? 'var(--zp-ink-primary)'
-                    : 'var(--zp-ink-secondary)',
-              }}
-            >
-              全部
-              {!state.selectedCategoryId && !state.onlyStarred && (
-                <span
-                  className="absolute inset-x-0 bottom-0 h-[2px] rounded-full"
-                  style={{ backgroundColor: 'var(--zp-ink-primary)' }}
-                />
-              )}
-            </button>
-
-            {sortedCategories.map((cat) => {
-              const active = state.selectedCategoryId === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => {
-                    actions.setOnlyStarred(false);
-                    actions.setSelectedCategoryId(active ? null : cat.id);
-                  }}
-                  className="relative flex min-h-[42px] shrink-0 items-center text-[14.5px] font-medium transition-colors"
-                  style={{ color: active ? 'var(--zp-ink-primary)' : 'var(--zp-ink-secondary)' }}
-                >
-                  {cat.name}
-                  {active && (
-                    <span
-                      className="absolute inset-x-0 bottom-0 h-[2px] rounded-full"
-                      style={{ backgroundColor: 'var(--zp-ink-primary)' }}
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
       </header>
 
       {/* Clean mobile list */}
@@ -1121,27 +1198,28 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
         {mobileGroups.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
             <p className="text-[17px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
-              {hasFilters ? '没有找到匹配文档' : '还没有保存的 HTML'}
+              {state.searchQuery.trim()
+                ? '没有找到匹配文档'
+                : inFolderDetail
+                  ? `「${activeFolderTitle}」里还没有 HTML`
+                  : '还没有保存的 HTML'}
             </p>
             <p className="mt-2 max-w-[280px] text-[14px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
-              {hasFilters
-                ? '换个关键词试试，或清除当前筛选。'
-                : '从 Gemini、浏览器或其他应用「分享链接」，或复制链接 / HTML 代码后一键粘贴导入。'}
+              {state.searchQuery.trim()
+                ? '换个关键词试试，或清空当前搜索。'
+                : inFolderDetail
+                  ? '可直接粘贴导入到此文件夹，或在主页长按已有文档移进来。'
+                  : '从 Gemini、浏览器或其他应用「分享链接」，或复制链接 / HTML 代码后一键粘贴导入。'}
             </p>
             <div className="mt-6 flex w-full max-w-[280px] flex-col gap-2.5">
-              {hasFilters ? (
+              {state.searchQuery.trim() ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    actions.setSearchQuery('');
-                    actions.setSelectedCategoryId(null);
-                    actions.setSelectedAppId(null);
-                    actions.setOnlyStarred(false);
-                  }}
+                  onClick={() => actions.setSearchQuery('')}
                   className="h-12 w-full rounded-2xl border text-[15px] font-medium"
                   style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
                 >
-                  清除筛选
+                  清空搜索
                 </button>
               ) : (
                 <>
@@ -1152,17 +1230,36 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                     style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
                   >
                     <ClipboardPaste className="h-5 w-5" />
-                    粘贴链接 / 代码导入
+                    {inFolderDetail ? '粘贴导入到此文件夹' : '粘贴链接 / 代码导入'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border text-[15px] font-medium active:opacity-80"
-                    style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
-                  >
-                    <FileUp className="h-5 w-5" />
-                    选择本地 HTML 文件
-                  </button>
+                  {inFolderDetail ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onExitFolderDetail) {
+                          onExitFolderDetail();
+                        } else {
+                          actions.setSelectedCategoryId(null);
+                          actions.setSelectedAppId(null);
+                          actions.setOnlyStarred(false);
+                        }
+                      }}
+                      className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border text-[15px] font-medium active:opacity-80"
+                      style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
+                    >
+                      返回文件夹总览
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border text-[15px] font-medium active:opacity-80"
+                      style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
+                    >
+                      <FileUp className="h-5 w-5" />
+                      选择本地 HTML 文件
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -1291,6 +1388,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
 
       {moreOpen && (
         <div
+          data-no-swipe="true"
           className="fixed inset-0 z-[65] flex items-end justify-center zp-anim-fade"
           style={{ backgroundColor: 'var(--zp-scrim)' }}
           onClick={() => setMoreOpen(false)}
