@@ -251,14 +251,14 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
         {/* Quiet in-page find bar */}
         {findOpen && (
           <div
-            className="absolute inset-x-3 top-2 z-20 mx-auto flex max-w-sm items-center gap-1.5 rounded-xl border px-2.5 py-1.5 shadow-md"
+            className="absolute inset-x-3 top-2.5 z-20 mx-auto flex h-12 max-w-md items-center gap-1.5 rounded-2xl border px-3 shadow-lg"
             style={{
               background: 'var(--hv-surface)',
               borderColor: 'var(--hv-border)',
               color: 'var(--hv-text)',
             }}
           >
-            <Search className="h-3.5 w-3.5 shrink-0 opacity-55" />
+            <Search className="h-4 w-4 shrink-0 opacity-55" />
             <input
               ref={findInputRef}
               autoFocus
@@ -273,10 +273,10 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
                 }
               }}
               placeholder="页内查找…"
-              className="min-w-0 flex-1 bg-transparent text-xs outline-none"
+              className="min-w-0 flex-1 bg-transparent text-[15px] outline-none"
             />
             {findQuery && (
-              <span className="tabular-nums text-[11px]" style={{ color: 'var(--hv-text-muted)' }}>
+              <span className="tabular-nums text-[13px]" style={{ color: 'var(--hv-text-muted)' }}>
                 {findStatus.total > 0 ? `${findStatus.index}/${findStatus.total}` : '0/0'}
               </span>
             )}
@@ -284,17 +284,17 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
               type="button"
               aria-label="上一个匹配"
               onClick={() => postToIframe({ type: 'hv:find', query: findQuery, step: -1 })}
-              className="rounded p-1 opacity-70 hover:opacity-100"
+              className="flex h-9 w-9 items-center justify-center rounded-lg opacity-75 hover:opacity-100"
             >
-              <ChevronUp className="h-3.5 w-3.5" />
+              <ChevronUp className="h-4 w-4" />
             </button>
             <button
               type="button"
               aria-label="下一个匹配"
               onClick={() => postToIframe({ type: 'hv:find', query: findQuery, step: 1 })}
-              className="rounded p-1 opacity-70 hover:opacity-100"
+              className="flex h-9 w-9 items-center justify-center rounded-lg opacity-75 hover:opacity-100"
             >
-              <ChevronDown className="h-3.5 w-3.5" />
+              <ChevronDown className="h-4 w-4" />
             </button>
             <button
               type="button"
@@ -303,9 +303,9 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
                 setFindQuery('');
                 setFindOpen(false);
               }}
-              className="rounded p-1 opacity-70 hover:opacity-100"
+              className="flex h-9 w-9 items-center justify-center rounded-lg opacity-75 hover:opacity-100"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
           </div>
         )}
@@ -335,11 +335,11 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
           </div>
         </div>
 
-        {/* Subtle bottom-right reader tools anchored inside the frame */}
-        <div className="pointer-events-auto absolute bottom-3 right-3 z-20 flex items-center gap-1">
+        {/* Comfortable bottom-right reader tools anchored inside the frame */}
+        <div className="pointer-events-auto absolute bottom-3.5 right-3.5 z-20 flex items-center gap-1.5">
           {toolsOpen && (
             <div
-              className="flex items-center gap-0.5 rounded-full border px-1.5 py-1 shadow-md"
+              className="flex items-center gap-1 rounded-full border px-2 py-1 shadow-lg"
               style={{
                 background: 'var(--hv-surface)',
                 borderColor: 'var(--hv-border)',
@@ -350,20 +350,20 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
                 type="button"
                 aria-label="页内查找"
                 onClick={() => setFindOpen((v) => !v)}
-                className="flex h-7 w-7 items-center justify-center rounded-full opacity-75 hover:opacity-100"
+                className="flex h-10 w-10 items-center justify-center rounded-full opacity-80 hover:opacity-100"
               >
-                <Search className="h-3.5 w-3.5" />
+                <Search className="h-[18px] w-[18px]" />
               </button>
               <button
                 type="button"
                 aria-label="缩小页面"
                 disabled={zoomPct <= ZOOM_STEPS[0]}
                 onClick={() => stepZoom(-1)}
-                className="flex h-7 w-7 items-center justify-center rounded-full opacity-75 hover:opacity-100 disabled:opacity-30"
+                className="flex h-10 w-10 items-center justify-center rounded-full opacity-80 hover:opacity-100 disabled:opacity-30"
               >
-                <Minus className="h-3.5 w-3.5" />
+                <Minus className="h-[18px] w-[18px]" />
               </button>
-              <span className="min-w-[34px] text-center text-[11px] font-medium tabular-nums">
+              <span className="min-w-[40px] text-center text-[13px] font-medium tabular-nums">
                 {zoomPct}%
               </span>
               <button
@@ -371,22 +371,22 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
                 aria-label="放大页面"
                 disabled={zoomPct >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
                 onClick={() => stepZoom(1)}
-                className="flex h-7 w-7 items-center justify-center rounded-full opacity-75 hover:opacity-100 disabled:opacity-30"
+                className="flex h-10 w-10 items-center justify-center rounded-full opacity-80 hover:opacity-100 disabled:opacity-30"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-[18px] w-[18px]" />
               </button>
               <button
                 type="button"
                 aria-label="暗夜阅读滤镜"
                 onClick={() => setNightFilter((v) => !v)}
-                className="flex h-7 w-7 items-center justify-center rounded-full transition-colors"
+                className="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
                 style={
                   nightFilter
                     ? { background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }
-                    : { opacity: 0.75 }
+                    : { opacity: 0.8 }
                 }
               >
-                <Moon className="h-3.5 w-3.5" />
+                <Moon className="h-[18px] w-[18px]" />
               </button>
             </div>
           )}
@@ -394,20 +394,20 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
             type="button"
             aria-label="阅读辅助工具"
             onClick={() => setToolsOpen((v) => !v)}
-            className="flex h-8 w-8 items-center justify-center rounded-full border shadow-sm transition-opacity opacity-75 hover:opacity-100"
+            className="flex h-11 w-11 items-center justify-center rounded-full border shadow-md transition-opacity opacity-85 hover:opacity-100"
             style={{
               background: 'var(--hv-surface)',
               borderColor: 'var(--hv-border)',
               color: 'var(--hv-text)',
             }}
           >
-            {toolsOpen ? <X className="h-3.5 w-3.5" /> : <SlidersHorizontal className="h-3.5 w-3.5" />}
+            {toolsOpen ? <X className="h-5 w-5" /> : <SlidersHorizontal className="h-5 w-5" />}
           </button>
         </div>
 
         {blockedCount > 0 && (
           <div
-            className="absolute bottom-3 left-3 z-20 flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] shadow-sm"
+            className="absolute bottom-3.5 left-3.5 z-20 flex min-h-[38px] items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] shadow-md"
             style={{
               background: 'var(--hv-surface)',
               borderColor: 'var(--hv-border)',
@@ -419,7 +419,7 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
               <button
                 type="button"
                 onClick={onSwitchCompatibleMode}
-                className="font-medium underline underline-offset-2"
+                className="font-semibold underline underline-offset-2"
                 style={{ color: 'var(--hv-text)' }}
               >
                 允许加载
@@ -429,36 +429,36 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
               type="button"
               aria-label="关闭提示"
               onClick={() => setBlockedCount(0)}
-              className="opacity-65 hover:opacity-100"
+              className="flex h-7 w-7 items-center justify-center opacity-70 hover:opacity-100"
             >
-              <X className="h-3 w-3" />
+              <X className="h-4 w-4" />
             </button>
           </div>
         )}
 
         {copiedNotice && (
           <div
-            className="fixed bottom-12 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium shadow-lg"
+            className="fixed bottom-16 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2.5 text-[14px] font-medium shadow-lg"
             style={{ background: '#18181b', color: '#ffffff' }}
           >
-            <Check className="h-3.5 w-3.5 text-emerald-400" />
+            <Check className="h-4 w-4 text-emerald-400" />
             已复制到剪贴板
           </div>
         )}
 
         {pendingUrl && (
           <div
-            className="fixed inset-x-4 bottom-6 z-50 mx-auto flex max-w-md items-center gap-2 rounded-xl border px-3.5 py-2.5 shadow-xl"
+            className="fixed inset-x-4 bottom-8 z-50 mx-auto flex max-w-md items-center gap-2.5 rounded-2xl border px-4 py-3 shadow-2xl"
             style={{
               background: 'var(--hv-surface)',
               borderColor: 'var(--hv-border)',
               color: 'var(--hv-text)',
             }}
           >
-            <ExternalLink className="h-4 w-4 shrink-0 opacity-65" />
+            <ExternalLink className="h-5 w-5 shrink-0 opacity-65" />
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium">打开外部链接？</div>
-              <div className="truncate text-xs" style={{ color: 'var(--hv-text-muted)' }}>
+              <div className="text-[14px] font-medium">打开外部链接？</div>
+              <div className="truncate text-[13px]" style={{ color: 'var(--hv-text-muted)' }}>
                 {pendingUrl}
               </div>
             </div>
@@ -473,7 +473,7 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
                   void htmlIntentBridge.openExternalUrl(target);
                 }
               }}
-              className="rounded-lg px-2.5 py-1 text-xs font-medium"
+              className="min-h-[38px] rounded-xl px-4 text-[14px] font-medium"
               style={{ background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }}
             >
               打开
@@ -482,9 +482,9 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
               type="button"
               aria-label="取消"
               onClick={() => setPendingUrl(null)}
-              className="rounded-lg p-1 opacity-65 hover:opacity-100"
+              className="flex h-10 w-10 items-center justify-center rounded-xl opacity-70 hover:opacity-100"
             >
-              <X className="h-4 w-4" />
+              <X className="h-5 w-5" />
             </button>
           </div>
         )}

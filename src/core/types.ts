@@ -143,6 +143,8 @@ export interface IncomingHtmlPayload {
   explicitRelayAppId?: string;
   explicitConversationTitle?: string;
   explicitConversationKey?: string;
+  targetCategoryId?: string; // optional explicit category for in-app paste/file import
+  skipClassifyPrompt?: boolean;
 }
 
 export interface ConversationFingerprint {
@@ -272,8 +274,9 @@ export interface AppActions {
   reassignDocumentCategory: (docId: string, categoryId: string) => Promise<void>;
 
   // Document CRUD
-  importLocalFiles: (files: FileList | File[]) => Promise<void>;
-  importRawHtml: (html: string, title?: string, appId?: string) => Promise<void>;
+  importLocalFiles: (files: FileList | File[], categoryId?: string) => Promise<void>;
+  importRawHtml: (html: string, title?: string, appId?: string, categoryId?: string) => Promise<boolean>;
+  importFromClipboard: (categoryId?: string) => Promise<'imported' | 'empty' | 'not-html' | 'denied'>;
   toggleStar: (docId: string) => Promise<void>;
   renameDocument: (docId: string, title: string) => Promise<void>;
   deleteDocument: (docId: string) => Promise<void>;

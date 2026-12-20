@@ -33,28 +33,28 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
         onClick={(e) => e.stopPropagation()}
       >
         <div
-          className="flex items-center justify-between border-b px-4 py-3"
+          className="flex h-14 items-center justify-between border-b px-5"
           style={{ borderColor: 'var(--hv-border)' }}
         >
-          <h3 className="text-[14px] font-semibold">设置</h3>
+          <h3 className="text-[17px] font-semibold">设置</h3>
           <button
             type="button"
             aria-label="关闭"
             onClick={() => actions.setGuideModalOpen(false)}
-            className="rounded-lg p-1 opacity-60 hover:opacity-100"
+            className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full opacity-70 hover:opacity-100"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="space-y-4 p-4">
+        <div className="space-y-5 p-5">
           {/* Layout switcher */}
           <section>
-            <div className="mb-1.5 text-[11.5px] font-medium" style={{ color: 'var(--hv-text-muted)' }}>
+            <div className="mb-2 text-[13px] font-medium" style={{ color: 'var(--hv-text-muted)' }}>
               界面布局
             </div>
             <div
-              className="overflow-hidden rounded-xl border"
+              className="overflow-hidden rounded-2xl border"
               style={{ borderColor: 'var(--hv-border)', background: 'var(--hv-bg)' }}
             >
               {SCHEMES.map((item, idx) => {
@@ -64,18 +64,18 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
                     key={item.id}
                     type="button"
                     onClick={() => void actions.setScheme(item.id)}
-                    className={`flex w-full items-center justify-between px-3.5 py-2.5 text-left ${
+                    className={`flex min-h-[58px] w-full items-center justify-between px-4 py-3 text-left ${
                       idx > 0 ? 'border-t' : ''
                     }`}
                     style={{ borderColor: 'var(--hv-border)' }}
                   >
                     <div>
-                      <div className="text-[13px] font-medium">{item.title}</div>
-                      <div className="text-[11.5px]" style={{ color: 'var(--hv-text-muted)' }}>
+                      <div className="text-[15px] font-medium">{item.title}</div>
+                      <div className="mt-0.5 text-[13px]" style={{ color: 'var(--hv-text-muted)' }}>
                         {item.desc}
                       </div>
                     </div>
-                    {active && <Check className="h-4 w-4 shrink-0" />}
+                    {active && <Check className="h-5 w-5 shrink-0" />}
                   </button>
                 );
               })}
@@ -84,11 +84,11 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
 
           {/* Preferences list */}
           <section>
-            <div className="mb-1.5 text-[11.5px] font-medium" style={{ color: 'var(--hv-text-muted)' }}>
+            <div className="mb-2 text-[13px] font-medium" style={{ color: 'var(--hv-text-muted)' }}>
               偏好与安全
             </div>
             <div
-              className="overflow-hidden rounded-xl border"
+              className="overflow-hidden rounded-2xl border"
               style={{ borderColor: 'var(--hv-border)', background: 'var(--hv-bg)' }}
             >
               <button
@@ -96,17 +96,17 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
                 onClick={() =>
                   void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light')
                 }
-                className="flex w-full items-center justify-between px-3.5 py-2.5 text-[13px]"
+                className="flex min-h-[52px] w-full items-center justify-between px-4 py-3 text-[15px]"
               >
-                <span className="flex items-center gap-2">
+                <span className="flex items-center gap-2.5">
                   {state.settings.colorMode === 'light' ? (
-                    <Moon className="h-3.5 w-3.5 opacity-65" />
+                    <Moon className="h-[18px] w-[18px] opacity-65" />
                   ) : (
-                    <Sun className="h-3.5 w-3.5 opacity-65" />
+                    <Sun className="h-[18px] w-[18px] opacity-65" />
                   )}
                   外观模式
                 </span>
-                <span className="text-[12px]" style={{ color: 'var(--hv-text-muted)' }}>
+                <span className="text-[14px]" style={{ color: 'var(--hv-text-muted)' }}>
                   {state.settings.colorMode === 'light' ? '浅色' : '深色'}
                 </span>
               </button>
@@ -118,20 +118,20 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
                     state.settings.securityMode === 'compatible' ? 'strict-offline' : 'compatible'
                   )
                 }
-                className="flex w-full items-center justify-between border-t px-3.5 py-2.5 text-[13px]"
+                className="flex min-h-[52px] w-full items-center justify-between border-t px-4 py-3 text-[15px]"
                 style={{ borderColor: 'var(--hv-border)' }}
               >
-                <span className="flex items-center gap-2">
-                  <Shield className="h-3.5 w-3.5 opacity-65" />
+                <span className="flex items-center gap-2.5">
+                  <Shield className="h-[18px] w-[18px] opacity-65" />
                   页面沙箱策略
                 </span>
-                <span className="text-[12px]" style={{ color: 'var(--hv-text-muted)' }}>
+                <span className="text-[14px]" style={{ color: 'var(--hv-text-muted)' }}>
                   {state.settings.securityMode === 'compatible' ? '标准兼容' : '严格离线'}
                 </span>
               </button>
 
               <div
-                className="flex items-center justify-between border-t px-3.5 py-2.5 text-[13px]"
+                className="flex min-h-[52px] items-center justify-between border-t px-4 py-3 text-[15px]"
                 style={{ borderColor: 'var(--hv-border)' }}
               >
                 <span>微信 / QQ 未知类型兼容打开</span>
@@ -142,7 +142,7 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
                   onClick={() =>
                     void actions.setFallbackAliasEnabled(!state.settings.fallbackAliasEnabled)
                   }
-                  className="relative h-5 w-9 rounded-full transition-colors"
+                  className="relative h-7 w-12 shrink-0 rounded-full transition-colors"
                   style={{
                     background: state.settings.fallbackAliasEnabled
                       ? 'var(--hv-live, #10b981)'
@@ -150,11 +150,11 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
                   }}
                 >
                   <span
-                    className="absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform"
+                    className="absolute top-0.5 h-6 w-6 rounded-full bg-white shadow-sm transition-transform"
                     style={{
                       left: '2px',
                       transform: state.settings.fallbackAliasEnabled
-                        ? 'translateX(16px)'
+                        ? 'translateX(20px)'
                         : 'translateX(0)',
                     }}
                   />
@@ -167,14 +167,14 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
                   actions.setGuideModalOpen(false);
                   actions.setBackupModalOpen(true);
                 }}
-                className="flex w-full items-center justify-between border-t px-3.5 py-2.5 text-[13px]"
+                className="flex min-h-[52px] w-full items-center justify-between border-t px-4 py-3 text-[15px]"
                 style={{ borderColor: 'var(--hv-border)' }}
               >
-                <span className="flex items-center gap-2">
-                  <Database className="h-3.5 w-3.5 opacity-65" />
+                <span className="flex items-center gap-2.5">
+                  <Database className="h-[18px] w-[18px] opacity-65" />
                   导出与恢复备份
                 </span>
-                <span className="text-[12px]" style={{ color: 'var(--hv-text-muted)' }}>
+                <span className="text-[14px]" style={{ color: 'var(--hv-text-muted)' }}>
                   JSON
                 </span>
               </button>
@@ -182,10 +182,10 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
           </section>
 
           <section
-            className="rounded-xl border px-3.5 py-3 text-[12px] leading-relaxed"
+            className="rounded-2xl border px-4 py-3.5 text-[13.5px] leading-relaxed"
             style={{ background: 'var(--hv-surface-2)', borderColor: 'var(--hv-border)', color: 'var(--hv-text-muted)' }}
           >
-            在任意 AI 应用、微信或浏览器中查看 HTML 时，点「用其他应用打开」选择 <b>Yu's HTML</b> 即可直接浏览并永久保存；绑定对话后下次将自动归入对应分类。
+            在其他应用中查看 HTML 时，点「用其他应用打开」或「分享」选 <b>Yu's HTML</b> 即可直接保存并打开；也可以直接复制代码后回到本应用一键粘贴导入。
           </section>
         </div>
       </div>

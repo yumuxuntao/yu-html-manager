@@ -211,8 +211,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               className="flex flex-col items-center gap-1 rounded-[7px] border px-2 py-2 text-[11px]"
               style={{ borderColor: 'var(--bento-border)', color: 'var(--bento-text-muted)' }}
             >
-              <Play className="h-3.5 w-3.5" />
-              模拟外部打开
+              <Play className="h-4 w-4" />
+              导入 HTML
             </button>
             <button
               type="button"

@@ -52,41 +52,41 @@ export const BackupModal: React.FC<BackupModalProps> = ({ controller }) => {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-sm font-semibold">文库备份与恢复</h3>
+          <h3 className="text-[17px] font-semibold">文库备份与恢复</h3>
           <button
             type="button"
             aria-label="关闭"
             onClick={() => actions.setBackupModalOpen(false)}
-            className="rounded-full p-1 opacity-70 hover:opacity-100"
+            className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full opacity-70 hover:opacity-100"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="space-y-3">
+        <div className="space-y-4">
           <button
             type="button"
             onClick={handleExport}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl py-3 text-xs font-semibold"
+            className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl px-4 text-[15px] font-semibold"
             style={{ background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }}
           >
-            <Download className="h-4 w-4" />
-            导出全量 JSON 备份（含 HTML / 分类 / AI 绑定）
+            <Download className="h-5 w-5" />
+            导出全量 JSON 备份
           </button>
 
           <div
-            className="rounded-2xl border p-3.5"
+            className="rounded-2xl border p-4"
             style={{ background: 'var(--hv-bg)', borderColor: 'var(--hv-border)' }}
           >
-            <div className="mb-2 flex items-center justify-between text-xs">
+            <div className="mb-3 flex items-center justify-between text-[14px]">
               <span className="font-medium">导入模式</span>
-              <div className="flex gap-1">
+              <div className="flex gap-1.5">
                 {(['merge', 'replace'] as const).map((m) => (
                   <button
                     key={m}
                     type="button"
                     onClick={() => setMode(m)}
-                    className="rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                    className="min-h-[36px] rounded-xl px-3 text-[13px] font-medium"
                     style={
                       mode === m
                         ? { background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }
@@ -111,17 +111,17 @@ export const BackupModal: React.FC<BackupModalProps> = ({ controller }) => {
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-medium"
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border text-[15px] font-medium"
               style={{ borderColor: 'var(--hv-border)' }}
             >
-              <Upload className="h-4 w-4" />
+              <Upload className="h-5 w-5" />
               选择备份文件导入
             </button>
           </div>
 
           {status && (
             <p
-              className="rounded-xl px-3 py-2 text-xs"
+              className="rounded-xl px-3.5 py-2.5 text-[13.5px]"
               style={{ background: 'var(--hv-surface-2)', color: 'var(--hv-text)' }}
             >
               {status}

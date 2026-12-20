@@ -17,6 +17,7 @@ interface HtmlIntentBridgePluginContract {
     html?: string;
   }): Promise<void>;
   openExternalUrl(options: { url: string }): Promise<void>;
+  readClipboardText(): Promise<{ text: string }>;
   addListener(
     eventName: 'incomingHtml',
     listenerFunc: (envelope: NativeIncomingEnvelope) => void
@@ -171,6 +172,26 @@ export const htmlIntentBridge = {
       }
     }
     triggerBrowserDownload(safeName, html);
+  },
+
+  async readClipboardText(): Promise<{ ok: boolean; text: string }> {
+    if (isNativeAndroid()) {
+      try {
+        const res = await NativeBridge.readClipboardText();
+        return { ok: true, text: typeof res?.text === 'string' ? res.text : '' };
+      } catch {
+        return { ok: false, text: '' };
+      }
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+      try {
+        const text = await navigator.clipboard.readText();
+        return { ok: true, text: text ?? '' };
+      } catch {
+        return { ok: false, text: '' };
+      }
+    }
+    return { ok: false, text: '' };
   },
 
   async openExternalUrl(url: string): Promise<void> {

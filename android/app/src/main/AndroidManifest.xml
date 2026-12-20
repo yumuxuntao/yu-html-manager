@@ -148,25 +148,27 @@
                 <data android:pathPattern=".*\\.htm\\.[0-9]" />
             </intent-filter>
 
-            <!-- F4: ACTION_SEND — strictly NO */* and NO application/octet-stream (prevents polluting share sheet) -->
+            <!-- F4: ACTION_SEND — text/* & HTML/MHTML/SVG (never */* to avoid photo/video share sheet clutter) -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/html" />
+                <data android:mimeType="text/*" />
                 <data android:mimeType="application/xhtml+xml" />
                 <data android:mimeType="multipart/related" />
                 <data android:mimeType="message/rfc822" />
-                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/svg+xml" />
             </intent-filter>
 
-            <!-- F4b: ACTION_SEND_MULTIPLE — HTML/MHTML batches only -->
+            <!-- F4b: ACTION_SEND_MULTIPLE — HTML/MHTML/SVG batches -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/html" />
+                <data android:mimeType="text/plain" />
                 <data android:mimeType="application/xhtml+xml" />
                 <data android:mimeType="multipart/related" />
                 <data android:mimeType="message/rfc822" />
+                <data android:mimeType="image/svg+xml" />
             </intent-filter>
         </activity>
 

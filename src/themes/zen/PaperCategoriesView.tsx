@@ -86,104 +86,129 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
           backgroundColor: 'var(--zp-bg)',
           borderColor: 'var(--zp-border)',
           paddingTop: 'var(--hv-safe-top)',
-          height: 'calc(48px + var(--hv-safe-top))',
+          height: 'calc(56px + var(--hv-safe-top))',
         }}
       >
-        <h1 className="text-[16px] font-semibold tracking-tight">分类</h1>
+        <h1 className="text-[20px] font-bold tracking-tight">分类</h1>
         <button
           type="button"
           aria-label="新建分类"
           onClick={openCreate}
-          className="-mr-1.5 flex h-9 w-9 items-center justify-center rounded-lg"
+          className="-mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
           style={{ color: 'var(--zp-ink-primary)' }}
         >
-          <Plus className="h-[19px] w-[19px]" />
+          <Plus className="h-[22px] w-[22px]" />
         </button>
       </header>
 
-      <div className="flex-1 px-4 pt-3" style={{ paddingBottom: 'calc(76px + var(--hv-safe-bottom))' }}>
-        {inboxCategory && (
-          <section className="mb-5">
-            <div className="mb-1.5 px-0.5 text-[11.5px] font-medium" style={{ color: 'var(--zp-ink-secondary)' }}>
-              默认位置
+      <div className="flex-1 px-4 pt-4" style={{ paddingBottom: 'calc(88px + var(--hv-safe-bottom))' }}>
+        <section>
+          <div className="mb-2 px-0.5 text-[13px] font-medium" style={{ color: 'var(--zp-ink-secondary)' }}>
+            我的分类
+          </div>
+          {customCategories.length === 0 ? (
+            <div
+              className="rounded-2xl border px-5 py-8 text-center"
+              style={{ backgroundColor: 'var(--zp-surface)', borderColor: 'var(--zp-border)' }}
+            >
+              <p className="text-[15.5px] font-medium" style={{ color: 'var(--zp-ink-primary)' }}>
+                还没有分类
+              </p>
+              <p className="mt-1.5 text-[13.5px]" style={{ color: 'var(--zp-ink-secondary)' }}>
+                新建分类后，可以把不同 AI 对话或网页整理到对应分类里。
+              </p>
+              <button
+                type="button"
+                onClick={openCreate}
+                className="mt-5 inline-flex h-12 items-center justify-center gap-2 rounded-2xl px-6 text-[15px] font-semibold"
+                style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
+              >
+                <Plus className="h-5 w-5" />
+                新建分类
+              </button>
+            </div>
+          ) : (
+            <>
+              <div
+                className="overflow-hidden rounded-2xl border"
+                style={{ backgroundColor: 'var(--zp-surface)', borderColor: 'var(--zp-border)' }}
+              >
+                {customCategories.map((cat, idx) => (
+                  <div
+                    key={cat.id}
+                    className={`flex min-h-[64px] items-center gap-2 px-4 ${idx > 0 ? 'border-t' : ''}`}
+                    style={idx > 0 ? { borderColor: 'var(--zp-border)' } : undefined}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onOpenCategoryInLibrary(cat.id)}
+                      className="flex min-w-0 flex-1 items-center gap-3.5 py-3 text-left"
+                    >
+                      {renderCategoryIcon(cat.icon, 'h-5 w-5 shrink-0', cat.color)}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[16px] font-medium">{cat.name}</div>
+                        <div className="mt-0.5 text-[13px] tabular-nums" style={{ color: 'var(--zp-ink-secondary)' }}>
+                          {docCounts.get(cat.id) ?? 0} 篇 · {bindCounts.get(cat.id) ?? 0} 个绑定
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`编辑 ${cat.name}`}
+                      onClick={() => openEdit(cat)}
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                      style={{ color: 'var(--zp-ink-secondary)' }}
+                    >
+                      <Pencil className="h-[18px] w-[18px]" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`删除 ${cat.name}`}
+                      onClick={() => setDeleteTarget(cat)}
+                      className="-mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                      style={{ color: 'var(--zp-ink-tertiary)' }}
+                    >
+                      <Trash2 className="h-[18px] w-[18px]" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={openCreate}
+                className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-dashed text-[15px] font-medium"
+                style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-secondary)' }}
+              >
+                <Plus className="h-5 w-5" />
+                新建分类
+              </button>
+            </>
+          )}
+        </section>
+
+        {inboxCategory && (docCounts.get(inboxCategory.id) ?? 0) > 0 && (
+          <section className="mt-5">
+            <div className="mb-2 px-0.5 text-[13px] font-medium" style={{ color: 'var(--zp-ink-secondary)' }}>
+              暂未归类
             </div>
             <button
               type="button"
               onClick={() => onOpenCategoryInLibrary(inboxCategory.id)}
-              className="zp-ghost flex min-h-[52px] w-full items-center gap-3 rounded-[9px] border px-3.5 text-left"
+              className="zp-ghost flex min-h-[60px] w-full items-center gap-3.5 rounded-2xl border px-4 text-left"
               style={{ backgroundColor: 'var(--zp-surface)', borderColor: 'var(--zp-border)' }}
             >
-              {renderCategoryIcon(inboxCategory.icon || 'inbox', 'h-4 w-4 shrink-0', 'var(--zp-ink-secondary)')}
+              {renderCategoryIcon(inboxCategory.icon || 'inbox', 'h-5 w-5 shrink-0', 'var(--zp-ink-secondary)')}
               <div className="min-w-0 flex-1">
-                <div className="text-[14px] font-medium">{inboxCategory.name}</div>
-                <div className="text-[11.5px] tabular-nums" style={{ color: 'var(--zp-ink-secondary)' }}>
-                  {docCounts.get(inboxCategory.id) ?? 0} 篇 · 未绑定对话的文档先存入此
+                <div className="text-[15.5px] font-medium">{inboxCategory.name}</div>
+                <div className="mt-0.5 text-[13px] tabular-nums" style={{ color: 'var(--zp-ink-secondary)' }}>
+                  {docCounts.get(inboxCategory.id) ?? 0} 篇
                 </div>
               </div>
-              <ChevronRight className="h-4 w-4 shrink-0" style={{ color: 'var(--zp-ink-tertiary)' }} />
+              <ChevronRight className="h-5 w-5 shrink-0" style={{ color: 'var(--zp-ink-tertiary)' }} />
             </button>
           </section>
         )}
-
-        <section>
-          <div className="mb-1.5 px-0.5 text-[11.5px] font-medium" style={{ color: 'var(--zp-ink-secondary)' }}>
-            自定义分类
-          </div>
-          <div
-            className="overflow-hidden rounded-[9px] border"
-            style={{ backgroundColor: 'var(--zp-surface)', borderColor: 'var(--zp-border)' }}
-          >
-            {customCategories.map((cat, idx) => (
-              <div
-                key={cat.id}
-                className={`flex min-h-[54px] items-center gap-2 px-3.5 ${idx > 0 ? 'border-t' : ''}`}
-                style={idx > 0 ? { borderColor: 'var(--zp-border)' } : undefined}
-              >
-                <button
-                  type="button"
-                  onClick={() => onOpenCategoryInLibrary(cat.id)}
-                  className="flex min-w-0 flex-1 items-center gap-3 py-2 text-left"
-                >
-                  {renderCategoryIcon(cat.icon, 'h-4 w-4 shrink-0', cat.color)}
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[14px] font-medium">{cat.name}</div>
-                    <div className="text-[11.5px] tabular-nums" style={{ color: 'var(--zp-ink-secondary)' }}>
-                      {docCounts.get(cat.id) ?? 0} 篇 · {bindCounts.get(cat.id) ?? 0} 个绑定
-                    </div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`编辑 ${cat.name}`}
-                  onClick={() => openEdit(cat)}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
-                  style={{ color: 'var(--zp-ink-secondary)' }}
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={`删除 ${cat.name}`}
-                  onClick={() => setDeleteTarget(cat)}
-                  className="-mr-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
-                  style={{ color: 'var(--zp-ink-tertiary)' }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={openCreate}
-            className="mt-2.5 flex h-[42px] w-full items-center justify-center gap-1.5 rounded-[9px] border border-dashed text-[13px] font-medium"
-            style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-secondary)' }}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            新建分类
-          </button>
-        </section>
       </div>
 
       {editorMode && (
@@ -195,25 +220,25 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
           <form
             onSubmit={handleSave}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm space-y-3 rounded-t-[14px] border-t px-4 pt-3 zp-float zp-anim-sheet"
+            className="w-full max-w-md space-y-4 rounded-t-3xl border-t px-5 pt-4 zp-float zp-anim-sheet"
             style={{
               backgroundColor: 'var(--zp-surface-elevated)',
               borderColor: 'var(--zp-border)',
-              paddingBottom: 'calc(16px + var(--hv-safe-bottom))',
+              paddingBottom: 'calc(18px + var(--hv-safe-bottom))',
             }}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-[14px] font-semibold">
+              <h3 className="text-[17px] font-semibold">
                 {editorMode === 'create' ? '新建分类' : '编辑分类'}
               </h3>
               <button
                 type="button"
                 aria-label="关闭"
                 onClick={() => setEditorMode(null)}
-                className="flex h-7 w-7 items-center justify-center rounded-md"
+                className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
-                <X className="h-4 w-4" />
+                <X className="h-5 w-5" />
               </button>
             </div>
 
@@ -224,7 +249,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value)}
               placeholder="分类名称"
-              className="h-[38px] w-full rounded-[7px] border px-3 text-[13.5px] outline-none"
+              className="h-12 w-full rounded-xl border px-4 text-[15.5px] outline-none"
               style={{
                 backgroundColor: 'var(--zp-surface)',
                 borderColor: 'var(--zp-border-strong)',
@@ -232,24 +257,24 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               }}
             />
 
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-3">
               {ZEN_CATEGORY_SWATCHES.map((swatch) => (
                 <button
                   key={swatch}
                   type="button"
                   aria-label={`选择颜色 ${swatch}`}
                   onClick={() => setColorDraft(swatch)}
-                  className="h-6 w-6 rounded-full"
+                  className="h-8 w-8 rounded-full"
                   style={{
                     backgroundColor: swatch,
-                    outline: colorDraft === swatch ? '2px solid var(--zp-ink-primary)' : 'none',
+                    outline: colorDraft === swatch ? '2.5px solid var(--zp-ink-primary)' : 'none',
                     outlineOffset: '2px',
                   }}
                 />
               ))}
             </div>
 
-            <div className="grid grid-cols-6 gap-1.5">
+            <div className="grid grid-cols-6 gap-2">
               {ZEN_ICON_KEYS.map((key) => {
                 const active = iconDraft === key;
                 return (
@@ -258,13 +283,13 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                     type="button"
                     aria-label={`选择图标 ${key}`}
                     onClick={() => setIconDraft(key)}
-                    className="flex h-9 items-center justify-center rounded-[7px] border"
+                    className="flex h-11 items-center justify-center rounded-xl border"
                     style={{
                       backgroundColor: active ? 'var(--zp-surface-active)' : 'transparent',
                       borderColor: active ? 'var(--zp-border-strong)' : 'var(--zp-border)',
                     }}
                   >
-                    {renderCategoryIcon(key, 'h-4 w-4', active ? colorDraft : 'var(--zp-ink-secondary)')}
+                    {renderCategoryIcon(key, 'h-5 w-5', active ? colorDraft : 'var(--zp-ink-secondary)')}
                   </button>
                 );
               })}
@@ -272,7 +297,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
 
             <button
               type="submit"
-              className="min-h-[40px] w-full rounded-[8px] text-[13.5px] font-medium"
+              className="min-h-[48px] w-full rounded-2xl text-[15.5px] font-semibold"
               style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
             >
               {editorMode === 'create' ? '创建' : '保存'}

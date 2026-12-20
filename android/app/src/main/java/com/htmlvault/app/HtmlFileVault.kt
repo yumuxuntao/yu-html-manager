@@ -176,7 +176,15 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         val extraSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
         val extraTextRaw = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         val extraHtmlRaw = intent.getStringExtra(Intent.EXTRA_HTML_TEXT)
-        val clipLabel = intent.clipData?.description?.label?.toString()
+        val clip = intent.clipData
+        val clipLabel = clip?.description?.label?.toString()
+        var clipPlain: String? = null
+        var clipHtml: String? = null
+        if (clip != null && clip.itemCount > 0) {
+            val firstItem = clip.getItemAt(0)
+            clipPlain = firstItem?.text?.toString()
+            clipHtml = firstItem?.htmlText
+        }
 
         val uris = collectUniqueUris(intent)
         val resolver = appContext.contentResolver
@@ -193,6 +201,7 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         }
 
         val resolvedTitle = extraTitle ?: extraSubject ?: clipLabel
+        val bestSharedText = pickBestSharedHtmlText(extraTextRaw, extraHtmlRaw, clipPlain, clipHtml)
 
         ioExecutor.execute {
             if (uris.isNotEmpty()) {
@@ -210,18 +219,17 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                         extraHtmlText = truncateText(extraHtmlRaw, MAX_PREVIEW_CHARS)
                     )
                 }
-            } else if (!extraTextRaw.isNullOrBlank() || !extraHtmlRaw.isNullOrBlank()) {
-                val fullText = if (!extraTextRaw.isNullOrBlank()) extraTextRaw else extraHtmlRaw!!
+            } else if (!bestSharedText.isNullOrBlank()) {
                 captureTextPayload(
                     action = normalizedAction,
                     mimeType = mimeType ?: "text/plain",
-                    fullText = fullText,
+                    fullText = bestSharedText,
                     referrerPkg = referrerPkg,
                     referrerConf = referrerConf,
                     extraTitle = resolvedTitle,
                     extraSubject = extraSubject,
-                    extraText = truncateText(extraTextRaw, MAX_PREVIEW_CHARS),
-                    extraHtmlText = truncateText(extraHtmlRaw, MAX_PREVIEW_CHARS)
+                    extraText = truncateText(extraTextRaw ?: clipPlain, MAX_PREVIEW_CHARS),
+                    extraHtmlText = truncateText(extraHtmlRaw ?: clipHtml, MAX_PREVIEW_CHARS)
                 )
             }
         }
@@ -725,6 +733,15 @@ class HtmlFileVault private constructor(private val appContext: Context) {
             data[2] == 'F'.code.toByte() && data[3] == 'F'.code.toByte() &&
             data[8] == 'W'.code.toByte() && data[9] == 'E'.code.toByte() &&
             data[10] == 'B'.code.toByte() && data[11] == 'P'.code.toByte()
+    }
+
+    private fun pickBestSharedHtmlText(vararg candidates: String?): String? {
+        val nonBlank = candidates.mapNotNull { it?.takeIf { s -> s.isNotBlank() } }
+        if (nonBlank.isEmpty()) return null
+        return nonBlank.firstOrNull { s ->
+            s.contains('<') || s.contains("```") || s.contains("&lt;") ||
+                s.trimStart().startsWith("data:text/html", ignoreCase = true)
+        } ?: nonBlank.first()
     }
 
     private fun truncateText(value: String?, maxChars: Int): String? {

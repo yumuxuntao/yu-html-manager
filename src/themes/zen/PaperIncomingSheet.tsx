@@ -141,14 +141,14 @@ export const PaperIncomingSheet: React.FC<PaperIncomingSheetProps> = ({ controll
         {/* Clean header */}
         <div className="flex items-start justify-between gap-2 pt-1">
           <div className="min-w-0">
-            <h3 className="truncate text-[14.5px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
+            <h3 className="truncate text-[16px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
               {doc.title}
             </h3>
             <div
-              className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px]"
+              className="mt-1 flex flex-wrap items-center gap-1.5 text-[13.5px]"
               style={{ color: 'var(--zp-ink-secondary)' }}
             >
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: app.brandColor }} />
+              <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: app.brandColor }} />
               <span>来自 {app.name}</span>
               {relayApp && <span>· 经 {relayApp.name} 转发</span>}
               <span>·</span>
@@ -157,7 +157,7 @@ export const PaperIncomingSheet: React.FC<PaperIncomingSheetProps> = ({ controll
                   ? '内容已存在'
                   : prompt.isVersionUpdate
                     ? `已存为 v${doc.version}`
-                    : '已保存至未分类'}
+                    : '已保存'}
               </span>
             </div>
           </div>
@@ -165,19 +165,19 @@ export const PaperIncomingSheet: React.FC<PaperIncomingSheetProps> = ({ controll
             type="button"
             aria-label="关闭"
             onClick={() => actions.dismissPendingClassify()}
-            className="-mr-1 -mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md"
+            className="-mr-2 -mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
             style={{ color: 'var(--zp-ink-tertiary)' }}
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Category selector */}
-        <div className="mt-3.5">
-          <div className="mb-2 text-[11.5px] font-medium" style={{ color: 'var(--zp-ink-secondary)' }}>
+        <div className="mt-4">
+          <div className="mb-2 text-[13px] font-medium" style={{ color: 'var(--zp-ink-secondary)' }}>
             存入分类
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-2">
             {nonInboxCategories.map((cat) => {
               const active = selectedCatId === cat.id;
               return (
@@ -185,7 +185,7 @@ export const PaperIncomingSheet: React.FC<PaperIncomingSheetProps> = ({ controll
                   key={cat.id}
                   type="button"
                   onClick={() => setSelectedCatId(cat.id)}
-                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-[7px] border px-2.5 text-[12.5px] font-medium transition-colors"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 text-[14.5px] font-medium transition-colors"
                   style={{
                     backgroundColor: active ? 'var(--zp-accent)' : 'var(--zp-sidebar)',
                     borderColor: active ? 'var(--zp-accent)' : 'var(--zp-border)',
@@ -199,7 +199,7 @@ export const PaperIncomingSheet: React.FC<PaperIncomingSheetProps> = ({ controll
             <button
               type="button"
               onClick={() => setSelectedCatId(INBOX_CATEGORY_ID)}
-              className="inline-flex min-h-[32px] items-center rounded-[7px] border px-2.5 text-[12.5px]"
+              className="inline-flex min-h-[40px] items-center rounded-xl border px-3.5 text-[14.5px]"
               style={{
                 backgroundColor: selectedCatId === INBOX_CATEGORY_ID ? 'var(--zp-surface-active)' : 'transparent',
                 borderColor: 'var(--zp-border)',
@@ -212,10 +212,10 @@ export const PaperIncomingSheet: React.FC<PaperIncomingSheetProps> = ({ controll
               <button
                 type="button"
                 onClick={() => setShowNewCat(true)}
-                className="inline-flex min-h-[32px] items-center gap-1 rounded-[7px] border border-dashed px-2 text-[12px]"
+                className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-dashed px-3 text-[14px]"
                 style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-secondary)' }}
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-4 w-4" />
                 新建
               </button>
             )}
@@ -345,7 +345,7 @@ export const PaperIncomingSheet: React.FC<PaperIncomingSheetProps> = ({ controll
           type="button"
           disabled={submitting}
           onClick={() => void handleConfirm()}
-          className="mt-4 min-h-[40px] w-full rounded-[8px] text-[13.5px] font-medium transition-opacity active:opacity-90 disabled:opacity-50"
+          className="mt-4 min-h-[48px] w-full rounded-2xl text-[15.5px] font-semibold transition-opacity active:opacity-90 disabled:opacity-50"
           style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
         >
           完成

@@ -424,7 +424,12 @@ export function useAppController(): AppController {
         }
 
         const targetCategoryId =
-          match.matched && match.binding ? match.binding.categoryId : INBOX_CATEGORY_ID;
+          payload.targetCategoryId &&
+          categoriesRef.current.some((c) => c.id === payload.targetCategoryId)
+            ? payload.targetCategoryId
+            : match.matched && match.binding
+              ? match.binding.categoryId
+              : INBOX_CATEGORY_ID;
 
         const newDoc: HtmlDocument = {
           id: docId,
@@ -480,7 +485,7 @@ export function useAppController(): AppController {
         setActiveDocNormalizedHtml(norm.normalizedHtml);
         setActiveDocLoading(false);
 
-        if (match.matched && match.binding && match.level) {
+        if (match.matched && match.binding && match.level && !payload.targetCategoryId) {
           const prevBinding = match.binding;
           const updatedBinding: AiConversationBinding = {
             ...prevBinding,
@@ -522,18 +527,38 @@ export function useAppController(): AppController {
             version,
             createdAt: now,
           });
-        } else {
-          const suggestion = suggestBindingDefaults(fp);
+        } else if (payload.skipClassifyPrompt) {
+          setPendingClassify(null);
           setLastAutoSaveEvent(null);
           undoRef.current = null;
-          setPendingClassify({
-            docId,
-            fingerprint: fp,
-            suggestedLevel: suggestion.level,
-            suggestedLabel: suggestion.label,
-            isDuplicate: false,
-            isVersionUpdate: Boolean(parentDoc),
-          });
+          const catName =
+            categoriesRef.current.find((c) => c.id === targetCategoryId)?.name ?? '未分类';
+          showNotice(
+            targetCategoryId === INBOX_CATEGORY_ID ? '已保存并打开' : `已保存至「${catName}」`,
+            'success'
+          );
+        } else {
+          const hasCustomCategories = categoriesRef.current.some(
+            (c) => !c.isSystem && c.id !== INBOX_CATEGORY_ID
+          );
+          if (!hasCustomCategories && (payload.action === 'SEND' || payload.action === 'VIEW' || payload.action === 'SEND_MULTIPLE')) {
+            setPendingClassify(null);
+            setLastAutoSaveEvent(null);
+            undoRef.current = null;
+            showNotice('已一键保存并打开，点底部可分类或绑定对话', 'success');
+          } else {
+            const suggestion = suggestBindingDefaults(fp);
+            setLastAutoSaveEvent(null);
+            undoRef.current = null;
+            setPendingClassify({
+              docId,
+              fingerprint: fp,
+              suggestedLevel: suggestion.level,
+              suggestedLabel: suggestion.label,
+              isDuplicate: false,
+              isVersionUpdate: Boolean(parentDoc),
+            });
+          }
         }
 
         return { docId, autoMatched: match.matched, match };
@@ -839,7 +864,7 @@ export function useAppController(): AppController {
   );
 
   const importLocalFiles = useCallback(
-    async (files: FileList | File[]) => {
+    async (files: FileList | File[], categoryId?: string) => {
       const list = Array.from(files);
       if (list.length === 0) return;
 
@@ -855,6 +880,8 @@ export function useAppController(): AppController {
           mimeType: file.type || undefined,
           explicitAppId: 'manual',
           referrerConfidence: 'low',
+          targetCategoryId: categoryId,
+          skipClassifyPrompt: true,
         });
         if (res) importedCount += 1;
       }
@@ -866,8 +893,8 @@ export function useAppController(): AppController {
   );
 
   const importRawHtml = useCallback(
-    async (html: string, title?: string, appId?: string) => {
-      await ingestIncoming({
+    async (html: string, title?: string, appId?: string, categoryId?: string): Promise<boolean> => {
+      const res = await ingestIncoming({
         captureId: makeId('paste'),
         receivedAt: Date.now(),
         action: 'PASTE',
@@ -877,9 +904,43 @@ export function useAppController(): AppController {
         explicitConversationTitle: title,
         explicitAppId: appId || 'manual',
         referrerConfidence: 'high',
+        targetCategoryId: categoryId,
+        skipClassifyPrompt: true,
       });
+      return res !== null;
     },
     [ingestIncoming]
+  );
+
+  const importFromClipboard = useCallback(
+    async (categoryId?: string): Promise<'imported' | 'empty' | 'not-html' | 'denied'> => {
+      const clip = await htmlIntentBridge.readClipboardText();
+      if (!clip.ok) {
+        return 'denied';
+      }
+      const text = clip.text.trim();
+      if (!text) {
+        showNotice('剪贴板是空的，请先复制 HTML 代码', 'warning');
+        return 'empty';
+      }
+      const probe = sniffAndDecodeHtml({ rawText: text });
+      if (probe.verdict !== 'ok') {
+        showNotice('剪贴板里没有检测到 HTML 代码，可手动粘贴导入', 'warning');
+        return 'not-html';
+      }
+      const res = await ingestIncoming({
+        captureId: makeId('clip'),
+        receivedAt: Date.now(),
+        action: 'PASTE',
+        rawText: text,
+        explicitAppId: 'manual',
+        referrerConfidence: 'low',
+        targetCategoryId: categoryId,
+        skipClassifyPrompt: true,
+      });
+      return res ? 'imported' : 'not-html';
+    },
+    [ingestIncoming, showNotice]
   );
 
   const toggleStar = useCallback(async (docId: string) => {
@@ -1325,6 +1386,7 @@ export function useAppController(): AppController {
       reassignDocumentCategory,
       importLocalFiles,
       importRawHtml,
+      importFromClipboard,
       toggleStar,
       renameDocument,
       deleteDocument,
@@ -1363,6 +1425,7 @@ export function useAppController(): AppController {
       reassignDocumentCategory,
       importLocalFiles,
       importRawHtml,
+      importFromClipboard,
       toggleStar,
       renameDocument,
       deleteDocument,

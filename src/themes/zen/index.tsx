@@ -162,8 +162,8 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
               <div className="flex items-center gap-0.5">
                 <button
                   type="button"
-                  aria-label="导入或模拟外部打开"
-                  title="导入 / 模拟外部打开"
+                  aria-label="导入 HTML"
+                  title="导入 HTML"
                   onClick={() => actions.setSimulatorOpen(true)}
                   className="zp-ghost flex h-7 w-7 items-center justify-center rounded-md"
                   style={{ color: 'var(--zp-ink-secondary)' }}
@@ -283,7 +283,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
               backgroundColor: 'var(--zp-bg)',
               borderColor: 'var(--zp-border)',
               paddingBottom: 'var(--hv-safe-bottom)',
-              height: 'calc(52px + var(--hv-safe-bottom))',
+              height: 'calc(64px + var(--hv-safe-bottom))',
             }}
           >
             {MOBILE_TABS.map(({ id, label, Icon }) => {
@@ -294,11 +294,11 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   type="button"
                   aria-current={active ? 'page' : undefined}
                   onClick={() => setMobileTab(id)}
-                  className="flex flex-1 flex-col items-center justify-center gap-0.5 transition-colors"
+                  className="flex flex-1 flex-col items-center justify-center gap-1 transition-colors"
                   style={{ color: active ? 'var(--zp-ink-primary)' : 'var(--zp-ink-tertiary)' }}
                 >
-                  <Icon className="h-[18px] w-[18px]" />
-                  <span className="text-[10.5px] font-medium">{label}</span>
+                  <Icon className="h-[22px] w-[22px]" />
+                  <span className="text-[12px] font-medium">{label}</span>
                 </button>
               );
             })}

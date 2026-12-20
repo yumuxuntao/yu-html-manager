@@ -48,10 +48,12 @@ afterEach(() => {
 });
 
 describe('vaultDb - CRUD & JSON backup/restore', () => {
-  it('seeds inbox + starter docs, supports full CRUD, protects inbox, and round-trips merge/replace backup', async () => {
+  it('starts clean with only system inbox (no demo docs or preset categories), supports full CRUD, protects inbox, and round-trips merge/replace backup', async () => {
     const initial = await vaultDb.loadAll();
-    expect(initial.categories.some((c) => c.id === INBOX_CATEGORY_ID && c.isSystem)).toBe(true);
-    expect(initial.docs.length).toBeGreaterThanOrEqual(3);
+    expect(initial.categories).toHaveLength(1);
+    expect(initial.categories[0].id).toBe(INBOX_CATEGORY_ID);
+    expect(initial.categories[0].isSystem).toBe(true);
+    expect(initial.docs).toHaveLength(0);
 
     // Protect system inbox from deletion
     await vaultDb.deleteCategory(INBOX_CATEGORY_ID);

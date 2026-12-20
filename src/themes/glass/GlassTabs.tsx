@@ -79,51 +79,51 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({ controller, onOpenMenu }
 
   return (
     <div className="sg-feed-bottom-pad mx-auto w-full max-w-5xl px-4">
-      {/* Quiet 48px header */}
+      {/* Comfortable 56px mobile header */}
       <header
-        className="flex h-12 items-center justify-between"
+        className="flex h-14 items-center justify-between"
         style={{ marginTop: 'var(--hv-safe-top)' }}
       >
         <div className="flex items-baseline gap-2">
-          <h1 className="text-[17px] font-semibold tracking-tight">Yu's HTML</h1>
-          <span className="text-xs tabular-nums" style={{ color: 'var(--sg-text-muted)' }}>
+          <h1 className="text-[20px] font-bold tracking-tight">Yu's HTML</h1>
+          <span className="text-[13.5px] tabular-nums" style={{ color: 'var(--sg-text-muted)' }}>
             {state.documents.length}
           </span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => actions.setSimulatorOpen(true)}
-            className="inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-xs font-medium"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-[14px] font-medium"
             style={{ background: 'var(--sg-primary)', color: 'var(--sg-primary-fg)' }}
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-4 w-4" />
             导入
           </button>
           <button
             type="button"
             aria-label="更多"
             onClick={onOpenMenu}
-            className="flex h-8 w-8 items-center justify-center rounded-[8px] border"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border"
             style={{ borderColor: 'var(--sg-border)', color: 'var(--sg-text-secondary)' }}
           >
-            <MoreHorizontal className="h-4 w-4" />
+            <MoreHorizontal className="h-5 w-5" />
           </button>
         </div>
       </header>
 
-      {/* Inline quiet search field */}
+      {/* Inline comfortable search field */}
       <div className="mt-1">
         <div
-          className="flex h-9 items-center gap-2 rounded-[8px] border px-2.5"
+          className="flex h-11 items-center gap-2.5 rounded-xl border px-3.5"
           style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
         >
-          <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--sg-text-muted)' }} />
+          <Search className="h-[18px] w-[18px] shrink-0" style={{ color: 'var(--sg-text-muted)' }} />
           <input
             value={state.searchQuery}
             onChange={(e) => actions.setSearchQuery(e.target.value)}
             placeholder="搜索标题、来源或正文…"
-            className="w-full bg-transparent text-xs outline-none"
+            className="w-full bg-transparent text-[15px] outline-none"
             style={{ color: 'var(--sg-text)' }}
           />
           {state.searchQuery && (
@@ -616,14 +616,14 @@ export const BindingsTab: React.FC<BindingsTabProps> = ({ controller }) => {
       <button
         type="button"
         onClick={() => actions.setSimulatorOpen(true)}
-        className="mt-4 flex w-full items-center justify-center rounded-[10px] border py-2.5 text-xs font-medium"
+        className="mt-4 flex min-h-[46px] w-full items-center justify-center rounded-xl border text-[14.5px] font-medium"
         style={{
           background: 'var(--sg-bg-subtle)',
           borderColor: 'var(--sg-border)',
           color: 'var(--sg-text-secondary)',
         }}
       >
-        模拟外部打开测试
+        导入 HTML（粘贴代码 / 选择文件）
       </button>
 
       {/* Create Rule Sheet */}

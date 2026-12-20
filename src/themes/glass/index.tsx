@@ -50,7 +50,7 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
             paddingBottom: 'var(--hv-safe-bottom)',
           }}
         >
-          <div className="mx-auto flex h-[52px] max-w-md items-center justify-around px-4">
+          <div className="mx-auto flex h-16 max-w-md items-center justify-around px-4">
             {(
               [
                 ['gallery', '画廊', LayoutGrid],
@@ -64,10 +64,10 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   key={id}
                   type="button"
                   onClick={() => setActiveTab(id)}
-                  className="flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10.5px] font-medium transition-colors"
+                  className="flex flex-1 flex-col items-center justify-center gap-1 py-1 text-[12px] font-medium transition-colors"
                   style={{ color: active ? 'var(--sg-text)' : 'var(--sg-text-muted)' }}
                 >
-                  <Icon className="h-[18px] w-[18px]" strokeWidth={active ? 2 : 1.7} />
+                  <Icon className="h-[22px] w-[22px]" strokeWidth={active ? 2 : 1.7} />
                   <span>{label}</span>
                 </button>
               );
@@ -114,11 +114,11 @@ export const GlassThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   setMenuOpen(false);
                   actions.setSimulatorOpen(true);
                 }}
-                className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left text-xs font-medium"
+                className="flex min-h-[48px] w-full items-center gap-3 px-4 py-3 text-left text-[15px] font-medium"
                 style={{ borderColor: 'var(--sg-border)' }}
               >
-                <Plus className="h-4 w-4 opacity-70" />
-                导入或模拟外部打开
+                <Plus className="h-5 w-5 opacity-70" />
+                导入 HTML（粘贴 / 文件）
               </button>
               <button
                 type="button"

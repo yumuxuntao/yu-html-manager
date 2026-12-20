@@ -1,6 +1,8 @@
 package com.htmlvault.app
 
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -142,6 +144,36 @@ class HtmlIntentBridgePlugin : Plugin() {
             call.resolve()
         } catch (e: Exception) {
             call.reject("Failed sharing HTML file: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun readClipboardText(call: PluginCall) {
+        val act = activity
+        if (act == null || act.isFinishing || act.isDestroyed) {
+            call.resolve(JSObject().put("text", ""))
+            return
+        }
+        act.runOnUiThread {
+            try {
+                val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clip = cm?.primaryClip
+                var text = ""
+                if (clip != null && clip.itemCount > 0) {
+                    val item = clip.getItemAt(0)
+                    val html = item.htmlText
+                    val plain = item.coerceToText(act)?.toString()
+                    text = when {
+                        !plain.isNullOrBlank() && (plain.contains('<') || plain.contains("```")) -> plain
+                        !html.isNullOrBlank() -> html
+                        !plain.isNullOrBlank() -> plain
+                        else -> ""
+                    }
+                }
+                call.resolve(JSObject().put("text", text))
+            } catch (_: Exception) {
+                call.resolve(JSObject().put("text", ""))
+            }
         }
     }
 

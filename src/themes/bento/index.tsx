@@ -88,8 +88,8 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
           paddingTop: 'var(--hv-safe-top)',
         }}
       >
-        <div className="mx-auto flex h-[44px] w-full max-w-2xl items-center justify-between gap-2 px-3.5">
-          <span className="truncate text-[14.5px] font-semibold tracking-[-0.015em]">
+        <div className="mx-auto flex h-14 w-full max-w-2xl items-center justify-between gap-2 px-4">
+          <span className="truncate text-[19px] font-bold tracking-[-0.015em]">
             Yu's HTML
           </span>
 
@@ -98,30 +98,30 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
               type="button"
               aria-label="搜索"
               onClick={() => setPaletteOpen(true)}
-              className="flex h-[30px] w-[30px] items-center justify-center rounded-[7px]"
+              className="flex h-11 w-11 items-center justify-center rounded-xl"
               style={{ color: 'var(--bento-text-muted)' }}
             >
-              <Search className="h-[17px] w-[17px]" />
+              <Search className="h-5 w-5" />
             </button>
 
             <button
               type="button"
               aria-label="导入"
               onClick={() => actions.setSimulatorOpen(true)}
-              className="flex h-[30px] w-[30px] items-center justify-center rounded-[7px]"
+              className="flex h-11 w-11 items-center justify-center rounded-xl"
               style={{ color: 'var(--bento-text-muted)' }}
             >
-              <Plus className="h-[18px] w-[18px]" />
+              <Plus className="h-[22px] w-[22px]" />
             </button>
 
             <button
               type="button"
               aria-label="外观与设置"
               onClick={() => actions.setGuideModalOpen(true)}
-              className="flex h-[30px] w-[30px] items-center justify-center rounded-[7px]"
+              className="flex h-11 w-11 items-center justify-center rounded-xl"
               style={{ color: 'var(--bento-text-muted)' }}
             >
-              <Settings className="h-[16px] w-[16px]" />
+              <Settings className="h-5 w-5" />
             </button>
           </div>
         </div>
@@ -304,9 +304,9 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
               >
                 <Play className="h-4 w-4 shrink-0" style={{ color: 'var(--bento-text-muted)' }} />
                 <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium">导入或模拟外部打开</div>
-                  <div className="text-[11px]" style={{ color: 'var(--bento-text-muted)' }}>
-                    导入本地 HTML、粘贴代码或测试多应用打开流程
+                  <div className="text-[14.5px] font-medium">导入 HTML</div>
+                  <div className="text-[12.5px]" style={{ color: 'var(--bento-text-muted)' }}>
+                    剪贴板一键导入、粘贴代码或选择本地文件
                   </div>
                 </div>
               </button>
@@ -355,7 +355,7 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
           paddingBottom: 'var(--hv-safe-bottom)',
         }}
       >
-        <div className="mx-auto grid h-[50px] max-w-2xl grid-cols-4">
+        <div className="mx-auto grid h-16 max-w-2xl grid-cols-4">
           {(
             [
               ['dashboard', '工作台', LayoutGrid],
@@ -370,13 +370,13 @@ export const BentoThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                 key={id}
                 type="button"
                 onClick={() => setTab(id)}
-                className="relative flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium transition-colors"
+                className="relative flex flex-col items-center justify-center gap-1 text-[12px] font-medium transition-colors"
                 style={{
                   color: active ? 'var(--bento-text)' : 'var(--bento-text-muted)',
                 }}
               >
                 <span className="relative">
-                  <Icon className="h-[18px] w-[18px]" strokeWidth={active ? 2 : 1.65} />
+                  <Icon className="h-[22px] w-[22px]" strokeWidth={active ? 2 : 1.65} />
                   {id === 'bindings' && hasActiveBinding && (
                     <span
                       className="absolute -right-1 -top-0.5 h-[6px] w-[6px] rounded-full"

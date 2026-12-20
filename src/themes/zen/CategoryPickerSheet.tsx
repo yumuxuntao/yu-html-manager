@@ -66,21 +66,21 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm rounded-t-[14px] border-t px-4 pt-3 md:rounded-[12px] md:border zp-float zp-anim-sheet"
+        className="w-full max-w-md rounded-t-3xl border-t px-5 pt-4 md:max-w-sm md:rounded-2xl md:border zp-float zp-anim-sheet"
         style={{
           backgroundColor: 'var(--zp-surface-elevated)',
           borderColor: 'var(--zp-border)',
-          paddingBottom: 'calc(14px + var(--hv-safe-bottom))',
+          paddingBottom: 'calc(18px + var(--hv-safe-bottom))',
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-3 flex items-start justify-between gap-2">
+        <div className="mb-3.5 flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <h3 className="text-[14px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
+            <h3 className="text-[17px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
               {title}
             </h3>
             {subtitle && (
-              <p className="mt-0.5 truncate text-[12px]" style={{ color: 'var(--zp-ink-secondary)' }}>
+              <p className="mt-1 truncate text-[13.5px]" style={{ color: 'var(--zp-ink-secondary)' }}>
                 {subtitle}
               </p>
             )}
@@ -89,14 +89,14 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
             type="button"
             aria-label="关闭"
             onClick={onClose}
-            className="zp-ghost flex h-7 w-7 shrink-0 items-center justify-center rounded-md"
+            className="zp-ghost -mr-2 -mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
             style={{ color: 'var(--zp-ink-secondary)' }}
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="max-h-[44dvh] space-y-1 overflow-y-auto no-scrollbar">
+        <div className="max-h-[48dvh] space-y-1 overflow-y-auto no-scrollbar">
           {sorted.map((cat) => {
             const active = selectedId === cat.id;
             return (
@@ -107,24 +107,24 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
                   await onSelect(cat.id);
                   onClose();
                 }}
-                className="flex min-h-[38px] w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left transition-colors"
+                className="flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3.5 py-2 text-left transition-colors"
                 style={{
                   backgroundColor: active ? 'var(--zp-surface-subtle)' : 'transparent',
                   color: 'var(--zp-ink-primary)',
                 }}
               >
-                <span className="shrink-0 opacity-75">
-                  {renderCategoryIcon(cat.icon, 'h-3.5 w-3.5', cat.color)}
+                <span className="shrink-0 opacity-80">
+                  {renderCategoryIcon(cat.icon, 'h-[18px] w-[18px]', cat.color)}
                 </span>
-                <span className="flex-1 truncate text-[13px] font-medium">
+                <span className="flex-1 truncate text-[15px] font-medium">
                   {cat.name}
                   {cat.isSystem && (
-                    <span className="ml-1.5 text-[11px] font-normal" style={{ color: 'var(--zp-ink-tertiary)' }}>
+                    <span className="ml-1.5 text-[12.5px] font-normal" style={{ color: 'var(--zp-ink-tertiary)' }}>
                       默认
                     </span>
                   )}
                 </span>
-                {active && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--zp-ink-primary)' }} />}
+                {active && <Check className="h-4 w-4 shrink-0" style={{ color: 'var(--zp-ink-primary)' }} />}
               </button>
             );
           })}
@@ -133,10 +133,10 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
             <button
               type="button"
               onClick={() => setCreating(true)}
-              className="mt-1 flex min-h-[36px] w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors"
+              className="mt-1 flex min-h-[48px] w-full items-center gap-2.5 rounded-xl px-3.5 text-[15px] font-medium transition-colors"
               style={{ color: 'var(--zp-ink-secondary)' }}
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-5 w-5" />
               新建分类
             </button>
           )}

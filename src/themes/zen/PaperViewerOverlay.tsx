@@ -112,18 +112,18 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
         <p className="text-[14px] font-medium" style={{ color: 'var(--zp-ink-primary)' }}>
           选择一篇文档预览
         </p>
-        <p className="mt-1.5 max-w-xs text-[12.5px] leading-relaxed">
-          点击左侧列表查看完整交互页面，或导入 / 模拟从 AI 应用打开 HTML。
+        <p className="mt-1.5 max-w-xs text-[13px] leading-relaxed">
+          点击左侧列表查看页面，或直接导入本地文件 / 粘贴代码。
         </p>
         <div className="mt-5 flex items-center gap-2">
           <button
             type="button"
             onClick={() => actions.setSimulatorOpen(true)}
-            className="inline-flex h-[34px] items-center gap-1.5 rounded-[7px] px-3.5 text-[12.5px] font-medium"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-[14px] font-medium"
             style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
           >
-            <Plus className="h-3.5 w-3.5" />
-            导入 / 模拟外部打开
+            <Plus className="h-4 w-4" />
+            导入 HTML
           </button>
         </div>
       </div>
@@ -169,30 +169,30 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
         />
       )}
 
-      {/* Minimal 44px top bar */}
+      {/* Comfortable mobile 54px / desktop 44px top bar */}
       <header
         className="relative z-[42] flex shrink-0 items-center justify-between gap-2 border-b px-2 md:px-3.5"
         style={{
           backgroundColor: 'var(--zp-bg)',
           borderColor: 'var(--zp-border)',
           paddingTop: embedded ? 0 : 'var(--hv-safe-top)',
-          height: embedded ? '44px' : 'calc(44px + var(--hv-safe-top))',
+          height: embedded ? '44px' : 'calc(54px + var(--hv-safe-top))',
         }}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {!embedded && (
             <button
               type="button"
               aria-label="返回"
               onClick={() => actions.closeDocument()}
-              className="zp-ghost flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+              className="zp-ghost flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
               style={{ color: 'var(--zp-ink-primary)' }}
             >
-              <ChevronLeft className="h-5 w-5" />
+              <ChevronLeft className="h-6 w-6" />
             </button>
           )}
           <div className="flex min-w-0 items-center gap-2">
-            <h2 className="truncate text-[13.5px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
+            <h2 className={`truncate font-semibold ${embedded ? 'text-[14px]' : 'text-[16px]'}`} style={{ color: 'var(--zp-ink-primary)' }}>
               {doc.title}
             </h2>
             {versionChain.length >= 2 && (
@@ -201,7 +201,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   type="button"
                   aria-label="切换版本历史"
                   onClick={() => setVersionMenuOpen((v) => !v)}
-                  className="zp-ghost inline-flex h-[22px] items-center gap-0.5 rounded-[5px] border px-1.5 text-[11px] font-medium tabular-nums"
+                  className="zp-ghost inline-flex h-7 items-center gap-0.5 rounded-lg border px-2 text-[12.5px] font-medium tabular-nums"
                   style={{
                     borderColor: 'var(--zp-border)',
                     color: 'var(--zp-ink-secondary)',
@@ -209,7 +209,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   }}
                 >
                   v{doc.version}
-                  <ChevronDown className="h-3 w-3 opacity-70" />
+                  <ChevronDown className="h-3.5 w-3.5 opacity-70" />
                 </button>
                 {versionMenuOpen && (
                   <>
@@ -358,10 +358,10 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             type="button"
             aria-label="更多操作"
             onClick={() => setMenuOpen((v) => !v)}
-            className="zp-ghost flex h-8 w-8 items-center justify-center rounded-md"
+            className={`zp-ghost flex items-center justify-center rounded-xl ${embedded ? 'h-8 w-8' : 'h-11 w-11'}`}
             style={{ color: 'var(--zp-ink-secondary)' }}
           >
-            <MoreHorizontal className="h-4 w-4" />
+            <MoreHorizontal className={embedded ? 'h-4 w-4' : 'h-5 w-5'} />
           </button>
         </div>
 
@@ -369,7 +369,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
           <>
             <div className="fixed inset-0 z-[43]" onClick={() => setMenuOpen(false)} />
             <div
-              className="absolute right-2 top-[calc(100%+4px)] z-[44] w-44 rounded-[10px] border p-1 zp-float zp-anim-fade"
+              className="absolute right-2 top-[calc(100%+4px)] z-[44] w-48 rounded-2xl border p-1.5 zp-float zp-anim-fade"
               style={{
                 backgroundColor: 'var(--zp-surface-elevated)',
                 borderColor: 'var(--zp-border)',
@@ -382,9 +382,9 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setRenameDraft(doc.title);
                   setRenaming(true);
                 }}
-                className="zp-ghost flex min-h-[34px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[12.5px]"
+                className="zp-ghost flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
               >
-                <Pencil className="h-3.5 w-3.5" style={{ color: 'var(--zp-ink-secondary)' }} />
+                <Pencil className="h-4 w-4" style={{ color: 'var(--zp-ink-secondary)' }} />
                 重命名
               </button>
               <button
@@ -393,10 +393,10 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setMenuOpen(false);
                   await actions.toggleStar(doc.id);
                 }}
-                className="zp-ghost flex min-h-[34px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[12.5px]"
+                className="zp-ghost flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
               >
                 <Star
-                  className="h-3.5 w-3.5"
+                  className="h-4 w-4"
                   style={{ color: doc.starred ? '#D97706' : 'var(--zp-ink-secondary)' }}
                   fill={doc.starred ? 'currentColor' : 'none'}
                 />
@@ -409,9 +409,9 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                     setMenuOpen(false);
                     setBindOpen(true);
                   }}
-                  className="zp-ghost flex min-h-[34px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[12.5px]"
+                  className="zp-ghost flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
                 >
-                  <Link2 className="h-3.5 w-3.5" style={{ color: 'var(--zp-emerald)' }} />
+                  <Link2 className="h-4 w-4" style={{ color: 'var(--zp-emerald)' }} />
                   绑定此对话
                 </button>
               )}
@@ -421,9 +421,9 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setMenuOpen(false);
                   setInfoOpen(true);
                 }}
-                className="zp-ghost flex min-h-[34px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[12.5px]"
+                className="zp-ghost flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
               >
-                <Info className="h-3.5 w-3.5" style={{ color: 'var(--zp-ink-secondary)' }} />
+                <Info className="h-4 w-4" style={{ color: 'var(--zp-ink-secondary)' }} />
                 文档信息
               </button>
               <div className="my-1 border-t" style={{ borderColor: 'var(--zp-border)' }} />
@@ -433,10 +433,10 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setMenuOpen(false);
                   setConfirmDelete(true);
                 }}
-                className="zp-ghost flex min-h-[34px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[12.5px]"
+                className="zp-ghost flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
                 style={{ color: 'var(--zp-danger)' }}
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-4 w-4" />
                 删除
               </button>
             </div>
@@ -468,75 +468,75 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
         )}
       </div>
 
-      {/* Slim mobile bottom toolbar */}
+      {/* Comfortable 60px mobile bottom toolbar */}
       {!embedded && (
         <footer
-          className="relative z-[42] flex shrink-0 items-center justify-between border-t px-3"
+          className="relative z-[42] grid shrink-0 grid-cols-5 items-stretch border-t px-1"
           style={{
             backgroundColor: 'var(--zp-bg)',
             borderColor: 'var(--zp-border)',
             paddingBottom: 'var(--hv-safe-bottom)',
-            height: 'calc(48px + var(--hv-safe-bottom))',
+            height: 'calc(60px + var(--hv-safe-bottom))',
           }}
         >
-          <div
-            className="inline-flex rounded-[7px] border p-0.5"
-            style={{ borderColor: 'var(--zp-border)', backgroundColor: 'var(--zp-sidebar)' }}
+          <button
+            type="button"
+            onClick={() => setMoveOpen(true)}
+            className="flex flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+            style={{ color: 'var(--zp-ink-secondary)' }}
           >
-            {(
-              [
-                ['mobile', '手机', Smartphone],
-                ['desktop', '桌面', Monitor],
-              ] as const
-            ).map(([mode, label, Icon]) => {
-              const active = viewportMode === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => {
-                    setViewportMode(mode);
-                    void actions.setDefaultViewport(mode);
-                  }}
-                  className={`inline-flex h-[28px] items-center gap-1 rounded-[5px] px-2 text-[12px] font-medium ${active ? 'zp-seg-active' : ''}`}
-                  style={!active ? { color: 'var(--zp-ink-secondary)' } : undefined}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {label}
-                </button>
-              );
-            })}
-          </div>
+            <FolderInput className="h-[19px] w-[19px]" />
+            <span>分类</span>
+          </button>
 
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setSourceOpen(true)}
-              className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-[12px]"
-              style={{ color: 'var(--zp-ink-secondary)' }}
-            >
-              <Code2 className="h-3.5 w-3.5" />
-              源码
-            </button>
-            <button
-              type="button"
-              onClick={() => setMoveOpen(true)}
-              className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-[12px]"
-              style={{ color: 'var(--zp-ink-secondary)' }}
-            >
-              <FolderInput className="h-3.5 w-3.5" />
-              分类
-            </button>
-            <button
-              type="button"
-              onClick={() => void actions.exportDocumentHtml(doc.id)}
-              className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-[12px]"
-              style={{ color: 'var(--zp-ink-secondary)' }}
-            >
-              <Download className="h-3.5 w-3.5" />
-              导出
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={doc.sourceAppId === 'unknown'}
+            onClick={() => setBindOpen(true)}
+            className="flex flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70 disabled:opacity-35"
+            style={{ color: 'var(--zp-ink-secondary)' }}
+          >
+            <Link2 className="h-[19px] w-[19px]" style={{ color: 'var(--zp-emerald)' }} />
+            <span>绑定</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSourceOpen(true)}
+            className="flex flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+            style={{ color: 'var(--zp-ink-secondary)' }}
+          >
+            <Code2 className="h-[19px] w-[19px]" />
+            <span>源码</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void actions.exportDocumentHtml(doc.id)}
+            className="flex flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+            style={{ color: 'var(--zp-ink-secondary)' }}
+          >
+            <Download className="h-[19px] w-[19px]" />
+            <span>分享</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const nextMode: ViewportMode = viewportMode === 'mobile' ? 'desktop' : 'mobile';
+              setViewportMode(nextMode);
+              void actions.setDefaultViewport(nextMode);
+            }}
+            className="flex flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+            style={{ color: viewportMode === 'desktop' ? 'var(--zp-ink-primary)' : 'var(--zp-ink-secondary)' }}
+          >
+            {viewportMode === 'mobile' ? (
+              <Smartphone className="h-[19px] w-[19px]" />
+            ) : (
+              <Monitor className="h-[19px] w-[19px]" />
+            )}
+            <span>{viewportMode === 'mobile' ? '手机' : '桌面'}</span>
+          </button>
         </footer>
       )}
 

@@ -4,6 +4,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  ClipboardPaste,
   Database,
   Download,
   FileUp,
@@ -73,6 +74,22 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
       }),
     [state.categories]
   );
+
+  const hasCustomCategories = useMemo(
+    () => state.categories.some((c) => !c.isSystem && c.id !== INBOX_CATEGORY_ID),
+    [state.categories]
+  );
+
+  const handleQuickClipboardImport = async () => {
+    const targetCat =
+      state.selectedCategoryId && state.selectedCategoryId !== INBOX_CATEGORY_ID
+        ? state.selectedCategoryId
+        : undefined;
+    const res = await actions.importFromClipboard(targetCat);
+    if (res !== 'imported') {
+      actions.setSimulatorOpen(true);
+    }
+  };
 
   const categoryCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -195,25 +212,25 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           onClick={() => setActionDoc(null)}
         >
           <div
-            className="w-full max-w-xs rounded-t-[14px] border-t px-2 py-2 md:rounded-[12px] md:border zp-float zp-anim-sheet"
+            className="w-full max-w-md rounded-t-3xl border-t px-3 py-3 md:max-w-xs md:rounded-2xl md:border zp-float zp-anim-sheet"
             style={{
               backgroundColor: 'var(--zp-surface-elevated)',
               borderColor: 'var(--zp-border)',
-              paddingBottom: 'calc(10px + var(--hv-safe-bottom))',
+              paddingBottom: 'calc(14px + var(--hv-safe-bottom))',
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="truncate px-3 pb-2 pt-1 text-[13px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
+            <div className="truncate px-3 pb-2.5 pt-1 text-[15.5px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
               {actionDoc.title}
             </div>
             {[
               {
-                icon: <Star className="h-3.5 w-3.5" style={{ color: actionDoc.starred ? '#D97706' : 'var(--zp-ink-secondary)' }} fill={actionDoc.starred ? 'currentColor' : 'none'} />,
+                icon: <Star className="h-[18px] w-[18px]" style={{ color: actionDoc.starred ? '#D97706' : 'var(--zp-ink-secondary)' }} fill={actionDoc.starred ? 'currentColor' : 'none'} />,
                 label: actionDoc.starred ? '取消收藏' : '收藏',
                 onClick: () => void actions.toggleStar(actionDoc.id),
               },
               {
-                icon: <Pencil className="h-3.5 w-3.5" style={{ color: 'var(--zp-ink-secondary)' }} />,
+                icon: <Pencil className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />,
                 label: '重命名',
                 onClick: () => {
                   setRenameDraft(actionDoc.title);
@@ -221,17 +238,17 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 },
               },
               {
-                icon: <FolderInput className="h-3.5 w-3.5" style={{ color: 'var(--zp-ink-secondary)' }} />,
+                icon: <FolderInput className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />,
                 label: '移动到分类',
                 onClick: () => setMoveDoc(actionDoc),
               },
               {
-                icon: <Download className="h-3.5 w-3.5" style={{ color: 'var(--zp-ink-secondary)' }} />,
-                label: '导出 HTML',
+                icon: <Download className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />,
+                label: '分享 / 导出 HTML',
                 onClick: () => void actions.exportDocumentHtml(actionDoc.id),
               },
               {
-                icon: <Trash2 className="h-3.5 w-3.5" style={{ color: 'var(--zp-danger)' }} />,
+                icon: <Trash2 className="h-[18px] w-[18px]" style={{ color: 'var(--zp-danger)' }} />,
                 label: '删除',
                 danger: true,
                 onClick: () => setDeleteDoc(actionDoc),
@@ -244,7 +261,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setActionDoc(null);
                   item.onClick();
                 }}
-                className="zp-ghost flex min-h-[38px] w-full items-center gap-2.5 rounded-[7px] px-3 text-left text-[13px]"
+                className="zp-ghost flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-[15px] font-medium"
                 style={{ color: item.danger ? 'var(--zp-danger)' : 'var(--zp-ink-primary)' }}
               >
                 {item.icon}
@@ -282,33 +299,33 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               setRenameDoc(null);
             }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs rounded-[12px] border p-4 zp-float"
+            className="w-full max-w-sm rounded-2xl border p-5 zp-float"
             style={{ backgroundColor: 'var(--zp-surface-elevated)', borderColor: 'var(--zp-border)' }}
           >
-            <h3 className="text-[14px] font-semibold">重命名</h3>
+            <h3 className="text-[16px] font-semibold">重命名</h3>
             <input
               autoFocus
               value={renameDraft}
               onChange={(e) => setRenameDraft(e.target.value)}
-              className="mt-2.5 h-[36px] w-full rounded-[7px] border px-2.5 text-[13px] outline-none"
+              className="mt-3 h-11 w-full rounded-xl border px-3.5 text-[15px] outline-none"
               style={{
                 backgroundColor: 'var(--zp-surface)',
                 borderColor: 'var(--zp-border-strong)',
                 color: 'var(--zp-ink-primary)',
               }}
             />
-            <div className="mt-3 flex justify-end gap-2">
+            <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setRenameDoc(null)}
-                className="h-[32px] rounded-[6px] px-3 text-[12.5px]"
+                className="h-10 rounded-xl px-4 text-[14.5px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
               </button>
               <button
                 type="submit"
-                className="h-[32px] rounded-[6px] px-3.5 text-[12.5px] font-medium"
+                className="h-10 rounded-xl px-5 text-[14.5px] font-medium"
                 style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
               >
                 保存
@@ -325,19 +342,19 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           onClick={() => setDeleteDoc(null)}
         >
           <div
-            className="w-full max-w-xs rounded-[12px] border p-4 zp-float"
+            className="w-full max-w-sm rounded-2xl border p-5 zp-float"
             style={{ backgroundColor: 'var(--zp-surface-elevated)', borderColor: 'var(--zp-border)' }}
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-[14px] font-semibold">删除文档？</h3>
-            <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
+            <h3 className="text-[16px] font-semibold">删除文档？</h3>
+            <p className="mt-1.5 text-[14px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
               将永久删除「{deleteDoc.title}」，不影响已绑定的 AI 对话。
             </p>
-            <div className="mt-3.5 flex justify-end gap-2">
+            <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setDeleteDoc(null)}
-                className="h-[32px] rounded-[6px] px-3 text-[12.5px]"
+                className="h-10 rounded-xl px-4 text-[14.5px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
@@ -349,7 +366,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setDeleteDoc(null);
                   await actions.deleteDocument(id);
                 }}
-                className="h-[32px] rounded-[6px] px-3.5 text-[12.5px] font-medium text-white"
+                className="h-10 rounded-xl px-5 text-[14.5px] font-medium text-white"
                 style={{ backgroundColor: 'var(--zp-danger)' }}
               >
                 删除
@@ -775,7 +792,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     );
   }
 
-  // ==================== MOBILE: Clean Single-Pane Orca List ====================
+  // ==================== MOBILE: Comfortable Native-Scale Single-Pane List ====================
   return (
     <div className="flex min-h-[100dvh] flex-col" style={{ backgroundColor: 'var(--zp-bg)' }}>
       <header
@@ -786,46 +803,59 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
           paddingTop: 'var(--hv-safe-top)',
         }}
       >
-        {/* 48px clean header */}
-        <div className="flex h-[48px] items-center justify-between px-4">
-          <h1 className="text-[16px] font-semibold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
+        {/* 56px mobile header with 44px touch targets */}
+        <div className="flex h-14 items-center justify-between gap-2 px-4">
+          <h1 className="text-[20px] font-bold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
             Yu's HTML
           </h1>
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              aria-label="导入或模拟外部打开"
+              onClick={() => void handleQuickClipboardImport()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+              style={{
+                borderColor: 'var(--zp-border-strong)',
+                backgroundColor: 'var(--zp-surface-subtle)',
+                color: 'var(--zp-ink-primary)',
+              }}
+            >
+              <ClipboardPaste className="h-4 w-4" />
+              粘贴
+            </button>
+            <button
+              type="button"
+              aria-label="导入 HTML"
               onClick={() => actions.setSimulatorOpen(true)}
-              className="zp-ghost flex h-9 w-9 items-center justify-center rounded-lg"
+              className="zp-ghost flex h-11 w-11 items-center justify-center rounded-xl"
               style={{ color: 'var(--zp-ink-primary)' }}
             >
-              <Plus className="h-[19px] w-[19px]" />
+              <Plus className="h-[22px] w-[22px]" />
             </button>
             <button
               type="button"
               aria-label="更多设置"
               onClick={() => setMoreOpen((v) => !v)}
-              className="zp-ghost -mr-1.5 flex h-9 w-9 items-center justify-center rounded-lg"
+              className="zp-ghost -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
               style={{ color: 'var(--zp-ink-secondary)' }}
             >
-              <Settings className="h-[18px] w-[18px]" />
+              <Settings className="h-[21px] w-[21px]" />
             </button>
           </div>
         </div>
 
-        {/* Inset search bar directly under header (no floating search above bottom bar) */}
-        <div className="px-4 pb-2.5">
+        {/* 44px mobile search input */}
+        <div className={`px-4 ${hasCustomCategories ? 'pb-2.5' : 'pb-3'}`}>
           <div
-            className="flex h-[34px] items-center gap-2 rounded-[8px] px-2.5"
+            className="flex h-11 items-center gap-2.5 rounded-xl px-3.5"
             style={{ backgroundColor: 'var(--zp-surface-subtle)' }}
           >
-            <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--zp-ink-tertiary)' }} />
+            <Search className="h-[18px] w-[18px] shrink-0" style={{ color: 'var(--zp-ink-tertiary)' }} />
             <input
               type="search"
               value={state.searchQuery}
               onChange={(e) => actions.setSearchQuery(e.target.value)}
-              placeholder="搜索文档…"
-              className="min-w-0 flex-1 bg-transparent text-[13px] outline-none"
+              placeholder="搜索标题或正文…"
+              className="min-w-0 flex-1 bg-transparent text-[15px] outline-none"
               style={{ color: 'var(--zp-ink-primary)' }}
             />
             {state.searchQuery && (
@@ -833,72 +863,74 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 type="button"
                 aria-label="清空搜索"
                 onClick={() => actions.setSearchQuery('')}
-                className="flex h-5 w-5 items-center justify-center rounded-full"
+                className="flex h-8 w-8 items-center justify-center rounded-full"
                 style={{ color: 'var(--zp-ink-tertiary)' }}
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-4 w-4" />
               </button>
             )}
           </div>
         </div>
 
-        {/* Minimal horizontal text category tabs */}
-        <div className="no-scrollbar flex items-center gap-4 overflow-x-auto px-4">
-          <button
-            type="button"
-            onClick={() => {
-              actions.setSelectedCategoryId(null);
-              actions.setOnlyStarred(false);
-            }}
-            className="relative shrink-0 pb-2 text-[13px] font-medium transition-colors"
-            style={{
-              color:
-                !state.selectedCategoryId && !state.onlyStarred
-                  ? 'var(--zp-ink-primary)'
-                  : 'var(--zp-ink-secondary)',
-            }}
-          >
-            全部
-            {!state.selectedCategoryId && !state.onlyStarred && (
-              <span
-                className="absolute inset-x-0 bottom-0 h-[1.5px]"
-                style={{ backgroundColor: 'var(--zp-ink-primary)' }}
-              />
-            )}
-          </button>
+        {/* Category filter tabs (shown once user creates custom categories) */}
+        {hasCustomCategories && (
+          <div className="no-scrollbar flex items-center gap-5 overflow-x-auto px-4">
+            <button
+              type="button"
+              onClick={() => {
+                actions.setSelectedCategoryId(null);
+                actions.setOnlyStarred(false);
+              }}
+              className="relative flex min-h-[42px] shrink-0 items-center text-[14.5px] font-medium transition-colors"
+              style={{
+                color:
+                  !state.selectedCategoryId && !state.onlyStarred
+                    ? 'var(--zp-ink-primary)'
+                    : 'var(--zp-ink-secondary)',
+              }}
+            >
+              全部
+              {!state.selectedCategoryId && !state.onlyStarred && (
+                <span
+                  className="absolute inset-x-0 bottom-0 h-[2px] rounded-full"
+                  style={{ backgroundColor: 'var(--zp-ink-primary)' }}
+                />
+              )}
+            </button>
 
-          {sortedCategories.map((cat) => {
-            const active = state.selectedCategoryId === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => {
-                  actions.setOnlyStarred(false);
-                  actions.setSelectedCategoryId(active ? null : cat.id);
-                }}
-                className="relative shrink-0 pb-2 text-[13px] font-medium transition-colors"
-                style={{ color: active ? 'var(--zp-ink-primary)' : 'var(--zp-ink-secondary)' }}
-              >
-                {cat.name}
-                {active && (
-                  <span
-                    className="absolute inset-x-0 bottom-0 h-[1.5px]"
-                    style={{ backgroundColor: 'var(--zp-ink-primary)' }}
-                  />
-                )}
-              </button>
-            );
-          })}
-        </div>
+            {sortedCategories.map((cat) => {
+              const active = state.selectedCategoryId === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => {
+                    actions.setOnlyStarred(false);
+                    actions.setSelectedCategoryId(active ? null : cat.id);
+                  }}
+                  className="relative flex min-h-[42px] shrink-0 items-center text-[14.5px] font-medium transition-colors"
+                  style={{ color: active ? 'var(--zp-ink-primary)' : 'var(--zp-ink-secondary)' }}
+                >
+                  {cat.name}
+                  {active && (
+                    <span
+                      className="absolute inset-x-0 bottom-0 h-[2px] rounded-full"
+                      style={{ backgroundColor: 'var(--zp-ink-primary)' }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {moreOpen && (
           <>
             <div className="fixed inset-0 z-30" onClick={() => setMoreOpen(false)} />
             <div
-              className="fixed right-3 z-40 w-44 rounded-[10px] border p-1 zp-float zp-anim-fade"
+              className="fixed right-3 z-40 w-52 rounded-2xl border p-1.5 zp-float zp-anim-fade"
               style={{
-                top: 'calc(48px + var(--hv-safe-top))',
+                top: 'calc(56px + var(--hv-safe-top))',
                 backgroundColor: 'var(--zp-surface-elevated)',
                 borderColor: 'var(--zp-border)',
               }}
@@ -910,9 +942,9 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   if (batchMode) exitBatchMode();
                   else setBatchMode(true);
                 }}
-                className="zp-ghost flex min-h-[36px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[13px]"
+                className="zp-ghost flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-[15px]"
               >
-                <CheckSquare className="h-3.5 w-3.5" style={{ color: 'var(--zp-ink-secondary)' }} />
+                <CheckSquare className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />
                 {batchMode ? '退出批量整理' : '批量整理'}
               </button>
               <button
@@ -921,12 +953,12 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setMoreOpen(false);
                   void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light');
                 }}
-                className="zp-ghost flex min-h-[36px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[13px]"
+                className="zp-ghost flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-[15px]"
               >
                 {state.settings.colorMode === 'light' ? (
-                  <Moon className="h-3.5 w-3.5" style={{ color: 'var(--zp-ink-secondary)' }} />
+                  <Moon className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />
                 ) : (
-                  <Sun className="h-3.5 w-3.5" style={{ color: 'var(--zp-ink-secondary)' }} />
+                  <Sun className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />
                 )}
                 {state.settings.colorMode === 'light' ? '深色模式' : '浅色模式'}
               </button>
@@ -936,9 +968,9 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setMoreOpen(false);
                   fileInputRef.current?.click();
                 }}
-                className="zp-ghost flex min-h-[36px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[13px]"
+                className="zp-ghost flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-[15px]"
               >
-                <FileUp className="h-3.5 w-3.5" style={{ color: 'var(--zp-ink-secondary)' }} />
+                <FileUp className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />
                 导入本地文件
               </button>
               <button
@@ -947,9 +979,9 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setMoreOpen(false);
                   actions.setBackupModalOpen(true);
                 }}
-                className="zp-ghost flex min-h-[36px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[13px]"
+                className="zp-ghost flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-[15px]"
               >
-                <Database className="h-3.5 w-3.5" style={{ color: 'var(--zp-ink-secondary)' }} />
+                <Database className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />
                 备份与恢复
               </button>
               <button
@@ -958,9 +990,9 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setMoreOpen(false);
                   actions.setGuideModalOpen(true);
                 }}
-                className="zp-ghost flex min-h-[36px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[13px]"
+                className="zp-ghost flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 text-left text-[15px]"
               >
-                <Settings className="h-3.5 w-3.5" style={{ color: 'var(--zp-ink-secondary)' }} />
+                <Settings className="h-[18px] w-[18px]" style={{ color: 'var(--zp-ink-secondary)' }} />
                 界面与设置
               </button>
             </div>
@@ -968,19 +1000,19 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
         )}
       </header>
 
-      {/* Clean 1px hairline list */}
-      <div className="flex-1" style={{ paddingBottom: 'calc(68px + var(--hv-safe-bottom))' }}>
+      {/* Clean mobile list */}
+      <div className="flex-1" style={{ paddingBottom: 'calc(84px + var(--hv-safe-bottom))' }}>
         {mobileGroups.length === 0 ? (
-          <div className="flex flex-col items-center justify-center px-6 py-24 text-center">
-            <p className="text-[14px] font-medium" style={{ color: 'var(--zp-ink-primary)' }}>
+          <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
+            <p className="text-[17px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
               {hasFilters ? '没有找到匹配文档' : '还没有保存的 HTML'}
             </p>
-            <p className="mt-1.5 max-w-[240px] text-[12.5px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
+            <p className="mt-2 max-w-[280px] text-[14px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
               {hasFilters
                 ? '换个关键词试试，或清除当前筛选。'
-                : '在其他应用打开 HTML 时选择本应用，即可自动保存。'}
+                : '从其他应用「分享」或「用其他应用打开」，或直接复制 HTML 代码后一键粘贴导入。'}
             </p>
-            <div className="mt-4">
+            <div className="mt-6 flex w-full max-w-[280px] flex-col gap-2.5">
               {hasFilters ? (
                 <button
                   type="button"
@@ -990,20 +1022,32 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                     actions.setSelectedAppId(null);
                     actions.setOnlyStarred(false);
                   }}
-                  className="h-[34px] rounded-[8px] border px-3.5 text-[12.5px] font-medium"
+                  className="h-12 w-full rounded-2xl border text-[15px] font-medium"
                   style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
                 >
                   清除筛选
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => actions.setSimulatorOpen(true)}
-                  className="h-[36px] rounded-[8px] px-4 text-[12.5px] font-medium"
-                  style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
-                >
-                  导入或模拟外部打开
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickClipboardImport()}
+                    className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-[15.5px] font-semibold active:opacity-90"
+                    style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
+                  >
+                    <ClipboardPaste className="h-5 w-5" />
+                    粘贴代码一键导入
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border text-[15px] font-medium active:opacity-80"
+                    style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
+                  >
+                    <FileUp className="h-5 w-5" />
+                    选择本地 HTML 文件
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -1012,7 +1056,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             {mobileGroups.map((group) => (
               <section key={group.label}>
                 <div
-                  className="border-b px-4 py-1.5 text-[11.5px] font-medium"
+                  className="border-b px-4 py-2 text-[13px] font-medium"
                   style={{
                     backgroundColor: 'var(--zp-sidebar)',
                     borderColor: 'var(--zp-border)',
@@ -1029,7 +1073,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                     return (
                       <div
                         key={doc.id}
-                        className="zp-row flex items-center border-b"
+                        className="zp-row flex min-h-[72px] items-center border-b"
                         style={{
                           borderColor: 'var(--zp-border)',
                           backgroundColor: batchMode && checked ? 'var(--zp-surface-subtle)' : undefined,
@@ -1040,27 +1084,31 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                           onClick={() =>
                             batchMode ? toggleSelectDoc(doc.id) : void actions.openDocument(doc.id)
                           }
-                          className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-2 text-left"
+                          className="flex min-w-0 flex-1 items-center gap-3.5 py-3.5 pl-4 pr-2 text-left"
                         >
                           {batchMode && renderSelectDot(checked)}
                           <div className="min-w-0 flex-1">
                             <div
-                              className="truncate text-[14px] font-medium leading-[20px]"
+                              className="truncate text-[16px] font-medium leading-[22px]"
                               style={{ color: 'var(--zp-ink-primary)' }}
                             >
                               {doc.title}
                             </div>
                             <div
-                              className="mt-1 flex items-center gap-1.5 truncate text-[12px] tabular-nums"
+                              className="mt-1.5 flex items-center gap-1.5 truncate text-[13px] tabular-nums"
                               style={{ color: 'var(--zp-ink-secondary)' }}
                             >
                               <span
-                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                className="h-2 w-2 shrink-0 rounded-full"
                                 style={{ backgroundColor: app.brandColor }}
                               />
                               <span className="truncate">{app.name}</span>
-                              <span>·</span>
-                              <span className="truncate">{cat?.name ?? '未分类'}</span>
+                              {cat && !cat.isSystem && (
+                                <>
+                                  <span>·</span>
+                                  <span className="truncate">{cat.name}</span>
+                                </>
+                              )}
                               <span>·</span>
                               <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
                             </div>
@@ -1071,10 +1119,10 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                             type="button"
                             aria-label="文档菜单"
                             onClick={() => setActionDoc(doc)}
-                            className="mr-1.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                            className="mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
                             style={{ color: 'var(--zp-ink-tertiary)' }}
                           >
-                            <MoreHorizontal className="h-4 w-4" />
+                            <MoreHorizontal className="h-5 w-5" />
                           </button>
                         )}
                       </div>
@@ -1089,20 +1137,20 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
 
       {batchMode && (
         <div
-          className="fixed inset-x-3 z-[35] mx-auto flex max-w-md items-center justify-between gap-2 rounded-full px-4 py-2.5 text-[12.5px] zp-float zp-anim-toast"
+          className="fixed inset-x-3 z-[35] mx-auto flex min-h-[50px] max-w-md items-center justify-between gap-2 rounded-full px-5 py-2.5 text-[14.5px] zp-float zp-anim-toast"
           style={{
-            bottom: 'calc(62px + var(--hv-safe-bottom))',
+            bottom: 'calc(74px + var(--hv-safe-bottom))',
             backgroundColor: 'var(--zp-toast-bg)',
             color: 'var(--zp-toast-fg)',
           }}
         >
           <span className="font-medium tabular-nums">已选 {selectedIds.size} 篇</span>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-4">
             <button
               type="button"
               disabled={selectedIds.size === 0}
               onClick={() => setBatchMoveOpen(true)}
-              className="font-medium underline-offset-2 hover:underline disabled:opacity-40"
+              className="min-h-[36px] font-medium disabled:opacity-40"
             >
               移到分类
             </button>
@@ -1110,7 +1158,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               type="button"
               disabled={selectedIds.size === 0}
               onClick={() => setBatchDeleteConfirm(true)}
-              className="font-medium underline-offset-2 hover:underline disabled:opacity-40"
+              className="min-h-[36px] font-medium disabled:opacity-40"
               style={{ color: 'var(--zp-toast-danger)' }}
             >
               删除
@@ -1118,7 +1166,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             <button
               type="button"
               onClick={exitBatchMode}
-              className="opacity-75 hover:opacity-100"
+              className="min-h-[36px] opacity-80"
             >
               取消
             </button>

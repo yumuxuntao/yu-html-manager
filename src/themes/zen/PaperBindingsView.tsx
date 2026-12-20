@@ -128,45 +128,37 @@ export const PaperBindingsView: React.FC<PaperBindingsViewProps> = ({ controller
       aria-checked={enabled}
       aria-label={label}
       onClick={onToggle}
-      className="relative inline-flex h-[20px] w-[34px] shrink-0 items-center rounded-full transition-colors"
+      className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors"
       style={{
         backgroundColor: enabled ? 'var(--zp-emerald)' : 'var(--zp-border-strong)',
       }}
     >
       <span
-        className="inline-block h-[16px] w-[16px] rounded-full bg-white shadow-sm transition-transform"
-        style={{ transform: enabled ? 'translateX(16px)' : 'translateX(2px)' }}
+        className="inline-block h-6 w-6 rounded-full bg-white shadow-sm transition-transform"
+        style={{ transform: enabled ? 'translateX(22px)' : 'translateX(2px)' }}
       />
     </button>
   );
 
   const body = (
-    <div className={isSidebar ? 'flex-1 overflow-y-auto px-2 pb-4 pt-1 no-scrollbar' : 'flex-1 px-4 pb-[76px] pt-3'}>
+    <div className={isSidebar ? 'flex-1 overflow-y-auto px-2 pb-4 pt-1 no-scrollbar' : 'flex-1 px-4 pb-[88px] pt-4'}>
       <div className="space-y-4">
         {boundGroups.length === 0 ? (
-          <div className="px-3 py-10 text-center">
-            <p className="text-[13.5px] font-medium" style={{ color: 'var(--zp-ink-primary)' }}>
+          <div className="px-4 py-12 text-center">
+            <p className="text-[16px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
               还没有已绑定的对话
             </p>
-            <p className="mt-1 text-[12px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
+            <p className="mt-2 text-[14px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
               绑定后，从对应 AI 应用打开 HTML 会自动存入指定分类。
             </p>
-            <div className="mt-4 flex items-center justify-center gap-2">
+            <div className="mt-5 flex items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={() => openCreateModal('deepseek')}
-                className="h-[34px] rounded-[7px] px-3.5 text-[12.5px] font-medium"
+                className="h-11 rounded-xl px-5 text-[15px] font-medium"
                 style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
               >
                 添加绑定
-              </button>
-              <button
-                type="button"
-                onClick={() => actions.setSimulatorOpen(true)}
-                className="h-[34px] rounded-[7px] border px-3 text-[12.5px] font-medium"
-                style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
-              >
-                模拟外部打开
               </button>
             </div>
           </div>
@@ -240,28 +232,28 @@ export const PaperBindingsView: React.FC<PaperBindingsViewProps> = ({ controller
                           )}
                         </div>
 
-                        <div className="mt-2 flex items-center justify-between gap-2">
+                        <div className="mt-3 flex items-center justify-between gap-2">
                           <button
                             type="button"
                             onClick={() => setPickerTarget({ kind: 'binding', binding: rule })}
-                            className="zp-ghost inline-flex h-[26px] items-center gap-1 rounded-[6px] border px-2 text-[11.5px] font-medium"
+                            className="zp-ghost inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 text-[13.5px] font-medium"
                             style={{
                               borderColor: 'var(--zp-border)',
                               color: 'var(--zp-ink-primary)',
                             }}
                           >
                             存入：{targetCat?.name ?? '未分类'}
-                            <ChevronDown className="h-3 w-3 opacity-60" />
+                            <ChevronDown className="h-4 w-4 opacity-60" />
                           </button>
 
                           <button
                             type="button"
                             aria-label="删除绑定"
                             onClick={() => void actions.deleteBinding(rule.id)}
-                            className="zp-ghost flex h-6 w-6 items-center justify-center rounded"
+                            className="zp-ghost flex h-10 w-10 items-center justify-center rounded-xl"
                             style={{ color: 'var(--zp-ink-tertiary)' }}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-[18px] w-[18px]" />
                           </button>
                         </div>
                       </div>
@@ -279,16 +271,16 @@ export const PaperBindingsView: React.FC<PaperBindingsViewProps> = ({ controller
             <button
               type="button"
               onClick={() => setShowUnbound((v) => !v)}
-              className="flex h-[32px] w-full items-center gap-1.5 px-1 text-left text-[12px] font-medium"
+              className="flex min-h-[44px] w-full items-center gap-2 px-1 text-left text-[14px] font-medium"
               style={{ color: 'var(--zp-ink-secondary)' }}
             >
-              {showUnbound ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-              <span>其他支持的 AI 应用（{unboundApps.length}）</span>
+              {showUnbound ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+              <span>支持的 AI 应用（{unboundApps.length}）</span>
             </button>
 
             {showUnbound && (
               <div
-                className="mt-1 overflow-hidden rounded-[9px] border"
+                className="mt-1.5 overflow-hidden rounded-2xl border"
                 style={{ backgroundColor: 'var(--zp-surface)', borderColor: 'var(--zp-border)' }}
               >
                 {unboundApps.map((appId, idx) => {
@@ -296,17 +288,17 @@ export const PaperBindingsView: React.FC<PaperBindingsViewProps> = ({ controller
                   return (
                     <div
                       key={appId}
-                      className={`flex min-h-[42px] items-center justify-between px-3 py-1.5 ${idx > 0 ? 'border-t' : ''}`}
+                      className={`flex min-h-[54px] items-center justify-between px-4 py-2 ${idx > 0 ? 'border-t' : ''}`}
                       style={idx > 0 ? { borderColor: 'var(--zp-border)' } : undefined}
                     >
-                      <div className="flex items-center gap-2">
-                        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: app.brandColor }} />
-                        <span className="text-[13px] font-medium">{app.name}</span>
+                      <div className="flex items-center gap-2.5">
+                        <span className="h-2 w-2 rounded-full" style={{ backgroundColor: app.brandColor }} />
+                        <span className="text-[15px] font-medium">{app.name}</span>
                       </div>
                       <button
                         type="button"
                         onClick={() => setPickerTarget({ kind: 'activate', appId: app.id, appName: app.name })}
-                        className="zp-ghost rounded-[6px] border px-2 py-1 text-[11.5px] font-medium"
+                        className="zp-ghost min-h-[36px] rounded-xl border px-3.5 text-[13.5px] font-medium"
                         style={{ borderColor: 'var(--zp-border)', color: 'var(--zp-ink-primary)' }}
                       >
                         绑定
@@ -324,19 +316,11 @@ export const PaperBindingsView: React.FC<PaperBindingsViewProps> = ({ controller
             <button
               type="button"
               onClick={() => openCreateModal()}
-              className="zp-ghost flex h-[32px] flex-1 items-center justify-center gap-1 rounded-[7px] border text-[12px] font-medium"
+              className="zp-ghost flex h-[34px] flex-1 items-center justify-center gap-1 rounded-[7px] border text-[12.5px] font-medium"
               style={{ borderColor: 'var(--zp-border)', color: 'var(--zp-ink-primary)' }}
             >
               <Plus className="h-3.5 w-3.5" />
               添加规则
-            </button>
-            <button
-              type="button"
-              onClick={() => actions.setSimulatorOpen(true)}
-              className="zp-ghost flex h-[32px] flex-1 items-center justify-center rounded-[7px] border text-[12px] font-medium"
-              style={{ borderColor: 'var(--zp-border)', color: 'var(--zp-ink-secondary)' }}
-            >
-              模拟外部打开
             </button>
           </div>
         )}
@@ -355,39 +339,31 @@ export const PaperBindingsView: React.FC<PaperBindingsViewProps> = ({ controller
             paddingTop: 'var(--hv-safe-top)',
           }}
         >
-          <div className="flex h-[48px] items-center justify-between">
-            <h1 className="text-[16px] font-semibold tracking-tight">AI 绑定</h1>
+          <div className="flex h-14 items-center justify-between">
+            <h1 className="text-[20px] font-bold tracking-tight">AI 绑定</h1>
             <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => actions.setSimulatorOpen(true)}
-                className="h-[30px] rounded-[7px] border px-2.5 text-[12px] font-medium"
-                style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
-              >
-                模拟外部打开
-              </button>
               <button
                 type="button"
                 aria-label="添加绑定"
                 onClick={() => openCreateModal()}
-                className="flex h-9 w-9 items-center justify-center rounded-lg"
+                className="flex h-11 w-11 items-center justify-center rounded-xl"
                 style={{ color: 'var(--zp-ink-primary)' }}
               >
-                <Plus className="h-[19px] w-[19px]" />
+                <Plus className="h-[22px] w-[22px]" />
               </button>
               <button
                 type="button"
                 aria-label="设置"
                 onClick={() => actions.setGuideModalOpen(true)}
-                className="-mr-1.5 flex h-9 w-9 items-center justify-center rounded-lg"
+                className="-mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
-                <Settings className="h-[18px] w-[18px]" />
+                <Settings className="h-[21px] w-[21px]" />
               </button>
             </div>
           </div>
-          <p className="pb-2.5 text-[12px]" style={{ color: 'var(--zp-ink-secondary)' }}>
-            绑定后，下次从对应对话打开 HTML 自动存入指定分类。
+          <p className="pb-3 text-[13.5px]" style={{ color: 'var(--zp-ink-secondary)' }}>
+            绑定后，下次从对应 AI 对话打开 HTML 自动存入指定分类。
           </p>
         </header>
       )}

@@ -67,8 +67,8 @@ export const PaperAutoToast: React.FC<PaperAutoToastProps> = ({
   }, [notice, actions]);
 
   const bottomClass = state.activeDocId
-    ? 'bottom-[64px] md:bottom-5'
-    : 'bottom-[66px] md:bottom-5';
+    ? 'bottom-[74px] md:bottom-5'
+    : 'bottom-[76px] md:bottom-5';
 
   return (
     <>
@@ -86,7 +86,7 @@ export const PaperAutoToast: React.FC<PaperAutoToastProps> = ({
           onTouchStart={() => setPaused(true)}
           onTouchEnd={() => setPaused(false)}
         >
-          <div className="flex items-center gap-2.5 whitespace-nowrap px-4 py-2 text-[12.5px]">
+          <div className="flex min-h-[44px] items-center gap-3 whitespace-nowrap px-4 py-2 text-[14px]">
             <span
               className="h-1.5 w-1.5 shrink-0 rounded-full"
               style={{ backgroundColor: 'var(--zp-emerald)' }}
@@ -131,7 +131,7 @@ export const PaperAutoToast: React.FC<PaperAutoToastProps> = ({
       {notice && !evt && (
         <div
           key={notice.id}
-          className={`fixed left-1/2 z-[59] flex max-w-[calc(100vw-28px)] -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2 text-[12.5px] zp-float zp-anim-toast ${bottomClass}`}
+          className={`fixed left-1/2 z-[59] flex min-h-[44px] max-w-[calc(100vw-28px)] -translate-x-1/2 items-center gap-2.5 rounded-full px-4 py-2 text-[14px] zp-float zp-anim-toast ${bottomClass}`}
           style={{
             backgroundColor: 'var(--zp-toast-bg)',
             color: 'var(--zp-toast-fg)',
