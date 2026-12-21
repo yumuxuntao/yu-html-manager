@@ -43,7 +43,7 @@ export const PaperAutoToast: React.FC<PaperAutoToastProps> = ({
         type="button"
         aria-label="关闭提示"
         onClick={() => actions.dismissNotice()}
-        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-75 hover:opacity-100"
+        className="zp-btn-press flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-75 hover:opacity-100"
       >
         <X className="h-3.5 w-3.5" />
       </button>

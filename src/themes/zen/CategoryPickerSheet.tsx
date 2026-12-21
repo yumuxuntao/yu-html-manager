@@ -98,7 +98,7 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
             type="button"
             aria-label="关闭"
             onClick={onClose}
-            className="zp-ghost -mr-2 -mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
+            className="zp-ghost zp-btn-press -mr-2 -mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
             style={{ color: 'var(--zp-ink-secondary)' }}
           >
             <X className="h-5 w-5" />
@@ -106,7 +106,7 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
         </div>
 
         <div className="max-h-[48dvh] space-y-1 overflow-y-auto no-scrollbar">
-          {sorted.map((cat) => {
+          {sorted.map((cat, idx) => {
             const active = selectedId === cat.id;
             return (
               <button
@@ -123,11 +123,14 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
                     setBusy(false);
                   }
                 }}
-                className="flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3.5 py-2 text-left transition-colors disabled:opacity-50"
-                style={{
-                  backgroundColor: active ? 'var(--zp-surface-subtle)' : 'transparent',
-                  color: 'var(--zp-ink-primary)',
-                }}
+                className="zp-press zp-sheet-item flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3.5 py-2 text-left disabled:opacity-50"
+                style={
+                  {
+                    backgroundColor: active ? 'var(--zp-surface-subtle)' : 'transparent',
+                    color: 'var(--zp-ink-primary)',
+                    '--stagger-i': Math.min(idx, 10),
+                  } as React.CSSProperties
+                }
               >
                 <span className="shrink-0 opacity-80">
                   {renderCategoryIcon(cat.icon, 'h-[18px] w-[18px]', cat.color)}
@@ -140,7 +143,9 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
                     </span>
                   )}
                 </span>
-                {active && <Check className="h-4 w-4 shrink-0" style={{ color: 'var(--zp-ink-primary)' }} />}
+                {active && (
+                  <Check className="zp-check-pop h-4 w-4 shrink-0" style={{ color: 'var(--zp-ink-primary)' }} />
+                )}
               </button>
             );
           })}
@@ -149,8 +154,13 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
             <button
               type="button"
               onClick={() => setCreating(true)}
-              className="mt-1 flex min-h-[48px] w-full items-center gap-2.5 rounded-xl px-3.5 text-[15px] font-medium transition-colors"
-              style={{ color: 'var(--zp-ink-secondary)' }}
+              className="zp-ghost zp-btn-press zp-sheet-item mt-1 flex min-h-[48px] w-full items-center gap-2.5 rounded-xl px-3.5 text-[15px] font-medium"
+              style={
+                {
+                  color: 'var(--zp-ink-secondary)',
+                  '--stagger-i': Math.min(sorted.length, 10),
+                } as React.CSSProperties
+              }
             >
               <Plus className="h-5 w-5" />
               新建分类
@@ -184,7 +194,7 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
                       type="button"
                       aria-label={`选择颜色 ${c}`}
                       onClick={() => setNewColor(c)}
-                      className="h-4 w-4 rounded-full"
+                      className="zp-btn-press h-4 w-4 rounded-full"
                       style={{
                         backgroundColor: c,
                         outline: newColor === c ? '2px solid var(--zp-ink-primary)' : 'none',
@@ -197,7 +207,7 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
                   <button
                     type="button"
                     onClick={() => setCreating(false)}
-                    className="rounded-md px-2 py-1 text-[12px]"
+                    className="zp-btn-press rounded-md px-2 py-1 text-[12px]"
                     style={{ color: 'var(--zp-ink-secondary)' }}
                   >
                     取消
@@ -205,7 +215,7 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
                   <button
                     type="submit"
                     disabled={!newName.trim() || busy}
-                    className="rounded-[6px] px-2.5 py-1 text-[12px] font-medium disabled:opacity-40"
+                    className="zp-btn-press rounded-[6px] px-2.5 py-1 text-[12px] font-medium disabled:opacity-40"
                     style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
                   >
                     创建
@@ -223,7 +233,7 @@ export const CategoryPickerSheet: React.FC<CategoryPickerSheetProps> = ({
               await onClear();
               onClose();
             }}
-            className="mt-2.5 min-h-[36px] w-full rounded-[8px] border text-[12.5px] font-medium"
+            className="zp-btn-press mt-2.5 min-h-[36px] w-full rounded-[8px] border text-[12.5px] font-medium"
             style={{
               borderColor: 'var(--zp-border)',
               color: 'var(--zp-danger)',

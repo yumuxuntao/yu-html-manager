@@ -20,7 +20,7 @@ import { useHorizontalSwipe } from '../../shared/useHorizontalSwipe';
 import { PaperAutoToast } from './PaperAutoToast';
 import { PaperCategoriesView } from './PaperCategoriesView';
 import { PaperLibraryView } from './PaperLibraryView';
-import { PaperViewerOverlay } from './PaperViewerOverlay';
+import { PaperViewerOverlay, type ViewerMotionEvent } from './PaperViewerOverlay';
 import { ZenHomeSwitcherBar } from './ZenHomeSwitcherBar';
 import './zen.css';
 
@@ -57,6 +57,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const [createFolderNonce, setCreateFolderNonce] = useState(0);
   const [enterBatchNonce, setEnterBatchNonce] = useState(0);
   const [homeMoreOpen, setHomeMoreOpen] = useState(false);
+  const [viewerBusy, setViewerBusy] = useState(false);
   const [dragOffsetX, setDragOffsetX] = useState(0);
   const [isRebounding, setIsRebounding] = useState(false);
   const didAutoSelectRef = useRef(false);
@@ -70,6 +71,8 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const homeFileInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const visibleDocIdsRef = useRef<string[]>([]);
+  const homeLayerRef = useRef<HTMLDivElement | null>(null);
+  const homeScrimRef = useRef<HTMLDivElement | null>(null);
 
   const hasCategoryDetail = Boolean(
     state.selectedCategoryId || state.onlyStarred || state.selectedAppId
@@ -275,6 +278,108 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     BACK_PRIORITY.TAB
   );
 
+  const handleMobileViewerMotion = useCallback((event: ViewerMotionEvent) => {
+    const home = homeLayerRef.current;
+    const scrim = homeScrimRef.current;
+    const EASE_OUT = 'cubic-bezier(0.32, 0.72, 0, 1)';
+
+    switch (event.type) {
+      case 'prepare-enter':
+        setViewerBusy(true);
+        if (home) {
+          home.style.willChange = 'transform';
+          home.style.transition = 'none';
+          home.style.transform = 'translate3d(0, 0, 0)';
+        }
+        if (scrim) {
+          scrim.style.display = 'block';
+          scrim.style.transition = 'none';
+          scrim.style.opacity = '0';
+        }
+        break;
+      case 'enter':
+        if (home) {
+          home.style.transition = `transform 280ms ${EASE_OUT}`;
+          home.style.transform = 'translate3d(-20%, 0, 0)';
+        }
+        if (scrim) {
+          scrim.style.transition = `opacity 280ms ${EASE_OUT}`;
+          scrim.style.opacity = '1';
+        }
+        break;
+      case 'open':
+        setViewerBusy(true);
+        if (home) {
+          home.style.willChange = '';
+          home.style.transition = '';
+          home.style.transform = 'translate3d(-20%, 0, 0)';
+        }
+        if (scrim) {
+          scrim.style.display = 'block';
+          scrim.style.transition = '';
+          scrim.style.opacity = '1';
+        }
+        break;
+      case 'drag': {
+        const p = Math.max(0, Math.min(1, event.progress));
+        if (home) {
+          home.style.willChange = 'transform';
+          home.style.transition = 'none';
+          home.style.transform = `translate3d(${(-20 * (1 - p)).toFixed(3)}%, 0, 0)`;
+        }
+        if (scrim) {
+          scrim.style.display = 'block';
+          scrim.style.transition = 'none';
+          scrim.style.opacity = String(1 - p);
+        }
+        break;
+      }
+      case 'snap-open':
+        if (home) {
+          home.style.transition = `transform 240ms ${EASE_OUT}`;
+          home.style.transform = 'translate3d(-20%, 0, 0)';
+        }
+        if (scrim) {
+          scrim.style.display = 'block';
+          scrim.style.transition = `opacity 240ms ${EASE_OUT}`;
+          scrim.style.opacity = '1';
+        }
+        break;
+      case 'close':
+        setViewerBusy(true);
+        if (home) {
+          home.style.willChange = 'transform';
+          home.style.transition = `transform 250ms ${EASE_OUT}`;
+          home.style.transform = 'translate3d(0, 0, 0)';
+        }
+        if (scrim) {
+          scrim.style.display = 'block';
+          scrim.style.transition = `opacity 250ms ${EASE_OUT}`;
+          scrim.style.opacity = '0';
+        }
+        break;
+      case 'idle':
+        setViewerBusy(false);
+        if (home) {
+          home.style.transition = '';
+          home.style.transform = '';
+          home.style.willChange = '';
+        }
+        if (scrim) {
+          scrim.style.transition = '';
+          scrim.style.opacity = '0';
+          scrim.style.display = 'none';
+        }
+        break;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isDesktop) {
+      setViewerBusy(false);
+    }
+  }, [isDesktop]);
+
   const swipeEnabled =
     !isDesktop &&
     !hasCategoryDetail &&
@@ -282,6 +387,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     !libraryBatchMode &&
     !folderBatchMode &&
     !homeMoreOpen &&
+    !viewerBusy &&
     !state.activeDocId &&
     !state.simulatorOpen &&
     !state.backupModalOpen &&
@@ -464,7 +570,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   aria-label="导入文档"
                   title="导入文档"
                   onClick={() => actions.setSimulatorOpen(true)}
-                  className="zp-ghost flex h-7 w-7 items-center justify-center rounded-md"
+                  className="zp-ghost zp-btn-press flex h-7 w-7 items-center justify-center rounded-md"
                   style={{ color: 'var(--zp-ink-secondary)' }}
                 >
                   <Plus className="h-4 w-4" />
@@ -473,8 +579,9 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   type="button"
                   aria-label="设置"
                   title="设置与外观切换"
+                  data-open={state.guideModalOpen ? 'true' : 'false'}
                   onClick={() => actions.setGuideModalOpen(true)}
-                  className="zp-ghost flex h-7 w-7 items-center justify-center rounded-md"
+                  className="zp-ghost zp-btn-press zp-gear-btn flex h-7 w-7 items-center justify-center rounded-md"
                   style={{ color: 'var(--zp-ink-secondary)' }}
                 >
                   <Settings className="h-[15px] w-[15px]" />
@@ -542,124 +649,140 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
             }}
           />
 
-          {/* Steady mobile home header — stays completely anchored while only content below flips */}
-          {!hasCategoryDetail && !quickImportCategoryId && !libraryBatchMode && !folderBatchMode && (
-            <header
-              className="sticky top-0 z-20 border-b"
-              style={{
-                backgroundColor: 'var(--zp-bg)',
-                borderColor: 'var(--zp-border)',
-                paddingTop: 'var(--hv-safe-top)',
-              }}
-            >
-              <div className="flex h-14 items-center justify-between gap-2 px-4">
-                <h1 className="text-[20px] font-bold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
-                  Yu's HTML
-                </h1>
-                <div className="flex items-center gap-1">
-                  <div key={activeMobileView} className="zp-action-swap flex items-center gap-1">
-                    {activeMobileView === 'docs' ? (
-                      <>
+          {/* Mobile home layer — transform stays `none` while idle so sticky header works normally */}
+          <div ref={homeLayerRef} className="flex min-h-[100dvh] flex-1 flex-col">
+            {/* Steady mobile home header — stays completely anchored while only content below flips */}
+            {!hasCategoryDetail && !quickImportCategoryId && !libraryBatchMode && !folderBatchMode && (
+              <header
+                className="sticky top-0 z-20 border-b"
+                style={{
+                  backgroundColor: 'var(--zp-bg)',
+                  borderColor: 'var(--zp-border)',
+                  paddingTop: 'var(--hv-safe-top)',
+                }}
+              >
+                <div className="flex h-14 items-center justify-between gap-2 px-4">
+                  <h1 className="text-[20px] font-bold tracking-tight" style={{ color: 'var(--zp-ink-primary)' }}>
+                    Yu's HTML
+                  </h1>
+                  <div className="flex items-center gap-1">
+                    <div key={activeMobileView} className="zp-action-swap flex items-center gap-1">
+                      {activeMobileView === 'docs' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleHomeClipboardImport()}
+                            className="zp-btn-press inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium"
+                            style={{
+                              borderColor: 'var(--zp-border-strong)',
+                              backgroundColor: 'var(--zp-surface-subtle)',
+                              color: 'var(--zp-ink-primary)',
+                            }}
+                          >
+                            <ClipboardPaste className="h-4 w-4" />
+                            粘贴
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="导入文档"
+                            onClick={() => actions.setSimulatorOpen(true)}
+                            className="zp-ghost zp-btn-press flex h-11 w-11 items-center justify-center rounded-xl"
+                            style={{ color: 'var(--zp-ink-primary)' }}
+                          >
+                            <Plus className="h-[22px] w-[22px]" />
+                          </button>
+                        </>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => void handleHomeClipboardImport()}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+                          onClick={() => setCreateFolderNonce((n) => n + 1)}
+                          className="zp-btn-press inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium"
                           style={{
                             borderColor: 'var(--zp-border-strong)',
                             backgroundColor: 'var(--zp-surface-subtle)',
                             color: 'var(--zp-ink-primary)',
                           }}
                         >
-                          <ClipboardPaste className="h-4 w-4" />
-                          粘贴
+                          <FolderPlus className="h-4 w-4" />
+                          新建文件夹
                         </button>
-                        <button
-                          type="button"
-                          aria-label="导入文档"
-                          onClick={() => actions.setSimulatorOpen(true)}
-                          className="zp-ghost flex h-11 w-11 items-center justify-center rounded-xl"
-                          style={{ color: 'var(--zp-ink-primary)' }}
-                        >
-                          <Plus className="h-[22px] w-[22px]" />
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setCreateFolderNonce((n) => n + 1)}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
-                        style={{
-                          borderColor: 'var(--zp-border-strong)',
-                          backgroundColor: 'var(--zp-surface-subtle)',
-                          color: 'var(--zp-ink-primary)',
-                        }}
-                      >
-                        <FolderPlus className="h-4 w-4" />
-                        新建文件夹
-                      </button>
-                    )}
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="更多设置"
+                      data-open={homeMoreOpen || state.guideModalOpen ? 'true' : 'false'}
+                      onClick={() => setHomeMoreOpen(true)}
+                      className="zp-ghost zp-btn-press zp-gear-btn -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
+                      style={{ color: 'var(--zp-ink-secondary)' }}
+                    >
+                      <Settings className="h-[21px] w-[21px]" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    aria-label="更多设置"
-                    onClick={() => setHomeMoreOpen(true)}
-                    className="zp-ghost -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
-                    style={{ color: 'var(--zp-ink-secondary)' }}
-                  >
-                    <Settings className="h-[21px] w-[21px]" />
-                  </button>
                 </div>
-              </div>
 
-              <ZenHomeSwitcherBar
-                primaryView={primaryView}
-                activeView={activeMobileView}
-                docsCount={state.documents.length}
-                foldersCount={foldersCount}
-                onSelectView={handleSelectMobileView}
-                onSwapOrder={handleSwapHomeOrder}
-                swapSpinNonce={swapSpinNonce}
-              />
-            </header>
-          )}
+                <ZenHomeSwitcherBar
+                  primaryView={primaryView}
+                  activeView={activeMobileView}
+                  docsCount={state.documents.length}
+                  foldersCount={foldersCount}
+                  onSelectView={handleSelectMobileView}
+                  onSwapOrder={handleSwapHomeOrder}
+                  swapSpinNonce={swapSpinNonce}
+                />
+              </header>
+            )}
 
-          <main className="zp-page-stage flex flex-1 flex-col" {...swipeHandlers}>
-            <div
-              className={`flex flex-1 flex-col ${pageAnimClass}`}
-              style={pageDragStyle}
-              onAnimationEnd={(e) => {
-                if (e.target === e.currentTarget) {
-                  setPageAnim(null);
-                  if (animTimerRef.current) {
-                    clearTimeout(animTimerRef.current);
-                    animTimerRef.current = null;
+            <main className="zp-page-stage flex flex-1 flex-col" {...swipeHandlers}>
+              <div
+                className={`flex flex-1 flex-col ${pageAnimClass}`}
+                style={pageDragStyle}
+                onAnimationEnd={(e) => {
+                  if (e.target === e.currentTarget) {
+                    setPageAnim(null);
+                    if (animTimerRef.current) {
+                      clearTimeout(animTimerRef.current);
+                      animTimerRef.current = null;
+                    }
                   }
-                }
-              }}
-            >
-              {activeMobileView === 'docs' || hasCategoryDetail || Boolean(quickImportCategoryId) ? (
-                <PaperLibraryView
-                  controller={controller}
-                  variant="mobile-page"
-                  hideHomeHeader
-                  enterBatchNonce={enterBatchNonce}
-                  onExitFolderDetail={handleExitFolderDetail}
-                  onBatchModeChange={setLibraryBatchMode}
-                  quickImportCategoryId={quickImportCategoryId}
-                  onFinishQuickImport={handleFinishQuickImport}
-                />
-              ) : (
-                <PaperCategoriesView
-                  controller={controller}
-                  hideHomeHeader
-                  createFolderNonce={createFolderNonce}
-                  onOpenCategoryInLibrary={handleOpenCategory}
-                  onStartQuickImport={handleStartQuickImport}
-                  onBatchModeChange={setFolderBatchMode}
-                />
-              )}
-            </div>
-          </main>
+                }}
+              >
+                {activeMobileView === 'docs' || hasCategoryDetail || Boolean(quickImportCategoryId) ? (
+                  <PaperLibraryView
+                    controller={controller}
+                    variant="mobile-page"
+                    hideHomeHeader
+                    enterBatchNonce={enterBatchNonce}
+                    onExitFolderDetail={handleExitFolderDetail}
+                    onBatchModeChange={setLibraryBatchMode}
+                    quickImportCategoryId={quickImportCategoryId}
+                    onFinishQuickImport={handleFinishQuickImport}
+                  />
+                ) : (
+                  <PaperCategoriesView
+                    controller={controller}
+                    hideHomeHeader
+                    createFolderNonce={createFolderNonce}
+                    onOpenCategoryInLibrary={handleOpenCategory}
+                    onStartQuickImport={handleStartQuickImport}
+                    onBatchModeChange={setFolderBatchMode}
+                  />
+                )}
+              </div>
+            </main>
+          </div>
+
+          {/* Subtle dim scrim synchronized with mobile viewer slide transition */}
+          <div
+            ref={homeScrimRef}
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 z-30"
+            style={{
+              backgroundColor: 'var(--zp-viewer-scrim)',
+              opacity: 0,
+              display: 'none',
+            }}
+          />
 
           {/* Unified mobile "More" action sheet anchored to steady Settings button */}
           {homeMoreOpen && (
@@ -683,72 +806,85 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                   更多
                 </div>
                 <div className="space-y-0.5 py-1">
-                  {activeMobileView === 'docs' && state.documents.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHomeMoreOpen(false);
-                        setEnterBatchNonce((n) => n + 1);
-                      }}
-                      className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                    >
-                      <CheckSquare className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
-                      批量整理
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHomeMoreOpen(false);
-                      void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light');
-                    }}
-                    className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                  >
-                    {state.settings.colorMode === 'light' ? (
-                      <Moon className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
-                    ) : (
-                      <Sun className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
-                    )}
-                    {state.settings.colorMode === 'light' ? '深色模式' : '浅色模式'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHomeMoreOpen(false);
-                      homeFileInputRef.current?.click();
-                    }}
-                    className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                  >
-                    <FileUp className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
-                    导入本地文件
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHomeMoreOpen(false);
-                      actions.setBackupModalOpen(true);
-                    }}
-                    className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                  >
-                    <Database className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
-                    备份与恢复
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHomeMoreOpen(false);
-                      actions.setGuideModalOpen(true);
-                    }}
-                    className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                  >
-                    <Settings className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
-                    界面与设置
-                  </button>
+                  {(() => {
+                    const showBatch = activeMobileView === 'docs' && state.documents.length > 0;
+                    const offset = showBatch ? 1 : 0;
+                    return (
+                      <>
+                        {showBatch && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHomeMoreOpen(false);
+                              setEnterBatchNonce((n) => n + 1);
+                            }}
+                            className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                            style={{ '--stagger-i': 0 } as React.CSSProperties}
+                          >
+                            <CheckSquare className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                            批量整理
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHomeMoreOpen(false);
+                            void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light');
+                          }}
+                          className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                          style={{ '--stagger-i': offset } as React.CSSProperties}
+                        >
+                          {state.settings.colorMode === 'light' ? (
+                            <Moon className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                          ) : (
+                            <Sun className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                          )}
+                          {state.settings.colorMode === 'light' ? '深色模式' : '浅色模式'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHomeMoreOpen(false);
+                            homeFileInputRef.current?.click();
+                          }}
+                          className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                          style={{ '--stagger-i': offset + 1 } as React.CSSProperties}
+                        >
+                          <FileUp className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                          导入本地文件
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHomeMoreOpen(false);
+                            actions.setBackupModalOpen(true);
+                          }}
+                          className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                          style={{ '--stagger-i': offset + 2 } as React.CSSProperties}
+                        >
+                          <Database className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                          备份与恢复
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHomeMoreOpen(false);
+                            actions.setGuideModalOpen(true);
+                          }}
+                          className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                          style={{ '--stagger-i': offset + 3 } as React.CSSProperties}
+                        >
+                          <Settings className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                          界面与设置
+                        </button>
+                      </>
+                    );
+                  })()}
                 </div>
                 <button
                   type="button"
                   onClick={() => setHomeMoreOpen(false)}
-                  className="mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80"
+                  className="zp-btn-press mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium"
                   style={{
                     backgroundColor: 'var(--zp-surface-subtle)',
                     color: 'var(--zp-ink-secondary)',
@@ -760,7 +896,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
             </div>
           )}
 
-          <PaperViewerOverlay controller={controller} />
+          <PaperViewerOverlay controller={controller} onMobileMotion={handleMobileViewerMotion} />
         </>
       )}
 

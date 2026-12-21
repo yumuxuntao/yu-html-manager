@@ -78,11 +78,77 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
 
+  const [exitingDocIds, setExitingDocIds] = useState<Set<string>>(() => new Set());
+  const exitingDocIdsRef = useRef<Set<string>>(new Set());
+  const exitTimersRef = useRef<Set<number>>(new Set());
+  const pendingDeletesRef = useRef<Set<() => void>>(new Set());
+  const mountedRef = useRef(true);
+  const [starPopMap, setStarPopMap] = useState<Record<string, number>>({});
+
   const [quickImportSelectedIds, setQuickImportSelectedIds] = useState<Set<string>>(() => new Set());
   const [quickImportBusy, setQuickImportBusy] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastEnterBatchNonceRef = useRef(enterBatchNonce);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const timerId of exitTimersRef.current) {
+        window.clearTimeout(timerId);
+      }
+      exitTimersRef.current.clear();
+      // Flush any confirmed pending deletes immediately so navigating away mid-collapse never drops them
+      const pending = Array.from(pendingDeletesRef.current);
+      pendingDeletesRef.current.clear();
+      for (const commit of pending) {
+        commit();
+      }
+    };
+  }, []);
+
+  const prefersReducedMotion = () =>
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
+  const scheduleExitTimer = (fn: () => void, delayMs: number) => {
+    const timerId = window.setTimeout(() => {
+      exitTimersRef.current.delete(timerId);
+      fn();
+    }, delayMs);
+    exitTimersRef.current.add(timerId);
+    return timerId;
+  };
+
+  const triggerStarPop = (docId: string) => {
+    setStarPopMap((prev) => ({ ...prev, [docId]: (prev[docId] ?? 0) + 1 }));
+  };
+
+  const handleDeleteDocWithCollapse = (docId: string) => {
+    if (exitingDocIdsRef.current.has(docId)) return;
+    const commitDelete = () => {
+      pendingDeletesRef.current.delete(commitDelete);
+      void (async () => {
+        try {
+          await actions.deleteDocument(docId);
+        } finally {
+          exitingDocIdsRef.current.delete(docId);
+          if (mountedRef.current) {
+            setExitingDocIds(new Set(exitingDocIdsRef.current));
+          }
+        }
+      })();
+    };
+    exitingDocIdsRef.current.add(docId);
+    if (prefersReducedMotion()) {
+      commitDelete();
+      return;
+    }
+    setExitingDocIds(new Set(exitingDocIdsRef.current));
+    pendingDeletesRef.current.add(commitDelete);
+    scheduleExitTimer(commitDelete, 210);
+  };
 
   useEffect(() => {
     if (enterBatchNonce > lastEnterBatchNonceRef.current) {
@@ -399,9 +465,82 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     }
   };
 
+  const handleBatchDeleteWithCascade = () => {
+    if (batchBusy) return;
+    const baseOrder = isSidebar
+      ? sortedCategories.flatMap((cat) => (docsByCategory.get(cat.id) ?? []).map((d) => d.id))
+      : mobileGroups.flatMap((g) => g.items.map((d) => d.id));
+    const ordered = baseOrder.filter(
+      (id) => selectedIds.has(id) && !exitingDocIdsRef.current.has(id)
+    );
+    const seen = new Set(ordered);
+    for (const id of selectedIds) {
+      if (!seen.has(id) && !exitingDocIdsRef.current.has(id)) {
+        ordered.push(id);
+      }
+    }
+    if (ordered.length === 0) {
+      exitBatchMode();
+      return;
+    }
+
+    setBatchBusy(true);
+    setBatchDeleteConfirm(false);
+
+    const rawTotal = ordered.length > 1 ? (ordered.length - 1) * 26 : 0;
+    const staggerTotal = Math.min(rawTotal, 150);
+
+    const markExiting = (docId: string) => {
+      exitingDocIdsRef.current.add(docId);
+      if (mountedRef.current) {
+        setExitingDocIds(new Set(exitingDocIdsRef.current));
+      }
+    };
+
+    const commitBatchDelete = () => {
+      pendingDeletesRef.current.delete(commitBatchDelete);
+      void (async () => {
+        try {
+          await actions.batchDeleteDocuments(ordered);
+        } finally {
+          for (const id of ordered) {
+            exitingDocIdsRef.current.delete(id);
+          }
+          if (mountedRef.current) {
+            setExitingDocIds(new Set(exitingDocIdsRef.current));
+            exitBatchMode();
+          }
+        }
+      })();
+    };
+
+    if (prefersReducedMotion()) {
+      for (const id of ordered) exitingDocIdsRef.current.add(id);
+      commitBatchDelete();
+      return;
+    }
+
+    ordered.forEach((id, idx) => {
+      const delay =
+        idx === 0
+          ? 0
+          : rawTotal <= 150
+            ? idx * 26
+            : Math.round((idx / (ordered.length - 1)) * 150);
+      if (delay === 0) {
+        markExiting(id);
+      } else {
+        scheduleExitTimer(() => markExiting(id), delay);
+      }
+    });
+
+    pendingDeletesRef.current.add(commitBatchDelete);
+    scheduleExitTimer(commitBatchDelete, 220 + staggerTotal);
+  };
+
   const renderSelectDot = (checked: boolean, size: 'sm' | 'md' = 'sm') => (
     <span
-      className={`flex shrink-0 items-center justify-center rounded-full border transition-colors ${
+      className={`zp-check-pop flex shrink-0 items-center justify-center rounded-full border transition-colors ${
         size === 'md' ? 'h-[22px] w-[22px]' : 'h-[17px] w-[17px]'
       }`}
       style={
@@ -417,7 +556,12 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             }
       }
     >
-      {checked && <Check className={size === 'md' ? 'h-3.5 w-3.5' : 'h-3 w-3'} strokeWidth={2.5} />}
+      {checked && (
+        <Check
+          className={`zp-check-pop ${size === 'md' ? 'h-3.5 w-3.5' : 'h-3 w-3'}`}
+          strokeWidth={2.5}
+        />
+      )}
     </span>
   );
 
@@ -494,9 +638,19 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             <div className="space-y-0.5 py-1">
               {[
                 {
-                  icon: <Star className="h-[22px] w-[22px]" style={{ color: actionDoc.starred ? '#D97706' : 'var(--zp-ink-secondary)' }} fill={actionDoc.starred ? 'currentColor' : 'none'} />,
+                  icon: (
+                    <Star
+                      key={starPopMap[actionDoc.id] ?? 0}
+                      className={`h-[22px] w-[22px] ${(starPopMap[actionDoc.id] ?? 0) > 0 ? 'zp-star-pop' : ''}`}
+                      style={{ color: actionDoc.starred ? '#D97706' : 'var(--zp-ink-secondary)' }}
+                      fill={actionDoc.starred ? 'currentColor' : 'none'}
+                    />
+                  ),
                   label: actionDoc.starred ? '取消收藏' : '收藏',
-                  onClick: () => void actions.toggleStar(actionDoc.id),
+                  onClick: () => {
+                    triggerStarPop(actionDoc.id);
+                    void actions.toggleStar(actionDoc.id);
+                  },
                 },
                 {
                   icon: <Pencil className="h-[22px] w-[22px]" style={{ color: 'var(--zp-ink-secondary)' }} />,
@@ -525,21 +679,32 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   icon: <Trash2 className="h-[22px] w-[22px]" style={{ color: 'var(--zp-danger)' }} />,
                   label: '删除',
                   danger: true,
-                  onClick: () => setDeleteDoc(actionDoc),
+                  disabled: exitingDocIds.has(actionDoc.id),
+                  onClick: () => {
+                    if (!exitingDocIdsRef.current.has(actionDoc.id)) {
+                      setDeleteDoc(actionDoc);
+                    }
+                  },
                 },
-              ].map((item) => (
+              ].map((item, idx) => (
                 <React.Fragment key={item.label}>
                   {item.danger && (
                     <div className="my-1.5 border-t" style={{ borderColor: 'var(--zp-border)' }} />
                   )}
                   <button
                     type="button"
+                    disabled={item.disabled}
                     onClick={() => {
                       setActionDoc(null);
                       item.onClick();
                     }}
-                    className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                    style={{ color: item.danger ? 'var(--zp-danger)' : 'var(--zp-ink-primary)' }}
+                    className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium disabled:opacity-40"
+                    style={
+                      {
+                        color: item.danger ? 'var(--zp-danger)' : 'var(--zp-ink-primary)',
+                        '--stagger-i': idx,
+                      } as React.CSSProperties
+                    }
                   >
                     {item.icon}
                     {item.label}
@@ -550,7 +715,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             <button
               type="button"
               onClick={() => setActionDoc(null)}
-              className="mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80 md:hidden"
+              className="zp-btn-press mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80 md:hidden"
               style={{
                 backgroundColor: 'var(--zp-surface-subtle)',
                 color: 'var(--zp-ink-secondary)',
@@ -609,14 +774,14 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setRenameDoc(null)}
-                className="h-10 rounded-xl px-4 text-[14.5px]"
+                className="zp-btn-press h-10 rounded-xl px-4 text-[14.5px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
               </button>
               <button
                 type="submit"
-                className="h-10 rounded-xl px-5 text-[14.5px] font-medium"
+                className="zp-btn-press h-10 rounded-xl px-5 text-[14.5px] font-medium"
                 style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
               >
                 保存
@@ -646,19 +811,21 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setDeleteDoc(null)}
-                className="h-10 rounded-xl px-4 text-[14.5px]"
+                className="zp-btn-press h-10 rounded-xl px-4 text-[14.5px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
               </button>
               <button
                 type="button"
-                onClick={async () => {
+                disabled={exitingDocIds.has(deleteDoc.id)}
+                onClick={() => {
                   const id = deleteDoc.id;
+                  if (exitingDocIdsRef.current.has(id)) return;
                   setDeleteDoc(null);
-                  await actions.deleteDocument(id);
+                  handleDeleteDocWithCollapse(id);
                 }}
-                className="h-10 rounded-xl px-5 text-[14.5px] font-medium text-white"
+                className="zp-btn-press h-10 rounded-xl px-5 text-[14.5px] font-medium text-white disabled:opacity-50"
                 style={{ backgroundColor: 'var(--zp-danger)' }}
               >
                 删除
@@ -706,14 +873,14 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setCreatingCat(false);
                   setEditingCat(null);
                 }}
-                className="h-[32px] rounded-[6px] px-3 text-[12.5px]"
+                className="zp-btn-press h-[32px] rounded-[6px] px-3 text-[12.5px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
               </button>
               <button
                 type="submit"
-                className="h-[32px] rounded-[6px] px-3.5 text-[12.5px] font-medium"
+                className="zp-btn-press h-[32px] rounded-[6px] px-3.5 text-[12.5px] font-medium"
                 style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
               >
                 {editingCat ? '保存' : '创建'}
@@ -743,7 +910,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setDeleteCatTarget(null)}
-                className="h-[32px] rounded-[6px] px-3 text-[12.5px]"
+                className="zp-btn-press h-[32px] rounded-[6px] px-3 text-[12.5px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
@@ -755,7 +922,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setDeleteCatTarget(null);
                   await actions.deleteCategory(id);
                 }}
-                className="h-[32px] rounded-[6px] px-3.5 text-[12.5px] font-medium text-white"
+                className="zp-btn-press h-[32px] rounded-[6px] px-3.5 text-[12.5px] font-medium text-white"
                 style={{ backgroundColor: 'var(--zp-danger)' }}
               >
                 删除
@@ -809,7 +976,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 type="button"
                 disabled={batchBusy}
                 onClick={() => setBatchDeleteConfirm(false)}
-                className="h-10 rounded-xl px-4 text-[14.5px] disabled:opacity-40"
+                className="zp-btn-press h-10 rounded-xl px-4 text-[14.5px] disabled:opacity-40"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
@@ -817,19 +984,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               <button
                 type="button"
                 disabled={batchBusy}
-                onClick={async () => {
-                  if (batchBusy) return;
-                  const ids = Array.from(selectedIds);
-                  setBatchBusy(true);
-                  try {
-                    if (ids.length > 0) {
-                      await actions.batchDeleteDocuments(ids);
-                    }
-                  } finally {
-                    exitBatchMode();
-                  }
-                }}
-                className="h-10 rounded-xl px-5 text-[14.5px] font-medium text-white disabled:opacity-50"
+                onClick={handleBatchDeleteWithCascade}
+                className="zp-btn-press h-10 rounded-xl px-5 text-[14.5px] font-medium text-white disabled:opacity-50"
                 style={{ backgroundColor: 'var(--zp-danger)' }}
               >
                 {batchBusy ? '删除中…' : '删除'}
@@ -854,8 +1010,9 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               {batchMode && (
                 <button
                   type="button"
+                  disabled={batchBusy}
                   onClick={toggleSelectAllVisible}
-                  className="text-[11.5px] font-medium transition-colors hover:underline"
+                  className="zp-btn-press text-[11.5px] font-medium transition-colors hover:underline disabled:opacity-40"
                   style={{ color: 'var(--zp-ink-secondary)' }}
                 >
                   {allVisibleSelected ? '取消全选' : '全选'}
@@ -863,8 +1020,9 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               )}
               <button
                 type="button"
+                disabled={batchBusy}
                 onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
-                className="text-[11.5px] font-medium transition-colors hover:underline"
+                className="zp-btn-press text-[11.5px] font-medium transition-colors hover:underline disabled:opacity-40"
                 style={{ color: batchMode ? 'var(--zp-ink-primary)' : 'var(--zp-ink-secondary)' }}
               >
                 {batchMode ? '完成' : '批量整理'}
@@ -886,7 +1044,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   actions.setSelectedAppId(null);
                   actions.setOnlyStarred(false);
                 }}
-                className="mt-2 text-[12px] font-medium underline-offset-2 hover:underline"
+                className="zp-btn-press mt-2 text-[12px] font-medium underline-offset-2 hover:underline"
                 style={{ color: 'var(--zp-ink-primary)' }}
               >
                 清除筛选
@@ -926,7 +1084,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                             type="button"
                             aria-label={`${cat.name} 菜单`}
                             onClick={() => setCatMenuId((cur) => (cur === cat.id ? null : cat.id))}
-                            className="zp-ghost flex h-6 w-6 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100"
+                            className="zp-ghost zp-btn-press flex h-6 w-6 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100"
                             style={{ color: 'var(--zp-ink-tertiary)' }}
                           >
                             <MoreHorizontal className="h-3.5 w-3.5" />
@@ -948,7 +1106,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                                     setEditingCat(cat);
                                     setCatNameDraft(cat.name);
                                   }}
-                                  className="zp-ghost flex h-[30px] w-full items-center rounded-[5px] px-2 text-left text-[12px]"
+                                  className="zp-ghost zp-btn-press flex h-[30px] w-full items-center rounded-[5px] px-2 text-left text-[12px]"
                                 >
                                   重命名
                                 </button>
@@ -958,7 +1116,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                                     setCatMenuId(null);
                                     setDeleteCatTarget(cat);
                                   }}
-                                  className="zp-ghost flex h-[30px] w-full items-center rounded-[5px] px-2 text-left text-[12px]"
+                                  className="zp-ghost zp-btn-press flex h-[30px] w-full items-center rounded-[5px] px-2 text-left text-[12px]"
                                   style={{ color: 'var(--zp-danger)' }}
                                 >
                                   删除
@@ -971,7 +1129,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                     </div>
 
                     {!isCollapsed && (
-                      <div className="mt-0.5 space-y-0.5">
+                      <div className="mt-0.5">
                         {items.length === 0 ? (
                           <div
                             className="px-6 py-1.5 text-[11.5px]"
@@ -986,85 +1144,107 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                             const formatMeta = docFormat !== 'html' ? getFormatMeta(docFormat) : null;
                             const active = !batchMode && state.activeDocId === doc.id;
                             const checked = selectedIds.has(doc.id);
+                            const isExiting = exitingDocIds.has(doc.id);
+                            const starNonce = starPopMap[doc.id] ?? 0;
                             return (
                               <div
                                 key={doc.id}
-                                data-doc-row-id={doc.id}
-                                className="zp-row group relative flex items-center rounded-[7px]"
-                                style={{
-                                  backgroundColor:
-                                    active || (batchMode && checked)
-                                      ? 'var(--zp-surface-active)'
-                                      : 'transparent',
-                                }}
+                                className="zp-collapse-wrap"
+                                data-exiting={isExiting ? 'true' : 'false'}
                               >
-                                <button
-                                  type="button"
-                                  aria-pressed={batchMode ? checked : undefined}
-                                  {...getBindProps(doc.id)}
-                                  onClick={() => {
-                                    if (consumeSuppressedClick()) return;
-                                    if (batchMode) toggleSelectDoc(doc.id);
-                                    else void actions.openDocument(doc.id);
-                                  }}
-                                  className={`flex min-w-0 flex-1 select-none items-center gap-2 py-2 pr-1 text-left ${batchMode ? 'pl-2.5' : 'pl-5'}`}
-                                  style={{ WebkitTouchCallout: 'none' }}
-                                >
-                                  {batchMode && renderSelectDot(checked, 'sm')}
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1.5">
-                                      <div
-                                        className="truncate text-[13px] font-medium leading-[18px]"
-                                        style={{ color: 'var(--zp-ink-primary)' }}
-                                      >
-                                        {doc.title}
-                                      </div>
-                                      {formatMeta && (
-                                        <span
-                                          className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide"
-                                          style={{
-                                            backgroundColor: formatMeta.badgeBg,
-                                            color: formatMeta.badgeColor,
-                                          }}
-                                        >
-                                          {formatMeta.label}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div
-                                      className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] tabular-nums"
-                                      style={{ color: 'var(--zp-ink-secondary)' }}
-                                    >
-                                      <span
-                                        className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                        style={{ backgroundColor: app.brandColor }}
-                                      />
-                                      <span className="truncate">{app.name}</span>
-                                      {docFormat === 'pdf' && doc.pageCount ? (
-                                        <>
-                                          <span>·</span>
-                                          <span className="shrink-0">{doc.pageCount} 页</span>
-                                        </>
-                                      ) : null}
-                                      <span>·</span>
-                                      <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
-                                    </div>
-                                  </div>
-                                </button>
-                                {!batchMode && (
-                                  <button
-                                    type="button"
-                                    aria-label="文档操作"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setActionDoc(doc);
+                                <div className="zp-collapse-inner">
+                                  <div
+                                    data-doc-row-id={doc.id}
+                                    className="zp-row zp-press group relative my-[1px] flex items-center rounded-[7px]"
+                                    style={{
+                                      backgroundColor:
+                                        active || (batchMode && checked)
+                                          ? 'var(--zp-surface-active)'
+                                          : 'transparent',
                                     }}
-                                    className="zp-ghost mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100"
-                                    style={{ color: 'var(--zp-ink-tertiary)' }}
                                   >
-                                    <MoreHorizontal className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
+                                    <button
+                                      type="button"
+                                      disabled={isExiting || batchBusy}
+                                      aria-pressed={batchMode ? checked : undefined}
+                                      {...getBindProps(doc.id)}
+                                      onClick={() => {
+                                        if (exitingDocIdsRef.current.has(doc.id)) return;
+                                        if (consumeSuppressedClick()) return;
+                                        if (batchMode) toggleSelectDoc(doc.id);
+                                        else void actions.openDocument(doc.id);
+                                      }}
+                                      className={`flex min-w-0 flex-1 select-none items-center gap-2 py-2 pr-1 text-left ${batchMode ? 'pl-2.5' : 'pl-5'}`}
+                                      style={{ WebkitTouchCallout: 'none' }}
+                                    >
+                                      {batchMode && renderSelectDot(checked, 'sm')}
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-1.5">
+                                          <div
+                                            className="truncate text-[13px] font-medium leading-[18px]"
+                                            style={{ color: 'var(--zp-ink-primary)' }}
+                                          >
+                                            {doc.title}
+                                          </div>
+                                          {doc.starred && (
+                                            <Star
+                                              key={starNonce}
+                                              className={`h-3 w-3 shrink-0 ${starNonce > 0 ? 'zp-star-pop' : ''}`}
+                                              style={{ color: '#D97706' }}
+                                              fill="currentColor"
+                                            />
+                                          )}
+                                          {formatMeta && (
+                                            <span
+                                              className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide"
+                                              style={{
+                                                backgroundColor: formatMeta.badgeBg,
+                                                color: formatMeta.badgeColor,
+                                              }}
+                                            >
+                                              {formatMeta.label}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div
+                                          className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] tabular-nums"
+                                          style={{ color: 'var(--zp-ink-secondary)' }}
+                                        >
+                                          <span
+                                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                            style={{ backgroundColor: app.brandColor }}
+                                          />
+                                          <span className="truncate">{app.name}</span>
+                                          {docFormat === 'pdf' && doc.pageCount ? (
+                                            <>
+                                              <span>·</span>
+                                              <span className="shrink-0">{doc.pageCount} 页</span>
+                                            </>
+                                          ) : null}
+                                          <span>·</span>
+                                          <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
+                                        </div>
+                                      </div>
+                                    </button>
+                                    {!batchMode && (
+                                      <button
+                                        type="button"
+                                        disabled={isExiting}
+                                        aria-label="文档操作"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (!exitingDocIdsRef.current.has(doc.id)) {
+                                            setActionDoc(doc);
+                                          }
+                                        }}
+                                        className="zp-ghost zp-btn-press mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100"
+                                        style={{ color: 'var(--zp-ink-tertiary)' }}
+                                      >
+                                        <MoreHorizontal className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
                               </div>
                             );
                           })
@@ -1082,7 +1262,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setEditingCat(null);
                   setCatNameDraft('');
                 }}
-                className="zp-ghost flex h-[32px] w-full items-center gap-1.5 rounded-[7px] px-2.5 text-[12px] font-medium"
+                className="zp-ghost zp-btn-press flex h-[32px] w-full items-center gap-1.5 rounded-[7px] px-2.5 text-[12px] font-medium"
                 style={{ color: 'var(--zp-ink-tertiary)' }}
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -1094,7 +1274,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
 
         {batchMode && (
           <div
-            className="flex shrink-0 items-center justify-between gap-1.5 border-t px-2.5 py-2 zp-anim-fade"
+            className="zp-bar-up flex shrink-0 items-center justify-between gap-1.5 border-t px-2.5 py-2"
             style={{
               backgroundColor: 'var(--zp-toast-bg)',
               color: 'var(--zp-toast-fg)',
@@ -1109,7 +1289,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 type="button"
                 disabled={selectedIds.size === 0 || batchBusy}
                 onClick={() => setBatchMoveOpen(true)}
-                className="font-medium underline-offset-2 hover:underline disabled:opacity-40"
+                className="zp-btn-press font-medium underline-offset-2 hover:underline disabled:opacity-40"
               >
                 移到分类
               </button>
@@ -1117,7 +1297,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 type="button"
                 disabled={selectedIds.size === 0 || batchBusy}
                 onClick={() => setBatchDeleteConfirm(true)}
-                className="font-medium underline-offset-2 hover:underline disabled:opacity-40"
+                className="zp-btn-press font-medium underline-offset-2 hover:underline disabled:opacity-40"
                 style={{ color: 'var(--zp-toast-danger)' }}
               >
                 删除
@@ -1126,7 +1306,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 type="button"
                 disabled={batchBusy}
                 onClick={exitBatchMode}
-                className="opacity-75 hover:opacity-100 disabled:opacity-40"
+                className="zp-btn-press opacity-75 hover:opacity-100 disabled:opacity-40"
               >
                 取消
               </button>
@@ -1163,7 +1343,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 type="button"
                 disabled={quickImportBusy}
                 onClick={() => onFinishQuickImport?.()}
-                className="-ml-2 flex min-h-[44px] shrink-0 items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+                className="zp-btn-press -ml-2 flex min-h-[44px] shrink-0 items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
@@ -1186,7 +1366,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 type="button"
                 disabled={importableDocIds.length === 0 || quickImportBusy}
                 onClick={toggleSelectAllImportable}
-                className="-mr-2 flex min-h-[44px] shrink-0 items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+                className="zp-btn-press -mr-2 flex min-h-[44px] shrink-0 items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
                 style={{ color: 'var(--zp-ink-primary)' }}
               >
                 {allImportableSelected ? '取消全选' : '全选'}
@@ -1196,8 +1376,9 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             <div className="flex h-14 items-center justify-between gap-2 px-4">
               <button
                 type="button"
+                disabled={batchBusy}
                 onClick={exitBatchMode}
-                className="-ml-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70"
+                className="zp-btn-press -ml-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
@@ -1210,9 +1391,9 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               </span>
               <button
                 type="button"
-                disabled={visibleDocIds.length === 0}
+                disabled={visibleDocIds.length === 0 || batchBusy}
                 onClick={toggleSelectAllVisible}
-                className="-mr-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+                className="zp-btn-press -mr-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
                 style={{ color: 'var(--zp-ink-primary)' }}
               >
                 {allVisibleSelected ? '取消全选' : '全选'}
@@ -1233,7 +1414,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                       actions.setOnlyStarred(false);
                     }
                   }}
-                  className="zp-ghost flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                  className="zp-ghost zp-btn-press flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
                   style={{ color: 'var(--zp-ink-primary)' }}
                 >
                   <ChevronLeft className="h-6 w-6" />
@@ -1287,7 +1468,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleQuickClipboardImport()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+                  className="zp-btn-press inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
                   style={{
                     borderColor: 'var(--zp-border-strong)',
                     backgroundColor: 'var(--zp-surface-subtle)',
@@ -1301,7 +1482,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   type="button"
                   aria-label="导入文档"
                   onClick={() => actions.setSimulatorOpen(true)}
-                  className="zp-ghost -mr-1 flex h-11 w-11 items-center justify-center rounded-xl"
+                  className="zp-ghost zp-btn-press -mr-1 flex h-11 w-11 items-center justify-center rounded-xl"
                   style={{ color: 'var(--zp-ink-primary)' }}
                 >
                   <Plus className="h-[22px] w-[22px]" />
@@ -1317,7 +1498,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleQuickClipboardImport()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+                  className="zp-btn-press inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
                   style={{
                     borderColor: 'var(--zp-border-strong)',
                     backgroundColor: 'var(--zp-surface-subtle)',
@@ -1331,7 +1512,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   type="button"
                   aria-label="导入文档"
                   onClick={() => actions.setSimulatorOpen(true)}
-                  className="zp-ghost flex h-11 w-11 items-center justify-center rounded-xl"
+                  className="zp-ghost zp-btn-press flex h-11 w-11 items-center justify-center rounded-xl"
                   style={{ color: 'var(--zp-ink-primary)' }}
                 >
                   <Plus className="h-[22px] w-[22px]" />
@@ -1340,7 +1521,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   type="button"
                   aria-label="更多设置"
                   onClick={() => setMoreOpen((v) => !v)}
-                  className="zp-ghost -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
+                  className="zp-ghost zp-btn-press -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
                   style={{ color: 'var(--zp-ink-secondary)' }}
                 >
                   <Settings className="h-[21px] w-[21px]" />
@@ -1375,7 +1556,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   type="button"
                   aria-label="清空搜索"
                   onClick={() => actions.setSearchQuery('')}
-                  className="flex h-8 w-8 items-center justify-center rounded-full"
+                  className="zp-btn-press flex h-8 w-8 items-center justify-center rounded-full"
                   style={{ color: 'var(--zp-ink-tertiary)' }}
                 >
                   <X className="h-4 w-4" />
@@ -1408,7 +1589,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 type="button"
                 aria-label="清空搜索"
                 onClick={() => actions.setSearchQuery('')}
-                className="flex h-8 w-8 items-center justify-center rounded-full"
+                className="zp-btn-press flex h-8 w-8 items-center justify-center rounded-full"
                 style={{ color: 'var(--zp-ink-tertiary)' }}
               >
                 <X className="h-4 w-4" />
@@ -1453,7 +1634,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => actions.setSearchQuery('')}
-                  className="h-12 w-full rounded-2xl border text-[15px] font-medium"
+                  className="zp-btn-press h-12 w-full rounded-2xl border text-[15px] font-medium"
                   style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
                 >
                   清空搜索
@@ -1462,7 +1643,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onFinishQuickImport?.()}
-                  className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border text-[15px] font-medium active:opacity-80"
+                  className="zp-btn-press flex h-12 w-full items-center justify-center gap-2 rounded-2xl border text-[15px] font-medium active:opacity-80"
                   style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
                 >
                   返回文件夹总览
@@ -1472,7 +1653,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleQuickClipboardImport()}
-                    className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-[15.5px] font-semibold active:opacity-90"
+                    className="zp-btn-press flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-[15.5px] font-semibold active:opacity-90"
                     style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
                   >
                     <ClipboardPaste className="h-5 w-5" />
@@ -1490,7 +1671,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                           actions.setOnlyStarred(false);
                         }
                       }}
-                      className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border text-[15px] font-medium active:opacity-80"
+                      className="zp-btn-press flex h-12 w-full items-center justify-center gap-2 rounded-2xl border text-[15px] font-medium active:opacity-80"
                       style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
                     >
                       返回文件夹总览
@@ -1499,7 +1680,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border text-[15px] font-medium active:opacity-80"
+                      className="zp-btn-press flex h-12 w-full items-center justify-center gap-2 rounded-2xl border text-[15px] font-medium active:opacity-80"
                       style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
                     >
                       <FileUp className="h-5 w-5" />
@@ -1536,104 +1717,150 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                       ? quickImportSelectedIds.has(doc.id)
                       : selectedIds.has(doc.id);
                     const isSelectRow = batchMode || inQuickImport;
+                    const isExiting = exitingDocIds.has(doc.id);
+                    const starNonce = starPopMap[doc.id] ?? 0;
                     return (
                       <div
                         key={doc.id}
-                        className={`zp-row flex min-h-[72px] items-center border-b ${
-                          alreadyInTarget ? 'opacity-55' : ''
-                        }`}
-                        style={{
-                          borderColor: 'var(--zp-border)',
-                          backgroundColor:
-                            isSelectRow && checked ? 'var(--zp-surface-subtle)' : undefined,
-                        }}
+                        className="zp-collapse-wrap"
+                        data-exiting={isExiting ? 'true' : 'false'}
                       >
-                        <button
-                          type="button"
-                          disabled={alreadyInTarget || quickImportBusy}
-                          aria-pressed={isSelectRow && !alreadyInTarget ? checked : undefined}
-                          {...(inQuickImport ? {} : getBindProps(doc.id))}
-                          onClick={() => {
-                            if (inQuickImport) {
-                              if (!alreadyInTarget) toggleQuickImportDoc(doc.id);
-                              return;
-                            }
-                            if (consumeSuppressedClick()) return;
-                            if (batchMode) toggleSelectDoc(doc.id);
-                            else void actions.openDocument(doc.id);
-                          }}
-                          className="flex min-w-0 flex-1 select-none items-center gap-3.5 py-3.5 pl-4 pr-3 text-left disabled:cursor-default"
-                          style={{ WebkitTouchCallout: 'none' }}
-                        >
-                          {isSelectRow && renderSelectDot(alreadyInTarget || checked, 'md')}
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <div
-                                className="truncate text-[16px] font-medium leading-[22px]"
-                                style={{ color: 'var(--zp-ink-primary)' }}
-                              >
-                                {doc.title}
+                        <div className="zp-collapse-inner">
+                          <div
+                            className={`zp-row zp-press flex min-h-[72px] items-center border-b ${
+                              alreadyInTarget ? 'opacity-55' : ''
+                            }`}
+                            style={{
+                              borderColor: 'var(--zp-border)',
+                              backgroundColor:
+                                isSelectRow && checked ? 'var(--zp-surface-subtle)' : undefined,
+                            }}
+                          >
+                            <button
+                              type="button"
+                              disabled={alreadyInTarget || quickImportBusy || batchBusy || isExiting}
+                              aria-pressed={isSelectRow && !alreadyInTarget ? checked : undefined}
+                              {...(inQuickImport ? {} : getBindProps(doc.id))}
+                              onClick={() => {
+                                if (exitingDocIdsRef.current.has(doc.id)) return;
+                                if (inQuickImport) {
+                                  if (!alreadyInTarget) toggleQuickImportDoc(doc.id);
+                                  return;
+                                }
+                                if (consumeSuppressedClick()) return;
+                                if (batchMode) toggleSelectDoc(doc.id);
+                                else void actions.openDocument(doc.id);
+                              }}
+                              className="flex min-w-0 flex-1 select-none items-center gap-3.5 py-3.5 pl-4 pr-3 text-left disabled:cursor-default"
+                              style={{ WebkitTouchCallout: 'none' }}
+                            >
+                              {isSelectRow && renderSelectDot(alreadyInTarget || checked, 'md')}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <div
+                                    className="truncate text-[16px] font-medium leading-[22px]"
+                                    style={{ color: 'var(--zp-ink-primary)' }}
+                                  >
+                                    {doc.title}
+                                  </div>
+                                  {isSelectRow && doc.starred && (
+                                    <Star
+                                      key={starNonce}
+                                      className={`h-3.5 w-3.5 shrink-0 ${starNonce > 0 ? 'zp-star-pop' : ''}`}
+                                      style={{ color: '#D97706' }}
+                                      fill="currentColor"
+                                    />
+                                  )}
+                                  {formatMeta && (
+                                    <span
+                                      className="shrink-0 rounded-[5px] px-1.5 py-[1.5px] text-[10.5px] font-semibold tracking-wide"
+                                      style={{
+                                        backgroundColor: formatMeta.badgeBg,
+                                        color: formatMeta.badgeColor,
+                                      }}
+                                    >
+                                      {formatMeta.label}
+                                    </span>
+                                  )}
+                                </div>
+                                <div
+                                  className="mt-1.5 flex items-center gap-1.5 truncate text-[13px] tabular-nums"
+                                  style={{ color: 'var(--zp-ink-secondary)' }}
+                                >
+                                  <span
+                                    className="h-2 w-2 shrink-0 rounded-full"
+                                    style={{ backgroundColor: app.brandColor }}
+                                  />
+                                  <span className="truncate">{app.name}</span>
+                                  {docFormat === 'pdf' && doc.pageCount ? (
+                                    <>
+                                      <span>·</span>
+                                      <span className="shrink-0">{doc.pageCount} 页</span>
+                                    </>
+                                  ) : null}
+                                  {cat && !cat.isSystem && (
+                                    <>
+                                      <span>·</span>
+                                      <span className="truncate">{cat.name}</span>
+                                    </>
+                                  )}
+                                  <span>·</span>
+                                  <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
+                                </div>
                               </div>
-                              {formatMeta && (
+                              {alreadyInTarget && (
                                 <span
-                                  className="shrink-0 rounded-[5px] px-1.5 py-[1.5px] text-[10.5px] font-semibold tracking-wide"
+                                  className="shrink-0 rounded-full px-2.5 py-1 text-[11.5px] font-medium"
                                   style={{
-                                    backgroundColor: formatMeta.badgeBg,
-                                    color: formatMeta.badgeColor,
+                                    backgroundColor: 'var(--zp-surface-subtle)',
+                                    color: 'var(--zp-ink-secondary)',
                                   }}
                                 >
-                                  {formatMeta.label}
+                                  已在此文件夹
                                 </span>
                               )}
-                            </div>
-                            <div
-                              className="mt-1.5 flex items-center gap-1.5 truncate text-[13px] tabular-nums"
-                              style={{ color: 'var(--zp-ink-secondary)' }}
-                            >
-                              <span
-                                className="h-2 w-2 shrink-0 rounded-full"
-                                style={{ backgroundColor: app.brandColor }}
-                              />
-                              <span className="truncate">{app.name}</span>
-                              {docFormat === 'pdf' && doc.pageCount ? (
-                                <>
-                                  <span>·</span>
-                                  <span className="shrink-0">{doc.pageCount} 页</span>
-                                </>
-                              ) : null}
-                              {cat && !cat.isSystem && (
-                                <>
-                                  <span>·</span>
-                                  <span className="truncate">{cat.name}</span>
-                                </>
-                              )}
-                              <span>·</span>
-                              <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
-                            </div>
+                            </button>
+                            {!isSelectRow && (
+                              <div className="mr-1.5 flex shrink-0 items-center">
+                                {doc.starred && (
+                                  <button
+                                    type="button"
+                                    disabled={isExiting}
+                                    aria-label="取消收藏"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (exitingDocIdsRef.current.has(doc.id)) return;
+                                      triggerStarPop(doc.id);
+                                      void actions.toggleStar(doc.id);
+                                    }}
+                                    className="zp-btn-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                                    style={{ color: '#D97706' }}
+                                  >
+                                    <Star
+                                      key={starNonce}
+                                      className={`h-[17px] w-[17px] ${starNonce > 0 ? 'zp-star-pop' : ''}`}
+                                      fill="currentColor"
+                                    />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isExiting}
+                                  aria-label="文档菜单"
+                                  onClick={() => {
+                                    if (!exitingDocIdsRef.current.has(doc.id)) {
+                                      setActionDoc(doc);
+                                    }
+                                  }}
+                                  className="zp-btn-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
+                                  style={{ color: 'var(--zp-ink-tertiary)' }}
+                                >
+                                  <MoreHorizontal className="h-5 w-5" />
+                                </button>
+                              </div>
+                            )}
                           </div>
-                          {alreadyInTarget && (
-                            <span
-                              className="shrink-0 rounded-full px-2.5 py-1 text-[11.5px] font-medium"
-                              style={{
-                                backgroundColor: 'var(--zp-surface-subtle)',
-                                color: 'var(--zp-ink-secondary)',
-                              }}
-                            >
-                              已在此文件夹
-                            </span>
-                          )}
-                        </button>
-                        {!isSelectRow && (
-                          <button
-                            type="button"
-                            aria-label="文档菜单"
-                            onClick={() => setActionDoc(doc)}
-                            className="mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
-                            style={{ color: 'var(--zp-ink-tertiary)' }}
-                          >
-                            <MoreHorizontal className="h-5 w-5" />
-                          </button>
-                        )}
+                        </div>
                       </div>
                     );
                   })}
@@ -1650,7 +1877,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
         createPortal(
           <div
             data-no-swipe="true"
-            className="fixed inset-x-0 bottom-0 z-40 flex items-center border-t px-4 py-2.5 zp-anim-fade"
+            className="zp-bar-up fixed inset-x-0 bottom-0 z-40 flex items-center border-t px-4 py-2.5"
             style={{
               backgroundColor: 'var(--zp-surface-elevated)',
               borderColor: 'var(--zp-border)',
@@ -1672,7 +1899,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   onFinishQuickImport?.();
                 }
               }}
-              className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl px-4 text-[15.5px] font-semibold transition-opacity active:opacity-90 disabled:opacity-40"
+              className="zp-btn-press flex h-12 w-full items-center justify-center gap-2 rounded-2xl px-4 text-[15.5px] font-semibold transition-opacity active:opacity-90 disabled:opacity-40"
               style={{
                 backgroundColor: 'var(--zp-accent)',
                 color: 'var(--zp-accent-fg)',
@@ -1694,7 +1921,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
       {batchMode && !inQuickImport && (
         <div
           data-no-swipe="true"
-          className="fixed inset-x-0 bottom-0 z-40 flex items-stretch border-t zp-anim-fade"
+          className="zp-bar-up fixed inset-x-0 bottom-0 z-40 flex items-stretch border-t"
           style={{
             backgroundColor: 'var(--zp-surface-elevated)',
             borderColor: 'var(--zp-border)',
@@ -1706,7 +1933,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             type="button"
             disabled={selectedIds.size === 0 || batchBusy}
             onClick={() => setBatchMoveOpen(true)}
-            className="flex flex-1 flex-col items-center justify-center gap-1 transition-opacity active:opacity-70 disabled:opacity-35"
+            className="zp-btn-press flex flex-1 flex-col items-center justify-center gap-1 transition-opacity active:opacity-70 disabled:opacity-35"
             style={{ color: 'var(--zp-ink-primary)' }}
           >
             <FolderInput className="h-[22px] w-[22px]" />
@@ -1716,7 +1943,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             type="button"
             disabled={selectedIds.size === 0 || batchBusy}
             onClick={() => setBatchDeleteConfirm(true)}
-            className="flex flex-1 flex-col items-center justify-center gap-1 transition-opacity active:opacity-70 disabled:opacity-35"
+            className="zp-btn-press flex flex-1 flex-col items-center justify-center gap-1 transition-opacity active:opacity-70 disabled:opacity-35"
             style={{ color: 'var(--zp-danger)' }}
           >
             <Trash2 className="h-[22px] w-[22px]" />
@@ -1753,7 +1980,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   if (batchMode) exitBatchMode();
                   else setBatchMode(true);
                 }}
-                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ '--stagger-i': 0 } as React.CSSProperties}
               >
                 <CheckSquare className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 {batchMode ? '退出批量整理' : '批量整理'}
@@ -1764,7 +1992,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setMoreOpen(false);
                   void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light');
                 }}
-                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ '--stagger-i': 1 } as React.CSSProperties}
               >
                 {state.settings.colorMode === 'light' ? (
                   <Moon className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
@@ -1779,7 +2008,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setMoreOpen(false);
                   fileInputRef.current?.click();
                 }}
-                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ '--stagger-i': 2 } as React.CSSProperties}
               >
                 <FileUp className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 导入本地文件
@@ -1790,7 +2020,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setMoreOpen(false);
                   actions.setBackupModalOpen(true);
                 }}
-                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ '--stagger-i': 3 } as React.CSSProperties}
               >
                 <Database className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 备份与恢复
@@ -1801,7 +2032,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   setMoreOpen(false);
                   actions.setGuideModalOpen(true);
                 }}
-                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ '--stagger-i': 4 } as React.CSSProperties}
               >
                 <Settings className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 界面与设置
@@ -1810,7 +2042,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             <button
               type="button"
               onClick={() => setMoreOpen(false)}
-              className="mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80"
+              className="zp-btn-press mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80"
               style={{
                 backgroundColor: 'var(--zp-surface-subtle)',
                 color: 'var(--zp-ink-secondary)',

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -19,23 +19,68 @@ import {
 } from 'lucide-react';
 import { getAppDescriptor } from '../../core/binding/aiRegistry';
 import { getDocumentFormat, getFormatMeta } from '../../core/doc';
-import type { AppController, ViewportMode } from '../../core/types';
+import type { AppController, DocumentFormat, HtmlDocument, ViewportMode } from '../../core/types';
 import { htmlIntentBridge } from '../../native/htmlIntentBridge';
 import { BACK_PRIORITY, PdfViewer, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
 import { formatBytes, formatShortTime } from './helpers';
 
+export type ViewerMotionEvent =
+  | { type: 'prepare-enter' }
+  | { type: 'enter' }
+  | { type: 'open' }
+  | { type: 'drag'; progress: number }
+  | { type: 'snap-open' }
+  | { type: 'close' }
+  | { type: 'idle' };
+
+interface ViewerDocSnapshot {
+  doc: HtmlDocument;
+  format: DocumentFormat;
+  html: string | null;
+  normalizedHtml: string | null;
+  bytes: Uint8Array | null;
+}
+
+interface EdgeDragState {
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastTime: number;
+  velocityX: number;
+  locked: boolean;
+  cancelled: boolean;
+  width: number;
+}
+
+type ViewerPhase = 'idle' | 'entering' | 'open' | 'dragging' | 'snapping' | 'closing';
+
+const VIEWER_ENTER_MS = 280;
+const VIEWER_CLOSE_MS = 250;
+const VIEWER_SNAP_MS = 240;
+const VIEWER_EASE_OUT = 'cubic-bezier(0.32, 0.72, 0, 1)';
+const EDGE_CAPTURE_PX = 24;
+const EDGE_COMMIT_PX = 80;
+const EDGE_FLICK_VX = 0.45; // px/ms
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 interface PaperViewerOverlayProps {
   controller: AppController;
   embedded?: boolean;
+  onMobileMotion?: (event: ViewerMotionEvent) => void;
 }
 
 export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
   controller,
   embedded = false,
+  onMobileMotion,
 }) => {
   const { state, actions } = controller;
-  const doc = state.activeDocId
+  const activeDoc = state.activeDocId
     ? state.documents.find((d) => d.id === state.activeDocId) ?? null
     : null;
 
@@ -48,8 +93,422 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
+  const [closingSnapshot, setClosingSnapshot] = useState<ViewerDocSnapshot | null>(null);
+  const [isClosing, setIsClosing] = useState(false);
+  const [, setIdleRevision] = useState(0);
+  const [starPopNonce, setStarPopNonce] = useState(0);
 
-  const edgeStartXRef = useRef<number | null>(null);
+  const viewerRef = useRef<HTMLDivElement | null>(null);
+  const footerRef = useRef<HTMLElement | null>(null);
+  const phaseRef = useRef<ViewerPhase>('idle');
+  const lastActiveSnapshotRef = useRef<ViewerDocSnapshot | null>(null);
+  const enterRafRef = useRef<number | null>(null);
+  const motionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragRef = useRef<EdgeDragState | null>(null);
+  const onMobileMotionRef = useRef(onMobileMotion);
+  onMobileMotionRef.current = onMobileMotion;
+
+  const clearMotionTimers = useCallback(() => {
+    if (enterRafRef.current !== null) {
+      cancelAnimationFrame(enterRafRef.current);
+      enterRafRef.current = null;
+    }
+    if (motionTimerRef.current !== null) {
+      clearTimeout(motionTimerRef.current);
+      motionTimerRef.current = null;
+    }
+  }, []);
+
+  const clearViewerInlineMotion = useCallback(() => {
+    const el = viewerRef.current;
+    if (!el) return;
+    el.style.transition = '';
+    el.style.transform = '';
+    el.style.willChange = '';
+    el.style.boxShadow = '';
+  }, []);
+
+  const finishClose = useCallback(() => {
+    clearMotionTimers();
+    dragRef.current = null;
+    phaseRef.current = 'idle';
+    lastActiveSnapshotRef.current = null;
+    setClosingSnapshot(null);
+    setIsClosing(false);
+    setIdleRevision((r) => r + 1);
+    clearViewerInlineMotion();
+    onMobileMotionRef.current?.({ type: 'idle' });
+  }, [clearMotionTimers, clearViewerInlineMotion]);
+
+  const scheduleSettleOpen = useCallback(
+    (delayMs: number) => {
+      if (motionTimerRef.current !== null) clearTimeout(motionTimerRef.current);
+      motionTimerRef.current = setTimeout(() => {
+        motionTimerRef.current = null;
+        if (phaseRef.current === 'entering' || phaseRef.current === 'snapping') {
+          phaseRef.current = 'open';
+          // Release transform at rest so sub-overlays/modals escape viewer's z-40 stacking context
+          clearViewerInlineMotion();
+          onMobileMotionRef.current?.({ type: 'open' });
+        }
+      }, delayMs);
+    },
+    [clearViewerInlineMotion]
+  );
+
+  const resetTransientOverlays = useCallback(() => {
+    setSourceOpen(false);
+    setMenuOpen(false);
+    setInfoOpen(false);
+    setMoveOpen(false);
+    setRenaming(false);
+    setConfirmDelete(false);
+    setVersionMenuOpen(false);
+  }, []);
+
+  const beginCloseAnimation = useCallback(
+    (snapshot: ViewerDocSnapshot) => {
+      clearMotionTimers();
+      dragRef.current = null;
+      resetTransientOverlays();
+      if (prefersReducedMotion()) {
+        finishClose();
+        return;
+      }
+      phaseRef.current = 'closing';
+      setClosingSnapshot(snapshot);
+      setIsClosing(true);
+
+      const el = viewerRef.current;
+      if (el) {
+        el.style.willChange = 'transform';
+        el.style.boxShadow = 'var(--zp-viewer-shadow)';
+        if (!el.style.transform) {
+          el.style.transition = 'none';
+          el.style.transform = 'translate3d(0, 0, 0)';
+        }
+        // Force layout commit so transitions always start from the current resting/dragged offset
+        void el.getBoundingClientRect();
+        el.style.transition = `transform ${VIEWER_CLOSE_MS}ms ${VIEWER_EASE_OUT}`;
+        el.style.transform = 'translate3d(100%, 0, 0)';
+      }
+      onMobileMotionRef.current?.({ type: 'close' });
+
+      motionTimerRef.current = setTimeout(() => {
+        motionTimerRef.current = null;
+        if (phaseRef.current === 'closing') {
+          finishClose();
+        }
+      }, VIEWER_CLOSE_MS);
+    },
+    [clearMotionTimers, finishClose, resetTransientOverlays]
+  );
+
+  const requestClose = useCallback(() => {
+    if (embedded) {
+      actions.closeDocument();
+      return;
+    }
+    if (phaseRef.current === 'closing') return;
+    const snap =
+      lastActiveSnapshotRef.current ??
+      (activeDoc
+        ? {
+            doc: activeDoc,
+            format: getDocumentFormat(activeDoc),
+            html: state.activeDocHtml,
+            normalizedHtml: state.activeDocNormalizedHtml,
+            bytes: state.activeDocBytes,
+          }
+        : null);
+
+    resetTransientOverlays();
+    if (!snap || prefersReducedMotion()) {
+      finishClose();
+      actions.closeDocument();
+      return;
+    }
+    beginCloseAnimation(snap);
+    actions.closeDocument();
+  }, [
+    embedded,
+    actions,
+    activeDoc,
+    state.activeDocHtml,
+    state.activeDocNormalizedHtml,
+    state.activeDocBytes,
+    resetTransientOverlays,
+    beginCloseAnimation,
+    finishClose,
+  ]);
+
+  // Keep latest live snapshot while open; fallback to it during the synchronous frame of external close/delete
+  const activeSnapshot: ViewerDocSnapshot | null = activeDoc
+    ? {
+        doc: activeDoc,
+        format: getDocumentFormat(activeDoc),
+        html: state.activeDocHtml,
+        normalizedHtml: state.activeDocNormalizedHtml,
+        bytes: state.activeDocBytes,
+      }
+    : null;
+
+  const displaySnapshot: ViewerDocSnapshot | null = embedded
+    ? activeSnapshot
+    : activeSnapshot ?? closingSnapshot ?? (phaseRef.current !== 'idle' ? lastActiveSnapshotRef.current : null);
+
+  const doc = displaySnapshot?.doc ?? null;
+  const displayHtml = displaySnapshot?.html ?? null;
+  const displayNormalizedHtml = displaySnapshot?.normalizedHtml ?? null;
+  const displayBytes = displaySnapshot?.bytes ?? null;
+  const displayFormat: DocumentFormat = displaySnapshot?.format ?? 'html';
+
+  const anySubOverlayOpen =
+    menuOpen || sourceOpen || moveOpen || infoOpen || renaming || confirmDelete || versionMenuOpen;
+  const anySubOverlayOpenRef = useRef(anySubOverlayOpen);
+  anySubOverlayOpenRef.current = anySubOverlayOpen;
+
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
+
+  // Drive mobile enter / cancel-close / external-close transitions cleanly before paint
+  useLayoutEffect(() => {
+    if (embedded) {
+      clearMotionTimers();
+      dragRef.current = null;
+      phaseRef.current = 'idle';
+      lastActiveSnapshotRef.current = null;
+      if (closingSnapshot) setClosingSnapshot(null);
+      if (isClosing) setIsClosing(false);
+      clearViewerInlineMotion();
+      onMobileMotionRef.current?.({ type: 'idle' });
+      return;
+    }
+
+    if (activeSnapshot) {
+      lastActiveSnapshotRef.current = activeSnapshot;
+      const prevPhase = phaseRef.current;
+
+      if (prevPhase === 'closing') {
+        // User reopened a document mid-close: cancel exit timer and glide right back in
+        clearMotionTimers();
+        dragRef.current = null;
+        setClosingSnapshot(null);
+        setIsClosing(false);
+
+        if (prefersReducedMotion()) {
+          phaseRef.current = 'open';
+          clearViewerInlineMotion();
+          onMobileMotionRef.current?.({ type: 'open' });
+          return;
+        }
+
+        phaseRef.current = 'entering';
+        const el = viewerRef.current;
+        if (el) {
+          el.style.willChange = 'transform';
+          el.style.boxShadow = 'var(--zp-viewer-shadow)';
+          el.style.transition = `transform ${VIEWER_ENTER_MS}ms ${VIEWER_EASE_OUT}`;
+          el.style.transform = 'translate3d(0, 0, 0)';
+        }
+        onMobileMotionRef.current?.({ type: 'enter' });
+        scheduleSettleOpen(VIEWER_ENTER_MS);
+        return;
+      }
+
+      if (prevPhase === 'idle') {
+        if (prefersReducedMotion()) {
+          phaseRef.current = 'open';
+          clearViewerInlineMotion();
+          onMobileMotionRef.current?.({ type: 'open' });
+          return;
+        }
+
+        phaseRef.current = 'entering';
+        const el = viewerRef.current;
+        if (el) {
+          el.style.willChange = 'transform';
+          el.style.boxShadow = 'var(--zp-viewer-shadow)';
+          el.style.transition = 'none';
+          el.style.transform = 'translate3d(100%, 0, 0)';
+          onMobileMotionRef.current?.({ type: 'prepare-enter' });
+          void el.getBoundingClientRect();
+          enterRafRef.current = requestAnimationFrame(() => {
+            enterRafRef.current = null;
+            if (phaseRef.current !== 'entering') return;
+            const node = viewerRef.current;
+            if (node) {
+              node.style.transition = `transform ${VIEWER_ENTER_MS}ms ${VIEWER_EASE_OUT}`;
+              node.style.transform = 'translate3d(0, 0, 0)';
+            }
+            onMobileMotionRef.current?.({ type: 'enter' });
+            scheduleSettleOpen(VIEWER_ENTER_MS);
+          });
+        } else {
+          onMobileMotionRef.current?.({ type: 'open' });
+          phaseRef.current = 'open';
+        }
+      }
+      return;
+    }
+
+    // activeSnapshot is null: if viewer was open/entering/dragging (e.g. deleted current doc), slide out smoothly
+    if (
+      phaseRef.current !== 'idle' &&
+      phaseRef.current !== 'closing' &&
+      lastActiveSnapshotRef.current
+    ) {
+      beginCloseAnimation(lastActiveSnapshotRef.current);
+    }
+  }, [
+    embedded,
+    activeSnapshot?.doc.id,
+    activeSnapshot?.normalizedHtml,
+    activeSnapshot?.bytes,
+    activeSnapshot?.html,
+    activeSnapshot?.doc,
+    closingSnapshot,
+    isClosing,
+    clearMotionTimers,
+    clearViewerInlineMotion,
+    scheduleSettleOpen,
+    beginCloseAnimation,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      clearMotionTimers();
+    };
+  }, [clearMotionTimers]);
+
+  // 1:1 mobile left-edge swipe-to-close (non-passive touchmove prevents vertical scroll only once locked)
+  const viewerMounted = Boolean(doc);
+  useEffect(() => {
+    if (embedded || !viewerMounted) return;
+    const el = viewerRef.current;
+    if (!el) return;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (phaseRef.current === 'closing' || anySubOverlayOpenRef.current) return;
+      if (prefersReducedMotion()) return;
+      if (e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      if (touch.clientX > EDGE_CAPTURE_PX) return;
+
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        if (footerRef.current?.contains(target)) return;
+        if (target.closest('input, textarea, select, form, [data-no-swipe="true"], [role="dialog"]')) {
+          return;
+        }
+        const pdfFindInput = el.querySelector('input[placeholder="PDF 跨页搜索…"]');
+        if (pdfFindInput?.parentElement?.contains(target)) return;
+        let node: HTMLElement | null = target;
+        while (node && node !== el) {
+          if (node.scrollWidth > node.clientWidth + 2 && node.scrollLeft > 2) return;
+          node = node.parentElement;
+        }
+      }
+
+      dragRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        lastX: touch.clientX,
+        lastTime: performance.now(),
+        velocityX: 0,
+        locked: false,
+        cancelled: false,
+        width: window.innerWidth || 360,
+      };
+    };
+
+    const snapOpen = () => {
+      phaseRef.current = 'snapping';
+      el.style.willChange = 'transform';
+      el.style.boxShadow = 'var(--zp-viewer-shadow)';
+      el.style.transition = `transform ${VIEWER_SNAP_MS}ms ${VIEWER_EASE_OUT}`;
+      el.style.transform = 'translate3d(0, 0, 0)';
+      onMobileMotionRef.current?.({ type: 'snap-open' });
+      scheduleSettleOpen(VIEWER_SNAP_MS);
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const drag = dragRef.current;
+      if (!drag || drag.cancelled) return;
+      if (e.touches.length !== 1) {
+        dragRef.current = null;
+        if (drag.locked) snapOpen();
+        return;
+      }
+
+      const touch = e.touches[0];
+      const dx = touch.clientX - drag.startX;
+      const dy = touch.clientY - drag.startY;
+
+      if (!drag.locked) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        if (dx <= 0 || Math.abs(dx) <= Math.abs(dy) * 1.25) {
+          drag.cancelled = true;
+          return;
+        }
+        drag.locked = true;
+        clearMotionTimers();
+        phaseRef.current = 'dragging';
+        el.style.willChange = 'transform';
+        el.style.boxShadow = 'var(--zp-viewer-shadow)';
+        el.style.transition = 'none';
+      }
+
+      if (e.cancelable) e.preventDefault();
+      const clampedDx = Math.max(0, Math.min(drag.width, dx));
+      const now = performance.now();
+      const dt = now - drag.lastTime;
+      if (dt > 0) {
+        const instantV = (touch.clientX - drag.lastX) / dt;
+        drag.velocityX = drag.velocityX * 0.4 + instantV * 0.6;
+        drag.lastX = touch.clientX;
+        drag.lastTime = now;
+      }
+
+      el.style.transform = `translate3d(${clampedDx}px, 0, 0)`;
+      onMobileMotionRef.current?.({ type: 'drag', progress: clampedDx / drag.width });
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      dragRef.current = null;
+      if (!drag.locked) return;
+
+      const endX = e.changedTouches[0]?.clientX ?? drag.lastX;
+      const dx = Math.max(0, endX - drag.startX);
+      const isFreshFlick = performance.now() - drag.lastTime < 100;
+      const committed = dx > EDGE_COMMIT_PX || (isFreshFlick && drag.velocityX > EDGE_FLICK_VX && dx > 28);
+      if (committed) {
+        requestCloseRef.current();
+      } else {
+        snapOpen();
+      }
+    };
+
+    const onTouchCancel = () => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      dragRef.current = null;
+      if (drag.locked) snapOpen();
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchCancel, { passive: true });
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchCancel);
+    };
+  }, [embedded, viewerMounted, clearMotionTimers, scheduleSettleOpen]);
 
   const handleSwitchCompatibleMode = useCallback(() => {
     void actions.setSecurityMode('compatible');
@@ -93,24 +552,28 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
 
   useEffect(() => {
     setViewportMode(state.settings.defaultViewport);
-    setSourceOpen(false);
-    setMenuOpen(false);
-    setInfoOpen(false);
-    setMoveOpen(false);
-    setRenaming(false);
-    setConfirmDelete(false);
-    setVersionMenuOpen(false);
-  }, [state.activeDocId, state.settings.defaultViewport]);
+    if (state.activeDocId) {
+      resetTransientOverlays();
+    }
+  }, [state.activeDocId, state.settings.defaultViewport, resetTransientOverlays]);
 
   const viewerActive = Boolean(doc);
-  useBackHandler(!embedded && viewerActive, () => actions.closeDocument(), BACK_PRIORITY.VIEWER);
-  useBackHandler(viewerActive && versionMenuOpen, () => setVersionMenuOpen(false), BACK_PRIORITY.SHEET);
-  useBackHandler(viewerActive && menuOpen, () => setMenuOpen(false), BACK_PRIORITY.SHEET);
-  useBackHandler(viewerActive && moveOpen, () => setMoveOpen(false), BACK_PRIORITY.SHEET);
-  useBackHandler(viewerActive && sourceOpen, () => setSourceOpen(false), BACK_PRIORITY.SHEET);
-  useBackHandler(viewerActive && infoOpen, () => setInfoOpen(false), BACK_PRIORITY.MODAL);
-  useBackHandler(viewerActive && renaming, () => setRenaming(false), BACK_PRIORITY.MODAL);
-  useBackHandler(viewerActive && confirmDelete, () => setConfirmDelete(false), BACK_PRIORITY.MODAL);
+  useBackHandler(
+    !embedded && viewerActive,
+    () => {
+      if (phaseRef.current === 'closing') return true;
+      requestClose();
+      return true;
+    },
+    BACK_PRIORITY.VIEWER
+  );
+  useBackHandler(viewerActive && !isClosing && versionMenuOpen, () => setVersionMenuOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && !isClosing && menuOpen, () => setMenuOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && !isClosing && moveOpen, () => setMoveOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && !isClosing && sourceOpen, () => setSourceOpen(false), BACK_PRIORITY.SHEET);
+  useBackHandler(viewerActive && !isClosing && infoOpen, () => setInfoOpen(false), BACK_PRIORITY.MODAL);
+  useBackHandler(viewerActive && !isClosing && renaming, () => setRenaming(false), BACK_PRIORITY.MODAL);
+  useBackHandler(viewerActive && !isClosing && confirmDelete, () => setConfirmDelete(false), BACK_PRIORITY.MODAL);
 
   if (!doc) {
     if (!embedded) return null;
@@ -129,7 +592,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
           <button
             type="button"
             onClick={() => actions.setSimulatorOpen(true)}
-            className="inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-[14px] font-medium"
+            className="zp-btn-press inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-[14px] font-medium"
             style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
           >
             <Plus className="h-4 w-4" />
@@ -143,7 +606,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
   const app = getAppDescriptor(doc.sourceAppId);
   const relayApp = doc.relayAppId ? getAppDescriptor(doc.relayAppId) : null;
   const category = state.categories.find((c) => c.id === doc.categoryId);
-  const docFormat = getDocumentFormat(doc);
+  const docFormat = displayFormat;
   const isHtml = docFormat === 'html';
   const formatMeta = getFormatMeta(docFormat);
 
@@ -156,31 +619,18 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
 
   return (
     <div
+      ref={viewerRef}
       className={
         embedded
           ? 'relative flex h-full min-w-0 flex-1 flex-col'
-          : 'fixed inset-0 z-40 flex flex-col zp-anim-fade'
+          : 'fixed inset-0 z-40 flex flex-col'
       }
-      style={{ backgroundColor: 'var(--zp-bg)', color: 'var(--zp-ink-primary)' }}
+      style={{
+        backgroundColor: 'var(--zp-bg)',
+        color: 'var(--zp-ink-primary)',
+        pointerEvents: !embedded && isClosing ? 'none' : undefined,
+      }}
     >
-      {/* Mobile left edge swipe-to-back */}
-      {!embedded && (
-        <div
-          className="fixed inset-y-0 left-0 z-[45] w-5"
-          aria-hidden="true"
-          onTouchStart={(e) => {
-            edgeStartXRef.current = e.touches[0].clientX;
-          }}
-          onTouchEnd={(e) => {
-            if (edgeStartXRef.current === null) return;
-            if (e.changedTouches[0].clientX - edgeStartXRef.current > 68) {
-              actions.closeDocument();
-            }
-            edgeStartXRef.current = null;
-          }}
-        />
-      )}
-
       {/* Comfortable mobile 54px / desktop 44px top bar */}
       <header
         className="relative z-[42] flex shrink-0 items-center justify-between gap-2 border-b px-2 md:px-3.5"
@@ -196,8 +646,8 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             <button
               type="button"
               aria-label="返回"
-              onClick={() => actions.closeDocument()}
-              className="zp-ghost flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+              onClick={requestClose}
+              className="zp-ghost zp-btn-press flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
               style={{ color: 'var(--zp-ink-primary)' }}
             >
               <ChevronLeft className="h-6 w-6" />
@@ -224,7 +674,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   type="button"
                   aria-label="切换版本历史"
                   onClick={() => setVersionMenuOpen((v) => !v)}
-                  className="zp-ghost inline-flex h-7 items-center gap-0.5 rounded-lg border px-2 text-[12.5px] font-medium tabular-nums"
+                  className="zp-ghost zp-btn-press inline-flex h-7 items-center gap-0.5 rounded-lg border px-2 text-[12.5px] font-medium tabular-nums"
                   style={{
                     borderColor: 'var(--zp-border)',
                     color: 'var(--zp-ink-secondary)',
@@ -317,7 +767,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => setMoveOpen(true)}
-                className="zp-ghost inline-flex h-[28px] items-center gap-1.5 rounded-[6px] border px-2 text-[12px]"
+                className="zp-ghost zp-btn-press inline-flex h-[28px] items-center gap-1.5 rounded-[6px] border px-2 text-[12px]"
                 style={{ borderColor: 'var(--zp-border)', color: 'var(--zp-ink-secondary)' }}
               >
                 <FolderInput className="h-3.5 w-3.5" />
@@ -346,7 +796,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                           setViewportMode(mode);
                           void actions.setDefaultViewport(mode);
                         }}
-                        className={`flex h-[24px] w-[26px] items-center justify-center rounded-[4px] transition-colors ${active ? 'zp-seg-active' : ''}`}
+                        className={`zp-btn-press flex h-[24px] w-[26px] items-center justify-center rounded-[4px] ${active ? 'zp-seg-active' : ''}`}
                         style={!active ? { color: 'var(--zp-ink-tertiary)' } : undefined}
                       >
                         <Icon className="h-3.5 w-3.5" />
@@ -362,7 +812,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   aria-label="查看源码"
                   title="查看源码"
                   onClick={() => setSourceOpen(true)}
-                  className="zp-ghost flex h-[28px] w-[28px] items-center justify-center rounded-[6px]"
+                  className="zp-ghost zp-btn-press flex h-[28px] w-[28px] items-center justify-center rounded-[6px]"
                   style={{ color: 'var(--zp-ink-secondary)' }}
                 >
                   <Code2 className="h-4 w-4" />
@@ -373,7 +823,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                 aria-label="用其他应用打开"
                 title="用其他应用打开"
                 onClick={() => void actions.openDocumentWithExternalApp(doc.id)}
-                className="zp-ghost flex h-[28px] w-[28px] items-center justify-center rounded-[6px]"
+                className="zp-ghost zp-btn-press flex h-[28px] w-[28px] items-center justify-center rounded-[6px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 <ExternalLink className="h-4 w-4" />
@@ -383,7 +833,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                 aria-label="导出文件"
                 title="导出文件"
                 onClick={() => void actions.exportDocumentHtml(doc.id)}
-                className="zp-ghost flex h-[28px] w-[28px] items-center justify-center rounded-[6px]"
+                className="zp-ghost zp-btn-press flex h-[28px] w-[28px] items-center justify-center rounded-[6px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 <Download className="h-4 w-4" />
@@ -395,7 +845,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             type="button"
             aria-label="更多操作"
             onClick={() => setMenuOpen((v) => !v)}
-            className={`zp-ghost flex items-center justify-center rounded-xl ${embedded ? 'h-8 w-8' : 'h-11 w-11'}`}
+            className={`zp-ghost zp-btn-press flex items-center justify-center rounded-xl ${embedded ? 'h-8 w-8' : 'h-11 w-11'}`}
             style={{ color: 'var(--zp-ink-secondary)' }}
           >
             <MoreHorizontal className={embedded ? 'h-4 w-4' : 'h-5 w-5'} />
@@ -419,7 +869,8 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setRenameDraft(doc.title);
                   setRenaming(true);
                 }}
-                className="zp-ghost flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
+                style={{ '--stagger-i': 0 } as React.CSSProperties}
               >
                 <Pencil className="h-4 w-4" style={{ color: 'var(--zp-ink-secondary)' }} />
                 重命名
@@ -427,16 +878,21 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               <button
                 type="button"
                 onClick={async () => {
+                  setStarPopNonce((n) => n + 1);
                   setMenuOpen(false);
                   await actions.toggleStar(doc.id);
                 }}
-                className="zp-ghost flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
+                style={{ '--stagger-i': 1 } as React.CSSProperties}
               >
-                <Star
-                  className="h-4 w-4"
-                  style={{ color: doc.starred ? '#D97706' : 'var(--zp-ink-secondary)' }}
-                  fill={doc.starred ? 'currentColor' : 'none'}
-                />
+                <span className="relative inline-flex shrink-0 items-center justify-center">
+                  <Star
+                    key={starPopNonce > 0 ? `ds-${starPopNonce}` : 'ds-0'}
+                    className={`h-4 w-4 ${starPopNonce > 0 && doc.starred ? 'zp-star-pop' : ''}`}
+                    style={{ color: doc.starred ? '#D97706' : 'var(--zp-ink-secondary)' }}
+                    fill={doc.starred ? 'currentColor' : 'none'}
+                  />
+                </span>
                 {doc.starred ? '取消收藏' : '收藏'}
               </button>
               <button
@@ -445,7 +901,8 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setMenuOpen(false);
                   setInfoOpen(true);
                 }}
-                className="zp-ghost flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
+                style={{ '--stagger-i': 2 } as React.CSSProperties}
               >
                 <Info className="h-4 w-4" style={{ color: 'var(--zp-ink-secondary)' }} />
                 文档信息
@@ -457,8 +914,8 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setMenuOpen(false);
                   setConfirmDelete(true);
                 }}
-                className="zp-ghost flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
-                style={{ color: 'var(--zp-danger)' }}
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
+                style={{ color: 'var(--zp-danger)', '--stagger-i': 3 } as React.CSSProperties}
               >
                 <Trash2 className="h-4 w-4" />
                 删除
@@ -471,8 +928,16 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
 
       {/* Live document preview */}
       <div className="relative min-h-0 flex-1">
+        {/* Narrow 16px edge capture strip sits above iframe but below SandboxFrame z-20 controls */}
+        {!embedded && docFormat !== 'pdf' && !anySubOverlayOpen && !isClosing && (
+          <div
+            className="absolute inset-y-0 left-0 z-[15] w-4"
+            style={{ touchAction: 'pan-y' }}
+            aria-hidden="true"
+          />
+        )}
         {docFormat === 'pdf' ? (
-          state.activeDocLoading || !state.activeDocBytes ? (
+          (!isClosing && state.activeDocLoading) || !displayBytes ? (
             <div
               className="flex h-full items-center justify-center text-[13px]"
               style={{ backgroundColor: 'var(--zp-bg)', color: 'var(--zp-ink-tertiary)' }}
@@ -482,12 +947,12 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
           ) : (
             <PdfViewer
               docKey={doc.id}
-              bytes={state.activeDocBytes}
+              bytes={displayBytes}
               title={doc.title}
               onOpenWithExternalApp={() => void actions.openDocumentWithExternalApp(doc.id)}
             />
           )
-        ) : state.activeDocLoading || !state.activeDocNormalizedHtml ? (
+        ) : (!isClosing && state.activeDocLoading) || !displayNormalizedHtml ? (
           <div
             className="flex h-full items-center justify-center text-[13px]"
             style={{ backgroundColor: 'var(--zp-bg)', color: 'var(--zp-ink-tertiary)' }}
@@ -497,7 +962,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
         ) : (
           <SandboxFrame
             docKey={doc.id}
-            html={state.activeDocNormalizedHtml}
+            html={displayNormalizedHtml}
             title={doc.title}
             viewportMode={isHtml ? viewportMode : 'mobile'}
             onSwitchCompatibleMode={
@@ -512,6 +977,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
       {/* Comfortable 60px mobile bottom toolbar */}
       {!embedded && (
         <footer
+          ref={footerRef}
           className="relative z-[42] grid shrink-0 grid-cols-4 items-stretch border-t px-1"
           style={{
             backgroundColor: 'var(--zp-bg)',
@@ -523,7 +989,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
           <button
             type="button"
             onClick={() => setMoveOpen(true)}
-            className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+            className="zp-btn-press flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-xl text-[12px] font-medium"
             style={{ color: 'var(--zp-ink-secondary)' }}
           >
             <FolderInput className="h-[19px] w-[19px]" />
@@ -535,7 +1001,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => setSourceOpen(true)}
-                className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+                className="zp-btn-press flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-xl text-[12px] font-medium"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 <Code2 className="h-[19px] w-[19px]" />
@@ -545,7 +1011,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => void actions.exportDocumentHtml(doc.id)}
-                className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+                className="zp-btn-press flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-xl text-[12px] font-medium"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 <Download className="h-[19px] w-[19px]" />
@@ -559,7 +1025,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setViewportMode(nextMode);
                   void actions.setDefaultViewport(nextMode);
                 }}
-                className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+                className="zp-btn-press flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-xl text-[12px] font-medium"
                 style={{ color: viewportMode === 'desktop' ? 'var(--zp-ink-primary)' : 'var(--zp-ink-secondary)' }}
               >
                 {viewportMode === 'mobile' ? (
@@ -575,7 +1041,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => void actions.openDocumentWithExternalApp(doc.id)}
-                className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+                className="zp-btn-press flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-xl text-[12px] font-medium"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 <ExternalLink className="h-[19px] w-[19px]" />
@@ -585,7 +1051,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => void actions.exportDocumentHtml(doc.id)}
-                className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+                className="zp-btn-press flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-xl text-[12px] font-medium"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 <Download className="h-[19px] w-[19px]" />
@@ -595,7 +1061,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => setInfoOpen(true)}
-                className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+                className="zp-btn-press flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-xl text-[12px] font-medium"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 <Info className="h-[19px] w-[19px]" />
@@ -611,7 +1077,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
         title={doc.title}
         fileName={doc.fileName}
         encoding={doc.encoding}
-        rawHtml={state.activeDocHtml ?? ''}
+        rawHtml={displayHtml ?? ''}
         onClose={() => setSourceOpen(false)}
         onExport={() => void actions.exportDocumentHtml(doc.id)}
       />
@@ -659,7 +1125,8 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setRenameDraft(doc.title);
                   setRenaming(true);
                 }}
-                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ '--stagger-i': 0 } as React.CSSProperties}
               >
                 <Pencil className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 重命名
@@ -667,16 +1134,21 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               <button
                 type="button"
                 onClick={async () => {
+                  setStarPopNonce((n) => n + 1);
                   setMenuOpen(false);
                   await actions.toggleStar(doc.id);
                 }}
-                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ '--stagger-i': 1 } as React.CSSProperties}
               >
-                <Star
-                  className="h-[22px] w-[22px] shrink-0"
-                  style={{ color: doc.starred ? '#D97706' : 'var(--zp-ink-secondary)' }}
-                  fill={doc.starred ? 'currentColor' : 'none'}
-                />
+                <span className="relative inline-flex shrink-0 items-center justify-center">
+                  <Star
+                    key={starPopNonce > 0 ? `ms-${starPopNonce}` : 'ms-0'}
+                    className={`h-[22px] w-[22px] shrink-0 ${starPopNonce > 0 && doc.starred ? 'zp-star-pop' : ''}`}
+                    style={{ color: doc.starred ? '#D97706' : 'var(--zp-ink-secondary)' }}
+                    fill={doc.starred ? 'currentColor' : 'none'}
+                  />
+                </span>
                 {doc.starred ? '取消收藏' : '收藏'}
               </button>
               <button
@@ -685,7 +1157,8 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setMenuOpen(false);
                   void actions.openDocumentWithExternalApp(doc.id);
                 }}
-                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ '--stagger-i': 2 } as React.CSSProperties}
               >
                 <ExternalLink className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 用其他应用打开
@@ -696,7 +1169,8 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setMenuOpen(false);
                   setInfoOpen(true);
                 }}
-                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ '--stagger-i': 3 } as React.CSSProperties}
               >
                 <Info className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 文档信息
@@ -708,8 +1182,8 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setMenuOpen(false);
                   setConfirmDelete(true);
                 }}
-                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                style={{ color: 'var(--zp-danger)' }}
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ color: 'var(--zp-danger)', '--stagger-i': 4 } as React.CSSProperties}
               >
                 <Trash2 className="h-[22px] w-[22px] shrink-0" />
                 删除
@@ -718,7 +1192,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             <button
               type="button"
               onClick={() => setMenuOpen(false)}
-              className="mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80"
+              className="zp-btn-press mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium"
               style={{
                 backgroundColor: 'var(--zp-surface-subtle)',
                 color: 'var(--zp-ink-secondary)',
@@ -758,14 +1232,14 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => setRenaming(false)}
-                className="h-11 rounded-xl px-4 text-[15px]"
+                className="zp-btn-press h-11 rounded-xl px-4 text-[15px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
               </button>
               <button
                 type="submit"
-                className="h-11 rounded-xl px-5 text-[15px] font-medium"
+                className="zp-btn-press h-11 rounded-xl px-5 text-[15px] font-medium"
                 style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
               >
                 保存
@@ -797,7 +1271,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                 type="button"
                 aria-label="关闭"
                 onClick={() => setInfoOpen(false)}
-                className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full"
+                className="zp-ghost zp-btn-press -mr-2 flex h-11 w-11 items-center justify-center rounded-full"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 <X className="h-5 w-5" />
@@ -877,7 +1351,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmDelete(false)}
-                className="h-11 rounded-xl px-4 text-[15px]"
+                className="zp-btn-press h-11 rounded-xl px-4 text-[15px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
@@ -888,7 +1362,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setConfirmDelete(false);
                   await actions.deleteDocument(doc.id);
                 }}
-                className="h-11 rounded-xl px-5 text-[15px] font-medium text-white"
+                className="zp-btn-press h-11 rounded-xl px-5 text-[15px] font-medium text-white"
                 style={{ backgroundColor: 'var(--zp-danger)' }}
               >
                 删除

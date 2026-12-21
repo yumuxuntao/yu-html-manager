@@ -65,7 +65,7 @@ export const ZenHomeSwitcherBar: React.FC<ZenHomeSwitcherBarProps> = ({
               role="tab"
               aria-selected={active}
               onClick={() => onSelectView(view)}
-              className="relative z-10 flex min-h-[38px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-[9px] px-2 text-[14px] font-medium transition-colors active:opacity-80"
+              className="zp-press relative z-10 flex min-h-[38px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-[9px] px-2 text-[14px] font-medium"
               style={{
                 color: active ? 'var(--zp-ink-primary)' : 'var(--zp-ink-secondary)',
               }}
@@ -88,7 +88,7 @@ export const ZenHomeSwitcherBar: React.FC<ZenHomeSwitcherBarProps> = ({
         aria-label="交换全部文档与文件夹位置"
         title="交换首页第一栏位置"
         onClick={onSwapOrder}
-        className="zp-ghost flex h-[46px] shrink-0 items-center justify-center gap-1 rounded-xl border px-3 text-[13px] font-medium active:scale-[0.97]"
+        className="zp-ghost zp-btn-press flex h-[46px] shrink-0 items-center justify-center gap-1 rounded-xl border px-3 text-[13px] font-medium"
         style={{
           backgroundColor: 'var(--zp-surface)',
           borderColor: 'var(--zp-border-strong)',

@@ -14,6 +14,19 @@
   --hv-radius: 10px;
   --hv-safe-top: env(safe-area-inset-top, 0px);
   --hv-safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  /* Shared micro-interaction tokens */
+  --hv-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --hv-ease-press: cubic-bezier(0.2, 0, 0, 1);
+  --hv-ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
+  --hv-jade: #047857;
+  --hv-jade-fg: #ffffff;
+  --hv-jade-soft: rgba(4, 120, 87, 0.11);
+  --hv-seg-pill-bg: #ffffff;
+  --hv-seg-pill-border: rgba(0, 0, 0, 0.06);
+  --hv-seg-pill-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 1px 1px rgba(0, 0, 0, 0.03);
+  --hv-switch-off: #e4e4e7;
+  --hv-border-strong: #d4d4d8;
 }
 
 [data-color-mode="dark"] {
@@ -26,6 +39,14 @@
   --hv-accent: #f4f4f6;
   --hv-accent-fg: #111113;
   --hv-live: #34d399;
+  --hv-jade: var(--hv-live, #34d399);
+  --hv-jade-fg: #082018;
+  --hv-jade-soft: rgba(52, 211, 153, 0.16);
+  --hv-seg-pill-bg: #2b2b31;
+  --hv-seg-pill-border: rgba(255, 255, 255, 0.08);
+  --hv-seg-pill-shadow: 0 1px 3px rgba(0, 0, 0, 0.36);
+  --hv-switch-off: #2e2e35;
+  --hv-border-strong: #3a3a42;
 }
 
 * {
@@ -59,9 +80,367 @@ body,
   scrollbar-width: none;
 }
 
+/* Shared minimal micro-interactions (.hv-*) — GPU-only, Zen paper + jade accent */
+
+@keyframes hv-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes hv-modal-sheet-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 26px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hv-modal-float-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hv-check-stroke {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes hv-check-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.68);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes hv-icon-settle {
+  from {
+    opacity: 0.45;
+    transform: rotate(-16deg) scale(0.84);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+@keyframes hv-status-swap {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hv-tab-panel-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.hv-modal-backdrop {
+  animation: hv-backdrop-in 150ms ease-out both;
+}
+
+.hv-modal-panel {
+  animation: hv-modal-sheet-in 240ms var(--hv-ease) backwards;
+}
+
+@media (min-width: 640px) {
+  .hv-modal-panel {
+    animation-name: hv-modal-float-in;
+  }
+}
+
+.hv-btn-press {
+  transition:
+    transform 110ms var(--hv-ease-press),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    opacity 140ms ease;
+}
+
+.hv-btn-press:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.hv-btn-press:focus-visible,
+.hv-seg-btn:focus-visible,
+.hv-scheme-card:focus-visible,
+.hv-switch:focus-visible {
+  outline: 2px solid var(--hv-border-strong);
+  outline-offset: 2px;
+}
+
+/* Segmented control with real sliding pill */
+.hv-seg-track {
+  position: relative;
+  display: grid;
+  align-items: stretch;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--hv-surface-2);
+  border: 1px solid var(--hv-border);
+  isolation: isolate;
+}
+
+.hv-seg-pill {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / var(--hv-seg-count, 2));
+  border-radius: 9px;
+  background: var(--hv-seg-pill-bg);
+  border: 1px solid var(--hv-seg-pill-border);
+  box-shadow: var(--hv-seg-pill-shadow);
+  pointer-events: none;
+  z-index: 0;
+  transform: translate3d(calc(var(--hv-seg-index, 0) * 100%), 0, 0);
+  transition:
+    transform 240ms var(--hv-ease),
+    background-color 160ms ease,
+    border-color 160ms ease;
+}
+
+.hv-seg-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  border-radius: 9px;
+  color: var(--hv-text-muted);
+  cursor: pointer;
+  transition:
+    color 180ms ease,
+    transform 110ms var(--hv-ease-press);
+}
+
+.hv-seg-btn[data-active="true"] {
+  color: var(--hv-text);
+}
+
+.hv-seg-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.hv-seg-icon {
+  transition:
+    transform 220ms var(--hv-ease-spring),
+    opacity 180ms ease;
+}
+
+.hv-seg-btn[data-active="true"] .hv-seg-icon {
+  opacity: 1;
+  transform: scale(1.06);
+}
+
+.hv-seg-btn[data-active="false"] .hv-seg-icon {
+  opacity: 0.65;
+}
+
+.hv-icon-settle {
+  animation: hv-icon-settle 220ms var(--hv-ease-spring) backwards;
+}
+
+/* Theme scheme card + SVG stroke checkmark */
+.hv-scheme-card {
+  position: relative;
+  border: 1px solid var(--hv-border);
+  background: var(--hv-bg);
+  border-radius: 14px;
+  cursor: pointer;
+  transition:
+    transform 120ms var(--hv-ease-press),
+    border-color 200ms var(--hv-ease),
+    background-color 200ms ease,
+    box-shadow 200ms ease;
+}
+
+@media (hover: hover) {
+  .hv-scheme-card:hover {
+    border-color: var(--hv-border-strong);
+  }
+}
+
+.hv-scheme-card:active {
+  transform: scale(0.978);
+}
+
+.hv-scheme-card[data-active="true"] {
+  border-color: var(--hv-jade);
+  background: var(--hv-surface);
+  box-shadow: 0 0 0 1px var(--hv-jade), 0 4px 14px -6px rgba(16, 185, 129, 0.2);
+}
+
+[data-color-mode="dark"] .hv-scheme-card[data-active="true"] {
+  box-shadow: 0 0 0 1px var(--hv-jade), 0 4px 16px -6px rgba(52, 211, 153, 0.16);
+}
+
+.hv-check-circle {
+  animation: hv-check-pop 200ms var(--hv-ease-spring) backwards;
+}
+
+.hv-check-draw {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: hv-check-stroke 280ms var(--hv-ease) 30ms forwards;
+}
+
+/* Elastic squishy-pill switch */
+.hv-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 44px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--hv-switch-off);
+  cursor: pointer;
+  transition:
+    background-color 220ms var(--hv-ease-spring),
+    opacity 150ms ease;
+}
+
+.hv-switch[aria-checked="true"] {
+  background: var(--hv-jade);
+}
+
+.hv-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.hv-switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16), 0 0 1px rgba(0, 0, 0, 0.08);
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 240ms var(--hv-ease-spring),
+    width 140ms var(--hv-ease-press);
+}
+
+.hv-switch[aria-checked="true"] .hv-switch-thumb {
+  transform: translate3d(18px, 0, 0);
+}
+
+.hv-switch:active:not(:disabled) .hv-switch-thumb {
+  width: 26px;
+}
+
+.hv-switch[aria-checked="true"]:active:not(:disabled) .hv-switch-thumb {
+  transform: translate3d(12px, 0, 0);
+}
+
+/* Collapsible accordion (grid-template-rows 0fr -> 1fr) */
+.hv-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 240ms var(--hv-ease),
+    opacity 180ms ease;
+}
+
+.hv-accordion[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.hv-accordion-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.hv-chevron {
+  transition: transform 220ms var(--hv-ease);
+}
+
+.hv-chevron[data-open="true"] {
+  transform: rotate(180deg);
+}
+
+.hv-status-swap {
+  animation: hv-status-swap 180ms var(--hv-ease) backwards;
+}
+
+.hv-tab-panel {
+  animation: hv-tab-panel-in 200ms var(--hv-ease) backwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .hv-modal-backdrop,
+  .hv-modal-panel,
+  .hv-check-circle,
+  .hv-icon-settle,
+  .hv-status-swap,
+  .hv-tab-panel {
+    animation: none !important;
+  }
+
+  .hv-check-draw {
+    animation: none !important;
+    stroke-dashoffset: 0 !important;
+  }
+
+  .hv-btn-press:active:not(:disabled),
+  .hv-seg-btn:active:not(:disabled),
+  .hv-scheme-card:active {
+    transform: none !important;
+  }
+
+  .hv-switch:active:not(:disabled) .hv-switch-thumb {
+    width: 20px !important;
+  }
+
+  .hv-switch[aria-checked="true"]:active:not(:disabled) .hv-switch-thumb {
+    transform: translate3d(18px, 0, 0) !important;
   }
 }

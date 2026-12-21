@@ -56,6 +56,11 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
 
+  const [exitingCatIds, setExitingCatIds] = useState<Set<string>>(() => new Set());
+  const exitingCatIdsRef = useRef<Set<string>>(new Set());
+  const exitTimersRef = useRef<Set<number>>(new Set());
+  const pendingDeletesRef = useRef<Set<() => void>>(new Set());
+
   const coverInputRef = useRef<HTMLInputElement | null>(null);
   const coverPickTargetRef = useRef<CoverPickTarget>({ kind: 'editor' });
   const coverRequestSeqRef = useRef(0);
@@ -65,8 +70,55 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      for (const timerId of exitTimersRef.current) {
+        window.clearTimeout(timerId);
+      }
+      exitTimersRef.current.clear();
+      const pending = Array.from(pendingDeletesRef.current);
+      pendingDeletesRef.current.clear();
+      for (const commit of pending) {
+        commit();
+      }
     };
   }, []);
+
+  const prefersReducedMotion = () =>
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
+  const scheduleExitTimer = (fn: () => void, delayMs: number) => {
+    const timerId = window.setTimeout(() => {
+      exitTimersRef.current.delete(timerId);
+      fn();
+    }, delayMs);
+    exitTimersRef.current.add(timerId);
+    return timerId;
+  };
+
+  const handleDeleteCategoryWithAnim = (catId: string) => {
+    if (catId === INBOX_CATEGORY_ID || exitingCatIdsRef.current.has(catId)) return;
+    const commitDelete = () => {
+      pendingDeletesRef.current.delete(commitDelete);
+      void (async () => {
+        try {
+          await actions.deleteCategory(catId);
+        } finally {
+          exitingCatIdsRef.current.delete(catId);
+          if (mountedRef.current) {
+            setExitingCatIds(new Set(exitingCatIdsRef.current));
+          }
+        }
+      })();
+    };
+    exitingCatIdsRef.current.add(catId);
+    if (prefersReducedMotion()) {
+      commitDelete();
+      return;
+    }
+    setExitingCatIds(new Set(exitingCatIdsRef.current));
+    pendingDeletesRef.current.add(commitDelete);
+    scheduleExitTimer(commitDelete, 210);
+  };
 
   const exitBatchMode = () => {
     setBatchMode(false);
@@ -322,6 +374,49 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
     setEditingCat(null);
   };
 
+  const handleBatchDeleteCategoriesWithAnim = () => {
+    if (batchBusy) return;
+    const ids = customCatIds.filter(
+      (id) => selectedIds.has(id) && id !== INBOX_CATEGORY_ID && !exitingCatIdsRef.current.has(id)
+    );
+    if (ids.length === 0) {
+      exitBatchMode();
+      return;
+    }
+
+    setBatchBusy(true);
+    setBatchDeleteConfirm(false);
+    for (const id of ids) {
+      exitingCatIdsRef.current.add(id);
+    }
+    setExitingCatIds(new Set(exitingCatIdsRef.current));
+
+    const commitBatchDelete = () => {
+      pendingDeletesRef.current.delete(commitBatchDelete);
+      void (async () => {
+        try {
+          await actions.batchDeleteCategories(ids);
+        } finally {
+          for (const id of ids) {
+            exitingCatIdsRef.current.delete(id);
+          }
+          if (mountedRef.current) {
+            setExitingCatIds(new Set(exitingCatIdsRef.current));
+            exitBatchMode();
+          }
+        }
+      })();
+    };
+
+    if (prefersReducedMotion()) {
+      commitBatchDelete();
+      return;
+    }
+
+    pendingDeletesRef.current.add(commitBatchDelete);
+    scheduleExitTimer(commitBatchDelete, 210);
+  };
+
   const showOwnHeader = !hideHomeHeader || batchMode;
   const menuTargetCover = menuTarget ? sanitizeCoverImageUrl(menuTarget.coverImage) : undefined;
 
@@ -354,7 +449,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                 type="button"
                 disabled={batchBusy}
                 onClick={exitBatchMode}
-                className="-ml-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+                className="zp-btn-press -ml-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
@@ -369,7 +464,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                 type="button"
                 disabled={customCatIds.length === 0 || batchBusy}
                 onClick={toggleSelectAll}
-                className="-mr-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
+                className="zp-btn-press -mr-2 flex min-h-[44px] items-center rounded-xl px-2.5 text-[15px] font-medium active:opacity-70 disabled:opacity-40"
                 style={{ color: 'var(--zp-ink-primary)' }}
               >
                 {allSelected ? '取消全选' : '全选'}
@@ -384,7 +479,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                 <button
                   type="button"
                   onClick={openCreate}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
+                  className="zp-btn-press inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13.5px] font-medium active:opacity-80"
                   style={{
                     borderColor: 'var(--zp-border-strong)',
                     backgroundColor: 'var(--zp-surface-subtle)',
@@ -398,7 +493,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                   type="button"
                   aria-label="外观与设置"
                   onClick={() => actions.setGuideModalOpen(true)}
-                  className="zp-ghost -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
+                  className="zp-ghost zp-btn-press -mr-2 flex h-11 w-11 items-center justify-center rounded-xl"
                   style={{ color: 'var(--zp-ink-secondary)' }}
                 >
                   <Settings className="h-[21px] w-[21px]" />
@@ -425,7 +520,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               type="button"
               aria-label="关闭提示"
               onClick={() => setCoverError(null)}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+              className="zp-btn-press flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
             >
               <X className="h-4 w-4" />
             </button>
@@ -461,7 +556,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
             <button
               type="button"
               onClick={openCreate}
-              className="mt-6 inline-flex h-12 items-center justify-center gap-2 rounded-2xl px-6 text-[15px] font-semibold active:opacity-90"
+              className="zp-btn-press mt-6 inline-flex h-12 items-center justify-center gap-2 rounded-2xl px-6 text-[15px] font-semibold active:opacity-90"
               style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
             >
               <Plus className="h-5 w-5" />
@@ -476,10 +571,11 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               const checked = selectedIds.has(cat.id);
               const coverUrl = sanitizeCoverImageUrl(cat.coverImage);
               const hasCover = Boolean(coverUrl);
+              const isExiting = exitingCatIds.has(cat.id);
               return (
                 <div
                   key={cat.id}
-                  className="relative flex min-h-[138px] min-w-0 flex-col overflow-hidden rounded-2xl border transition-colors"
+                  className={`${isExiting ? '' : 'zp-press '}relative flex min-h-[138px] min-w-0 flex-col overflow-hidden rounded-2xl border transition-colors`}
                   style={{
                     backgroundColor: hasCover
                       ? '#111113'
@@ -490,6 +586,12 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                       batchMode && checked ? 'var(--zp-ink-primary)' : 'var(--zp-border)',
                     boxShadow:
                       batchMode && checked ? '0 0 0 1.5px var(--zp-ink-primary)' : undefined,
+                    opacity: isExiting ? 0 : undefined,
+                    transform: isExiting ? 'scale(0.92)' : undefined,
+                    transition: isExiting
+                      ? 'opacity 200ms var(--zp-ease), transform 200ms var(--zp-ease)'
+                      : undefined,
+                    pointerEvents: isExiting ? 'none' : undefined,
                   }}
                 >
                   {hasCover && (
@@ -515,9 +617,11 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
 
                   <button
                     type="button"
+                    disabled={isExiting}
                     aria-pressed={batchMode ? checked : undefined}
                     {...getBindProps(cat.id)}
                     onClick={() => {
+                      if (exitingCatIdsRef.current.has(cat.id)) return;
                       if (consumeSuppressedClick()) return;
                       if (batchMode) {
                         toggleSelectFolder(cat.id);
@@ -576,7 +680,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                   {batchMode ? (
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute right-3.5 top-3.5 z-20 flex h-[22px] w-[22px] items-center justify-center rounded-full border transition-colors"
+                      className="zp-check-pop pointer-events-none absolute right-3.5 top-3.5 z-20 flex h-[22px] w-[22px] items-center justify-center rounded-full border transition-colors"
                       style={
                         checked
                           ? {
@@ -595,17 +699,20 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                             }
                       }
                     >
-                      {checked && <Check className="h-3.5 w-3.5" strokeWidth={2.5} />}
+                      {checked && <Check className="zp-check-pop h-3.5 w-3.5" strokeWidth={2.5} />}
                     </span>
                   ) : (
                     <button
                       type="button"
+                      disabled={isExiting}
                       aria-label={`${cat.name} 操作`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setMenuTarget(cat);
+                        if (!exitingCatIdsRef.current.has(cat.id)) {
+                          setMenuTarget(cat);
+                        }
                       }}
-                      className="absolute right-2 top-2.5 z-20 flex h-9 w-9 items-center justify-center rounded-xl active:opacity-75"
+                      className="zp-btn-press absolute right-2 top-2.5 z-20 flex h-9 w-9 items-center justify-center rounded-xl active:opacity-75"
                       style={
                         hasCover
                           ? {
@@ -632,7 +739,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                   if (!batchMode) onOpenCategoryInLibrary(inboxCategory.id);
                 }}
                 className={`flex min-h-[138px] min-w-0 flex-col justify-between overflow-hidden rounded-2xl border p-4 text-left transition-all ${
-                  batchMode ? 'pointer-events-none opacity-45' : 'active:opacity-75'
+                  batchMode ? 'pointer-events-none opacity-45' : 'zp-press active:opacity-75'
                 }`}
                 style={{
                   backgroundColor: 'var(--zp-surface)',
@@ -668,7 +775,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               <button
                 type="button"
                 onClick={openCreate}
-                className="flex min-h-[138px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed p-4 text-center active:opacity-75"
+                className="zp-press flex min-h-[138px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed p-4 text-center active:opacity-75"
                 style={{
                   borderColor: 'var(--zp-border-strong)',
                   color: 'var(--zp-ink-secondary)',
@@ -686,7 +793,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
       {batchMode && (
         <div
           data-no-swipe="true"
-          className="fixed inset-x-0 bottom-0 z-40 flex items-stretch border-t zp-anim-fade"
+          className="zp-bar-up fixed inset-x-0 bottom-0 z-40 flex items-stretch border-t"
           style={{
             backgroundColor: 'var(--zp-surface-elevated)',
             borderColor: 'var(--zp-border)',
@@ -698,7 +805,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
             type="button"
             disabled={selectedIds.size === 0 || batchBusy}
             onClick={() => setBatchDeleteConfirm(true)}
-            className="flex flex-1 items-center justify-center gap-2 text-[15px] font-semibold transition-opacity active:opacity-70 disabled:opacity-35"
+            className="zp-btn-press flex flex-1 items-center justify-center gap-2 text-[15px] font-semibold transition-opacity active:opacity-70 disabled:opacity-35"
             style={{ color: 'var(--zp-danger)' }}
           >
             <Trash2 className="h-[20px] w-[20px]" />
@@ -733,7 +840,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                 type="button"
                 disabled={batchBusy}
                 onClick={() => setBatchDeleteConfirm(false)}
-                className="h-11 rounded-xl px-4 text-[15px] disabled:opacity-40"
+                className="zp-btn-press h-11 rounded-xl px-4 text-[15px] disabled:opacity-40"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
@@ -741,19 +848,8 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               <button
                 type="button"
                 disabled={batchBusy}
-                onClick={async () => {
-                  if (batchBusy) return;
-                  const ids = Array.from(selectedIds);
-                  setBatchBusy(true);
-                  try {
-                    if (ids.length > 0) {
-                      await actions.batchDeleteCategories(ids);
-                    }
-                  } finally {
-                    exitBatchMode();
-                  }
-                }}
-                className="h-11 rounded-xl px-5 text-[15px] font-medium text-white disabled:opacity-50"
+                onClick={handleBatchDeleteCategoriesWithAnim}
+                className="zp-btn-press h-11 rounded-xl px-5 text-[15px] font-medium text-white disabled:opacity-50"
                 style={{ backgroundColor: 'var(--zp-danger)' }}
               >
                 {batchBusy ? '删除中…' : '删除'}
@@ -813,7 +909,8 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                   setMenuTarget(null);
                   onStartQuickImport(target.id);
                 }}
-                className="zp-ghost flex min-h-[60px] w-full items-center gap-4 rounded-2xl px-3.5 py-2 text-left"
+                className="zp-ghost zp-sheet-item flex min-h-[60px] w-full items-center gap-4 rounded-2xl px-3.5 py-2 text-left"
+                style={{ '--stagger-i': 0 } as React.CSSProperties}
               >
                 <FolderInput className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-primary)' }} />
                 <div className="min-w-0 flex-1">
@@ -833,7 +930,8 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                   setMenuTarget(null);
                   triggerCoverPicker({ kind: 'direct', catId: target.id });
                 }}
-                className="zp-ghost flex min-h-[58px] w-full items-center gap-4 rounded-2xl px-3.5 py-2 text-left disabled:opacity-50"
+                className="zp-ghost zp-sheet-item flex min-h-[58px] w-full items-center gap-4 rounded-2xl px-3.5 py-2 text-left disabled:opacity-50"
+                style={{ '--stagger-i': 1 } as React.CSSProperties}
               >
                 <ImagePlus className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 <div className="min-w-0 flex-1">
@@ -854,8 +952,13 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                     setMenuTarget(null);
                     void actions.updateCategory(id, { coverImage: undefined });
                   }}
-                  className="zp-ghost flex min-h-[54px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16px] font-medium"
-                  style={{ color: 'var(--zp-ink-secondary)' }}
+                  className="zp-ghost zp-sheet-item flex min-h-[54px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16px] font-medium"
+                  style={
+                    {
+                      color: 'var(--zp-ink-secondary)',
+                      '--stagger-i': 2,
+                    } as React.CSSProperties
+                  }
                 >
                   <ImageOff className="h-[22px] w-[22px] shrink-0" />
                   移除自定义封面
@@ -868,20 +971,29 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                   setMenuTarget(null);
                   openEdit(target);
                 }}
-                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ '--stagger-i': menuTargetCover ? 3 : 2 } as React.CSSProperties}
               >
                 <Pencil className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 编辑名称与配色
               </button>
               <button
                 type="button"
+                disabled={exitingCatIds.has(menuTarget.id)}
                 onClick={() => {
                   const target = menuTarget;
                   setMenuTarget(null);
-                  setDeleteTarget(target);
+                  if (!exitingCatIdsRef.current.has(target.id)) {
+                    setDeleteTarget(target);
+                  }
                 }}
-                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                style={{ color: 'var(--zp-danger)' }}
+                className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium disabled:opacity-40"
+                style={
+                  {
+                    color: 'var(--zp-danger)',
+                    '--stagger-i': menuTargetCover ? 4 : 3,
+                  } as React.CSSProperties
+                }
               >
                 <Trash2 className="h-[22px] w-[22px] shrink-0" />
                 删除文件夹
@@ -890,7 +1002,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
             <button
               type="button"
               onClick={() => setMenuTarget(null)}
-              className="mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80"
+              className="zp-btn-press mt-2 flex min-h-[52px] w-full items-center justify-center rounded-2xl text-[16px] font-medium active:opacity-80"
               style={{
                 backgroundColor: 'var(--zp-surface-subtle)',
                 color: 'var(--zp-ink-secondary)',
@@ -938,7 +1050,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                   setEditorMode(null);
                   setEditingCat(null);
                 }}
-                className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full disabled:opacity-40"
+                className="zp-btn-press -mr-2 flex h-11 w-11 items-center justify-center rounded-full disabled:opacity-40"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 <X className="h-5 w-5" />
@@ -993,7 +1105,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                       type="button"
                       disabled={coverLoading}
                       onClick={() => triggerCoverPicker({ kind: 'editor' })}
-                      className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border text-[13.5px] font-medium active:opacity-80 disabled:opacity-45"
+                      className="zp-btn-press flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border text-[13.5px] font-medium active:opacity-80 disabled:opacity-45"
                       style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
                     >
                       {coverLoading ? (
@@ -1010,7 +1122,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                         setCoverDraft(undefined);
                         setCoverError(null);
                       }}
-                      className="flex h-10 items-center justify-center gap-1.5 rounded-xl border px-3.5 text-[13.5px] font-medium active:opacity-80 disabled:opacity-45"
+                      className="zp-btn-press flex h-10 items-center justify-center gap-1.5 rounded-xl border px-3.5 text-[13.5px] font-medium active:opacity-80 disabled:opacity-45"
                       style={{ borderColor: 'var(--zp-border)', color: 'var(--zp-ink-secondary)' }}
                     >
                       <ImageOff className="h-4 w-4" />
@@ -1023,7 +1135,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                   type="button"
                   disabled={coverLoading}
                   onClick={() => triggerCoverPicker({ kind: 'editor' })}
-                  className="flex h-16 w-full items-center justify-center gap-2 rounded-2xl border border-dashed text-[14px] font-medium active:opacity-80 disabled:opacity-50"
+                  className="zp-btn-press flex h-16 w-full items-center justify-center gap-2 rounded-2xl border border-dashed text-[14px] font-medium active:opacity-80 disabled:opacity-50"
                   style={{
                     borderColor: 'var(--zp-border-strong)',
                     backgroundColor: 'var(--zp-surface)',
@@ -1052,7 +1164,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                   type="button"
                   aria-label={`选择颜色 ${swatch}`}
                   onClick={() => setColorDraft(swatch)}
-                  className="h-8 w-8 rounded-full"
+                  className="zp-btn-press h-8 w-8 rounded-full"
                   style={{
                     backgroundColor: swatch,
                     outline: colorDraft === swatch ? '2.5px solid var(--zp-ink-primary)' : 'none',
@@ -1071,7 +1183,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
                     type="button"
                     aria-label={`选择图标 ${key}`}
                     onClick={() => setIconDraft(key)}
-                    className="flex h-11 items-center justify-center rounded-xl border"
+                    className="zp-btn-press flex h-11 items-center justify-center rounded-xl border"
                     style={{
                       backgroundColor: active ? 'var(--zp-surface-active)' : 'transparent',
                       borderColor: active ? 'var(--zp-border-strong)' : 'var(--zp-border)',
@@ -1086,7 +1198,7 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
             <button
               type="submit"
               disabled={coverLoading}
-              className="min-h-[48px] w-full rounded-2xl text-[15.5px] font-semibold disabled:opacity-50"
+              className="zp-btn-press min-h-[48px] w-full rounded-2xl text-[15.5px] font-semibold disabled:opacity-50"
               style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
             >
               {coverLoading ? '封面处理中…' : editorMode === 'create' ? '创建' : '保存'}
@@ -1115,19 +1227,21 @@ export const PaperCategoriesView: React.FC<PaperCategoriesViewProps> = ({
               <button
                 type="button"
                 onClick={() => setDeleteTarget(null)}
-                className="h-11 rounded-xl px-4 text-[15px]"
+                className="zp-btn-press h-11 rounded-xl px-4 text-[15px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
                 取消
               </button>
               <button
                 type="button"
-                onClick={async () => {
+                disabled={exitingCatIds.has(deleteTarget.id)}
+                onClick={() => {
                   const id = deleteTarget.id;
+                  if (id === INBOX_CATEGORY_ID || exitingCatIdsRef.current.has(id)) return;
                   setDeleteTarget(null);
-                  await actions.deleteCategory(id);
+                  handleDeleteCategoryWithAnim(id);
                 }}
-                className="h-11 rounded-xl px-5 text-[15px] font-medium text-white"
+                className="zp-btn-press h-11 rounded-xl px-5 text-[15px] font-medium text-white disabled:opacity-50"
                 style={{ backgroundColor: 'var(--zp-danger)' }}
               >
                 删除

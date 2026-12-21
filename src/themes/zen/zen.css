@@ -26,6 +26,10 @@
   --zp-scrim: rgba(17, 17, 19, 0.28);
   --zp-shadow-float: 0 8px 28px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.05);
   --zp-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --zp-ease-out: cubic-bezier(0.32, 0.72, 0, 1);
+  --zp-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+  --zp-viewer-scrim: rgba(0, 0, 0, 0.14);
+  --zp-viewer-shadow: -10px 0 28px rgba(0, 0, 0, 0.12);
 
   /* Align shared components (SandboxFrame / SourceDrawer / Modals) */
   --hv-bg: var(--zp-sidebar);
@@ -65,12 +69,15 @@
   --zp-toast-danger: #dc2626;
   --zp-scrim: rgba(0, 0, 0, 0.56);
   --zp-shadow-float: 0 12px 32px rgba(0, 0, 0, 0.52);
+  --zp-viewer-scrim: rgba(0, 0, 0, 0.36);
+  --zp-viewer-shadow: -10px 0 28px rgba(0, 0, 0, 0.28);
 }
 
 .zp-root {
   background-color: var(--zp-bg);
   color: var(--zp-ink-primary);
   min-height: 100dvh;
+  overflow-x: clip;
 }
 
 .zp-float {
@@ -130,11 +137,67 @@
 @keyframes zp-toast-up {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translate3d(0, 14px, 0) scale(0.95);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes zp-check-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes zp-bar-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes zp-star-pop {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.26);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes zp-star-ring {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.65);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+
+@keyframes zp-sheet-item-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -267,11 +330,83 @@
 }
 
 .zp-anim-sheet {
-  animation: zp-sheet-up 200ms var(--zp-ease) both;
+  animation: zp-sheet-up 200ms var(--zp-ease) backwards;
 }
 
 .zp-anim-toast {
-  animation: zp-toast-up 180ms var(--zp-ease) both;
+  animation: zp-toast-up 240ms var(--zp-spring) backwards;
+}
+
+/* Unified minimal motion contract (shared across Zen shell, viewer, and lists) */
+.zp-press {
+  transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), background-color 130ms ease;
+}
+
+.zp-press:active {
+  transform: scale(0.985);
+}
+
+.zp-btn-press {
+  transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), background-color 120ms ease, opacity 120ms ease;
+}
+
+.zp-btn-press:active {
+  transform: scale(0.94);
+}
+
+.zp-collapse-wrap {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows 220ms var(--zp-ease),
+    opacity 180ms ease,
+    transform 200ms var(--zp-ease);
+}
+
+.zp-collapse-wrap[data-exiting="true"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translate3d(-14px, 0, 0) scale(0.97);
+  pointer-events: none;
+}
+
+.zp-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.zp-check-pop {
+  animation: zp-check-pop 200ms var(--zp-spring) backwards;
+}
+
+.zp-bar-up {
+  animation: zp-bar-up 240ms var(--zp-ease-out) backwards;
+}
+
+.zp-star-pop {
+  animation: zp-star-pop 260ms var(--zp-spring) backwards;
+}
+
+.zp-star-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--zp-emerald);
+  pointer-events: none;
+  animation: zp-star-ring 420ms var(--zp-ease-out) forwards;
+}
+
+.zp-sheet-item {
+  animation: zp-sheet-item-in 200ms var(--zp-ease) backwards;
+  animation-delay: calc(var(--stagger-i, 0) * 22ms);
+}
+
+.zp-gear-btn svg {
+  transition: transform 240ms var(--zp-ease);
+}
+
+.zp-gear-btn[data-open="true"] svg {
+  transform: rotate(60deg);
 }
 
 .zp-toast-bar {
@@ -306,12 +441,29 @@
   .zp-page-from-left-alt,
   .zp-action-swap,
   .zp-swap-icon-spin,
-  .zp-swap-icon-spin-alt {
+  .zp-swap-icon-spin-alt,
+  .zp-check-pop,
+  .zp-bar-up,
+  .zp-star-pop,
+  .zp-sheet-item {
     animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+  }
+  .zp-star-ring {
+    animation: none !important;
+    opacity: 0 !important;
   }
   .zp-page-rebound,
-  .zp-pill-indicator {
+  .zp-pill-indicator,
+  .zp-press,
+  .zp-btn-press,
+  .zp-collapse-wrap,
+  .zp-gear-btn svg {
     transition-duration: 1ms !important;
+  }
+  .zp-press:active,
+  .zp-btn-press:active {
+    transform: none !important;
   }
   .zp-toast-bar {
     animation: none !important;
