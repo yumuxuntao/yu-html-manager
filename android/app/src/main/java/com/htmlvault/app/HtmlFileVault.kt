@@ -892,13 +892,14 @@ class HtmlFileVault private constructor(private val appContext: Context) {
 
     private fun extractPackageFromReferrer(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        val pkg = if (raw.startsWith("android-app://")) {
+        val candidate: String? = if (raw.startsWith("android-app://")) {
             Uri.parse(raw).host?.takeIf { it.isNotBlank() }
         } else if (raw.contains('.') && !raw.contains("://")) {
             raw.trim()
         } else {
             null
-        } ?: return null
+        }
+        val pkg = candidate ?: return null
         return if (isIgnoredReferrerPackage(pkg)) null else pkg
     }
 
