@@ -25,13 +25,45 @@ class HtmlIntentBridgePlugin : Plugin() {
 
     override fun load() {
         vault.setLiveListener { payload ->
-            notifyListeners("incomingHtml", payload)
+            dispatchIncomingToJs(payload)
         }
+    }
+
+    override fun handleOnResume() {
+        super.handleOnResume()
+        replayPendingIfReady()
     }
 
     override fun handleOnDestroy() {
         vault.setLiveListener(null)
         HtmlUrlFetcher.cancelAllActive()
+    }
+
+    private fun dispatchIncomingToJs(payload: JSObject) {
+        val act = activity ?: return
+        if (act.isFinishing || act.isDestroyed) return
+        act.runOnUiThread {
+            if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+            // Dispatch strictly on the UI thread; retain if JS listener is mid-registration.
+            val retain = !hasListeners("incomingHtml")
+            notifyListeners("incomingHtml", payload, retain)
+        }
+    }
+
+    private fun replayPendingIfReady() {
+        val act = activity ?: return
+        if (act.isFinishing || act.isDestroyed) return
+        vault.submitIo {
+            val pending = vault.peekPendingIfReady()
+            if (pending.isEmpty()) return@submitIo
+            act.runOnUiThread {
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                if (!hasListeners("incomingHtml")) return@runOnUiThread
+                for (item in pending) {
+                    notifyListeners("incomingHtml", item, false)
+                }
+            }
+        }
     }
 
     fun dispatchBackPress(): Boolean {
@@ -138,6 +170,23 @@ class HtmlIntentBridgePlugin : Plugin() {
             call.resolve()
         } catch (e: Exception) {
             call.reject("Failed deleting vault file: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun readVaultFileBase64(call: PluginCall) {
+        val path = call.getString("path")
+        if (path.isNullOrBlank()) {
+            call.reject("Missing path")
+            return
+        }
+        vault.submitIo {
+            try {
+                val base64 = vault.readVaultFileBase64(path)
+                call.resolve(JSObject().put("base64", base64))
+            } catch (e: Exception) {
+                call.reject("Failed reading vault file: ${e.message}")
+            }
         }
     }
 

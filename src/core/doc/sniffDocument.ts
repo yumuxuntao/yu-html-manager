@@ -97,11 +97,11 @@ function containsAsciiToken(bytes: Uint8Array, token: string, maxScan = 256 * 10
 /** Check ZIP local headers / central directory tail for OOXML Word markers. */
 function looksLikeDocxZip(bytes: Uint8Array): boolean {
   if (!isZipMagic(bytes)) return false;
-  if (containsAsciiToken(bytes, 'word/document.xml', 131_072)) return true;
-  if (containsAsciiToken(bytes, 'word/_rels/', 131_072)) return true;
-  // Also scan the ZIP central directory at the end of the file (last 64KB)
+  if (containsAsciiToken(bytes, 'word/document.xml', 262_144)) return true;
+  if (containsAsciiToken(bytes, 'word/_rels/', 262_144)) return true;
+  // Also scan the ZIP central directory at the end of the file (last 128KB)
   if (bytes.length > 131_072) {
-    const tail = bytes.subarray(Math.max(0, bytes.length - 65_536));
+    const tail = bytes.subarray(Math.max(0, bytes.length - 131_072));
     if (containsAsciiToken(tail, 'word/document.xml', tail.length)) return true;
     if (containsAsciiToken(tail, 'word/_rels/', tail.length)) return true;
   }
@@ -186,11 +186,13 @@ export function sniffDocument(input: SniffDocumentInput): SniffDocumentResult {
       };
     }
 
-    if (hint === 'doc') {
-      // Real-world .doc files are frequently RTF, WordprocessingML XML, or disguised HTML/MHTML
-      if (isRtfMagic(bytes)) {
-        return { verdict: 'ok', format: 'doc', rawBytes: bytes, byteLength };
-      }
+    // 3b. RTF document (unconditional, including RTF files saved with a .doc or .docx extension)
+    if (isRtfMagic(bytes)) {
+      return { verdict: 'ok', format: 'doc', rawBytes: bytes, byteLength };
+    }
+
+    if (hint === 'doc' || hint === 'docx') {
+      // Real-world .doc/.docx exports from web/WPS tools are occasionally WordprocessingML XML or HTML
       const head = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, 4096));
       if (
         /mso-application\s+progid\s*=\s*["']Word\.Document["']/i.test(head) ||

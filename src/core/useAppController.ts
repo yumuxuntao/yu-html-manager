@@ -4,6 +4,7 @@ import {
   INBOX_CATEGORY_ID,
   SIMULATOR_SCENARIOS,
   getAppDescriptor,
+  matchAppByPackage,
   matchBinding,
   normalizeFilenamePattern,
   resolveFingerprint,
@@ -211,6 +212,11 @@ export function useAppController(): AppController {
   const urlImportReqRef = useRef(0);
   const incomingQueueRef = useRef<Promise<void>>(Promise.resolve());
   const ingestLockRef = useRef<Promise<void>>(Promise.resolve());
+  const inFlightCaptureIdsRef = useRef<Set<string>>(new Set());
+  const retryPendingCaptureIdsRef = useRef<Set<string>>(new Set());
+  const completedCaptureIdsRef = useRef<Set<string>>(new Set());
+  const captureRetryCountRef = useRef<Map<string, number>>(new Map());
+  const drainInFlightRef = useRef(false);
 
   docsRef.current = documents;
   categoriesRef.current = categories;
@@ -701,6 +707,7 @@ export function useAppController(): AppController {
         let pageCount: number | undefined;
         let renderedHtml: string | undefined;
         let normalizedRenderedHtml: string | null = null;
+        let docMetadataText: string | undefined;
 
         if (format === 'pdf') {
           const pdfMeta = await extractPdfMetadata(docBytes);
@@ -708,12 +715,14 @@ export function useAppController(): AppController {
           parsedTitle = pdfMeta.title;
           excerpt = pdfMeta.excerpt;
           searchText = pdfMeta.searchText;
+          docMetadataText = pdfMeta.metadataText;
         } else if (format === 'docx') {
           const parsed = await parseDocxBytes(docBytes, titleFallback);
           parsedTitle = parsed.title;
           excerpt = parsed.excerpt;
           searchText = parsed.searchText;
           renderedHtml = parsed.html;
+          docMetadataText = parsed.metadataText;
           normalizedRenderedHtml = prepareHtmlForViewing(
             renderedHtml,
             settingsRef.current.securityMode
@@ -724,13 +733,18 @@ export function useAppController(): AppController {
           excerpt = parsed.excerpt;
           searchText = parsed.searchText;
           renderedHtml = parsed.html;
+          docMetadataText = parsed.metadataText;
           normalizedRenderedHtml = prepareHtmlForViewing(
             renderedHtml,
             settingsRef.current.securityMode
           );
         }
 
-        const fp = resolveFingerprint(payload, '', parsedTitle || titleFallback || '');
+        const fp = resolveFingerprint(payload, '', parsedTitle || titleFallback || '', {
+          plainText: searchText,
+          metadataText: docMetadataText,
+          renderedHtml,
+        });
         const match = matchBinding(fp, bindingsRef.current, categoriesRef.current);
 
         const now = Date.now();
@@ -923,7 +937,12 @@ export function useAppController(): AppController {
           return false;
         }
         const finalUrl = fetched.finalUrl || targetUrl;
-        const inferredAppId = options?.sourceAppHint || inferSourceAppIdFromUrl(finalUrl);
+        const finalApp = inferSourceAppIdFromUrl(finalUrl);
+        const urlApp =
+          finalApp === 'browser' && finalUrl !== targetUrl
+            ? inferSourceAppIdFromUrl(targetUrl)
+            : finalApp;
+        const inferredAppId = urlApp !== 'browser' ? urlApp : (options?.sourceAppHint || urlApp);
         const titleHint = fetched.title?.trim() || options?.titleHint?.trim() || undefined;
         const fetchedKind: DocumentFormat =
           fetched.kind === 'pdf' || fetched.kind === 'doc' || fetched.kind === 'docx'
@@ -997,36 +1016,139 @@ export function useAppController(): AppController {
     await htmlIntentBridge.cancelUrlImport();
   }, []);
 
-  // Initial load + Android native cold/hot queue + PWA share-target handoff
+  // Initial load + Android native cold/hot queue + foreground resume re-drain + PWA share-target handoff
   useEffect(() => {
     let cancelled = false;
     let unsubIncoming: (() => void) | null = null;
+    const retryTimers = new Set<ReturnType<typeof setTimeout>>();
+
+    const markCaptureCompleted = (cid: string) => {
+      const done = completedCaptureIdsRef.current;
+      done.add(cid);
+      if (done.size > 200) {
+        const oldest = done.values().next().value;
+        if (oldest !== undefined) done.delete(oldest);
+      }
+    };
 
     const enqueueEnvelope = (env: NativeIncomingEnvelope) => {
-      incomingQueueRef.current = incomingQueueRef.current.then(async () => {
-        try {
-          if (env.sniffVerdict === 'url' || env.sharedUrl) {
-            const url = env.sharedUrl || extractShareUrl(env.extraText) || extractShareUrl(env.originalUri);
-            if (url) {
-              await importFromUrl(url, {
-                titleHint: env.extraTitle || env.extraSubject || env.displayName,
-              });
-            } else {
-              showNotice('未在分享内容中找到有效链接', 'warning');
-            }
-          } else if (env.sniffVerdict === 'non-html') {
-            showNotice('打开的文件暂不支持预览（支持 HTML / PDF / DOC / DOCX），已忽略', 'warning');
-          } else if (env.sniffVerdict === 'too-large') {
-            showNotice('文件超过大小上限，无法直接保存', 'error');
-          } else if (env.sniffVerdict === 'read-error') {
-            showNotice('来源应用未授予文件读取权限，请改用「分享」发送到 Yu\'s HTML', 'warning');
-          } else {
-            await ingestIncoming(envelopeToPayload(env));
+      const cid = env.captureId;
+      if (!cid) return;
+      if (
+        inFlightCaptureIdsRef.current.has(cid) ||
+        retryPendingCaptureIdsRef.current.has(cid) ||
+        completedCaptureIdsRef.current.has(cid)
+      ) {
+        return;
+      }
+      inFlightCaptureIdsRef.current.add(cid);
+
+      incomingQueueRef.current = incomingQueueRef.current
+        .then(async () => {
+          if (cancelled) {
+            inFlightCaptureIdsRef.current.delete(cid);
+            return;
           }
-        } finally {
-          await htmlIntentBridge.ackIncoming([env.captureId]);
+          let shouldAck = true;
+          try {
+            if (env.sniffVerdict === 'url' || env.sharedUrl) {
+              const url =
+                env.sharedUrl ||
+                extractShareUrl(env.extraText) ||
+                extractShareUrl(env.originalUri);
+              if (url) {
+                const refApp =
+                  env.referrerConfidence !== 'low'
+                    ? matchAppByPackage(env.referrerPackage)
+                    : undefined;
+                await importFromUrl(url, {
+                  titleHint: env.extraTitle || env.extraSubject || env.displayName,
+                  sourceAppHint: refApp?.kind === 'ai' ? refApp.id : undefined,
+                });
+              } else {
+                showNotice('未在分享内容中找到有效链接', 'warning');
+              }
+            } else if (env.sniffVerdict === 'non-html') {
+              showNotice(
+                '打开的文件暂不支持预览（支持 HTML / PDF / DOC / DOCX），已忽略',
+                'warning'
+              );
+            } else if (env.sniffVerdict === 'too-large') {
+              showNotice('文件超过大小上限，无法直接保存', 'error');
+            } else if (env.sniffVerdict === 'read-error') {
+              showNotice(
+                "来源应用未授予文件读取权限，请改用「分享」发送到 Yu's HTML",
+                'warning'
+              );
+            } else {
+              const payload = envelopeToPayload(env);
+              if (!payload.rawBytes && !payload.rawText && nativeAndroid && payload.nativeAbsPath) {
+                try {
+                  payload.rawBytes = await htmlIntentBridge.readIncomingBytes(payload.nativeAbsPath);
+                } catch {
+                  const retries = captureRetryCountRef.current.get(cid) ?? 0;
+                  if (retries < 2) {
+                    captureRetryCountRef.current.set(cid, retries + 1);
+                    shouldAck = false;
+                    retryPendingCaptureIdsRef.current.add(cid);
+                    const timer = setTimeout(() => {
+                      retryTimers.delete(timer);
+                      retryPendingCaptureIdsRef.current.delete(cid);
+                      if (!cancelled) enqueueEnvelope(env);
+                    }, 500 * (retries + 1));
+                    retryTimers.add(timer);
+                    return;
+                  }
+                  showNotice('读取传入文件失败，请重新打开或分享', 'error');
+                  return;
+                }
+              }
+              await ingestIncoming(payload);
+            }
+          } catch {
+            // Guard against unexpected runtime errors so the queue chain stays alive
+          } finally {
+            inFlightCaptureIdsRef.current.delete(cid);
+            if (shouldAck) {
+              retryPendingCaptureIdsRef.current.delete(cid);
+              markCaptureCompleted(cid);
+              captureRetryCountRef.current.delete(cid);
+              try {
+                await htmlIntentBridge.ackIncoming([cid]);
+              } catch {
+                // Keep queue chain healthy even if native ack fails transiently
+              }
+            }
+          }
+        })
+        .catch(() => {
+          inFlightCaptureIdsRef.current.delete(cid);
+        });
+    };
+
+    const drainPendingNative = async () => {
+      if (cancelled || !nativeAndroid || drainInFlightRef.current) return;
+      drainInFlightRef.current = true;
+      try {
+        const pending = await htmlIntentBridge.markReadyAndDrain();
+        if (!cancelled) {
+          pending.forEach(enqueueEnvelope);
         }
-      });
+      } catch {
+        // Ignore transient native bridge errors on resume
+      } finally {
+        drainInFlightRef.current = false;
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void drainPendingNative();
+      }
+    };
+
+    const onWindowFocus = () => {
+      void drainPendingNative();
     };
 
     const consumePwaShareTarget = async () => {
@@ -1105,6 +1227,10 @@ export function useAppController(): AppController {
         if (cancelled) return;
 
         contentMapRef.current = loaded.contentMap;
+        docsRef.current = loaded.docs;
+        categoriesRef.current = loaded.categories;
+        bindingsRef.current = loaded.bindings;
+        settingsRef.current = loaded.settings;
         setDocuments(loaded.docs);
         setCategories(loaded.categories);
         setBindings(loaded.bindings);
@@ -1112,14 +1238,25 @@ export function useAppController(): AppController {
         setReady(true);
 
         if (nativeAndroid) {
-          // Subscribe before drain so no hot intent slips between calls.
-          unsubIncoming = htmlIntentBridge.onIncoming((env) => {
+          // Await native listener registration BEFORE setting isJsReady=true via markReadyAndDrain
+          // so no in-flight cold/hot intent (e.g. larger DOCX stream copy) can slip through.
+          const unsub = await htmlIntentBridge.subscribeIncoming((env) => {
             if (!cancelled) enqueueEnvelope(env);
           });
-          const pending = await htmlIntentBridge.markReadyAndDrain();
-          if (!cancelled) {
-            pending.forEach(enqueueEnvelope);
+          if (cancelled) {
+            unsub();
+            return;
           }
+          unsubIncoming = unsub;
+
+          if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', onVisibilityChange);
+          }
+          if (typeof window !== 'undefined') {
+            window.addEventListener('focus', onWindowFocus);
+          }
+
+          await drainPendingNative();
         } else {
           await consumePwaShareTarget();
           // Wire PWA File Handling API so OS "Open with -> HTML Vault" enters the same capture pipeline.
@@ -1165,6 +1302,17 @@ export function useAppController(): AppController {
 
     return () => {
       cancelled = true;
+      for (const timer of retryTimers) {
+        clearTimeout(timer);
+      }
+      retryTimers.clear();
+      retryPendingCaptureIdsRef.current.clear();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onWindowFocus);
+      }
       if (unsubIncoming) unsubIncoming();
     };
   }, [importFromUrl, ingestIncoming, nativeAndroid, showNotice]);

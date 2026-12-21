@@ -454,3 +454,297 @@ describe('SIMULATOR_SCENARIOS - all 8 scenarios fingerprint & routing', () => {
     expect(gbk.match.matched).toBe(false);
   });
 });
+
+describe('Non-HTML (DOC / DOCX / PDF) AI source detection & anti-false-positive', () => {
+  it('recognizes Gemini via Google App package, FileProvider authority, and multi-user authority prefix', () => {
+    const fromGooglePkg = resolveFingerprint(
+      {
+        captureId: 'gm-pkg',
+        receivedAt: now,
+        action: 'VIEW',
+        displayName: 'research_notes.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        referrerPackage: 'com.google.android.googlequicksearchbox',
+        referrerConfidence: 'high',
+      },
+      ''
+    );
+    expect(fromGooglePkg.appId).toBe('gemini');
+    expect(fromGooglePkg.appName).toBe('Gemini');
+
+    const fromDualAppAuth = resolveFingerprint(
+      {
+        captureId: 'gm-auth',
+        receivedAt: now,
+        action: 'VIEW',
+        displayName: 'export.pdf',
+        mimeType: 'application/pdf',
+        uriAuthority: '999@com.google.android.googlequicksearchbox.FileProvider',
+        referrerConfidence: 'low',
+      },
+      ''
+    );
+    expect(fromDualAppAuth.appId).toBe('gemini');
+    expect(fromDualAppAuth.confidence).toBe('high');
+  });
+
+  it('ignores OS intent resolver / system chooser packages and resolves from authority or document signals', () => {
+    const viaAndroidChooser = resolveFingerprint(
+      {
+        captureId: 'chooser-1',
+        receivedAt: now,
+        action: 'VIEW',
+        displayName: '方案.docx',
+        referrerPackage: 'com.android.intentresolver',
+        uriAuthority: 'com.tencent.hunyuan.app.chat.provider',
+        referrerConfidence: 'high',
+      },
+      ''
+    );
+    expect(viaAndroidChooser.appId).toBe('yuanbao');
+    expect(viaAndroidChooser.appName).toBe('腾讯元宝');
+
+    const viaBareAndroid = resolveFingerprint(
+      {
+        captureId: 'chooser-2',
+        receivedAt: now,
+        action: 'VIEW',
+        displayName: '我的报告_DeepSeek.pdf',
+        referrerPackage: 'android',
+        uriAuthority: 'media',
+        referrerConfidence: 'high',
+      },
+      ''
+    );
+    expect(viaBareAndroid.appId).toBe('deepseek');
+    expect(viaBareAndroid.relayAppId).toBe('files');
+  });
+
+  it('guards stale low-confidence referrer when uriAuthority clearly belongs to another app', () => {
+    const fp = resolveFingerprint(
+      {
+        captureId: 'stale-guard',
+        receivedAt: now,
+        action: 'VIEW',
+        displayName: 'invoice.pdf',
+        referrerPackage: 'com.deepseek.chat',
+        referrerConfidence: 'low',
+        uriAuthority: 'com.some.unrelated.erp.fileprovider',
+      },
+      ''
+    );
+    expect(fp.appId).toBe('unknown');
+    expect(fp.appName).toBe('其他应用');
+  });
+
+  it('unwraps AI source for DOC/DOCX/PDF via metadata, renderedHtml links, URI folder, filename, and explicit watermarks', () => {
+    // 1. PDF metadata (Author / Creator)
+    const fromPdfMeta = resolveFingerprint(
+      {
+        captureId: 'pdf-meta',
+        receivedAt: now,
+        action: 'VIEW',
+        displayName: 'document_01.pdf',
+        uriAuthority: 'com.android.providers.downloads.documents',
+        referrerConfidence: 'low',
+      },
+      '',
+      '市场分析报告',
+      { metadataText: 'Creator: Gemini\nProducer: Skia/PDF' }
+    );
+    expect(fromPdfMeta.appId).toBe('gemini');
+    expect(fromPdfMeta.relayAppId).toBe('files');
+
+    // 2. DOCX renderedHtml hyperlink / sourceUrl (non-conversation AI host URL)
+    const fromOaiUrl = resolveFingerprint(
+      {
+        captureId: 'docx-url',
+        receivedAt: now,
+        action: 'SEND',
+        displayName: 'quarterly_plan.docx',
+        sourceUrl: 'https://files.oaiusercontent.com/file-abc123/quarterly_plan.docx',
+        explicitAppId: 'browser',
+        referrerConfidence: 'high',
+      },
+      '',
+      'Quarterly Plan'
+    );
+    expect(fromOaiUrl.appId).toBe('chatgpt');
+    expect(fromOaiUrl.relayAppId).toBe('browser');
+
+    // 3. URI folder path segment (e.g. /Download/DeepSeek/report.docx or package dir)
+    const fromUriDir = resolveFingerprint(
+      {
+        captureId: 'uri-dir',
+        receivedAt: now,
+        action: 'VIEW',
+        displayName: 'report.docx',
+        uriAuthority: 'com.android.externalstorage.documents',
+        uriPath: '/document/primary%3ADownload%2F%E8%B1%86%E5%8C%85%2Freport.docx',
+        referrerConfidence: 'low',
+      },
+      ''
+    );
+    expect(fromUriDir.appId).toBe('doubao');
+    expect(fromUriDir.relayAppId).toBe('files');
+
+    // 4. Non-prefix Chinese & English filenames
+    expect(
+      resolveFingerprint(
+        { captureId: 'fn-1', receivedAt: now, action: 'FILE', displayName: '2026周报-腾讯元宝.docx', explicitAppId: 'manual' },
+        ''
+      ).appId
+    ).toBe('yuanbao');
+    expect(
+      resolveFingerprint(
+        { captureId: 'fn-2', receivedAt: now, action: 'FILE', displayName: 'DeepSeek总结.pdf', explicitAppId: 'manual' },
+        ''
+      ).appId
+    ).toBe('deepseek');
+    expect(
+      resolveFingerprint(
+        { captureId: 'fn-3', receivedAt: now, action: 'FILE', displayName: 'Kimi会议纪要.doc', explicitAppId: 'manual' },
+        ''
+      ).appId
+    ).toBe('kimi');
+    expect(
+      resolveFingerprint(
+        { captureId: 'fn-4', receivedAt: now, action: 'FILE', displayName: '项目方案（通义千问）.docx', explicitAppId: 'manual' },
+        ''
+      ).appId
+    ).toBe('tongyi');
+
+    // 5. Explicit AI watermark in plainText tail (e.g. footer "以上内容由腾讯元宝生成")
+    const fromWatermark = resolveFingerprint(
+      {
+        captureId: 'wm-1',
+        receivedAt: now,
+        action: 'VIEW',
+        displayName: '项目方案.pdf',
+        uriAuthority: 'media',
+        referrerConfidence: 'low',
+      },
+      '',
+      '项目方案',
+      { plainText: '第一章节：背景介绍...\n\n以上内容由腾讯元宝生成，仅供参考。' }
+    );
+    expect(fromWatermark.appId).toBe('yuanbao');
+    expect(fromWatermark.relayAppId).toBe('files');
+
+    // 6. Disguised-HTML .doc with <meta name="generator"> in renderedHtml
+    const fromDisguisedDoc = resolveFingerprint(
+      {
+        captureId: 'doc-html',
+        receivedAt: now,
+        action: 'VIEW',
+        displayName: 'summary.doc',
+        uriAuthority: 'com.tencent.mm.external.fileprovider',
+        referrerConfidence: 'low',
+      },
+      '',
+      'Summary',
+      {
+        renderedHtml:
+          '<!doctype html><html><head><meta name="generator" content="chat.deepseek.com"></head><body><p>正文</p></body></html>',
+      }
+    );
+    expect(fromDisguisedDoc.appId).toBe('deepseek');
+    expect(fromDisguisedDoc.relayAppId).toBe('wechat');
+  });
+
+  it('never false-positives on ordinary PDF/DOCX documents mentioning AI names in prose or similar words', () => {
+    const poemDoc = resolveFingerprint(
+      {
+        captureId: 'fp-poem',
+        receivedAt: now,
+        action: 'FILE',
+        displayName: 'ancient_poem_collection.pdf',
+        explicitAppId: 'manual',
+      },
+      '',
+      'Ancient Poem Collection',
+      { plainText: 'This article compares ChatGPT, Claude, Gemini and DeepSeek benchmarks in 2026.' }
+    );
+    expect(poemDoc.appId).toBe('manual');
+
+    const wenxinBook = resolveFingerprint(
+      {
+        captureId: 'fp-book',
+        receivedAt: now,
+        action: 'FILE',
+        displayName: '文心雕龙注译.docx',
+        explicitAppId: 'manual',
+      },
+      '',
+      '文心雕龙注译',
+      { plainText: '刘勰著，探讨文学理论与文章结构。build artifact documentation.' }
+    );
+    expect(wenxinBook.appId).toBe('manual');
+
+    // Review P1 #4 false-positive regressions: comparative titles, ambiguous short nouns, research URLs, prose watermarks
+    const compareArticle = resolveFingerprint(
+      {
+        captureId: 'fp-compare',
+        receivedAt: now,
+        action: 'FILE',
+        displayName: '大模型评测报告.pdf',
+        explicitAppId: 'manual',
+      },
+      '',
+      'ChatGPT 与 DeepSeek 对比评测',
+      {
+        plainText:
+          '本文介绍如何用 DeepSeek 生成周报并评估 ChatGPT 回答质量，参考 https://openai.com/research/gpt-4 与 https://anthropic.com/research',
+      }
+    );
+    expect(compareArticle.appId).toBe('manual');
+
+    for (const [name, title] of [
+      ['Perplexity_in_Language_Models.pdf', 'Perplexity in Language Models'],
+      ['PoE交换机选型指南.docx', 'PoE 交换机选型'],
+      ['金元宝饺子做法.docx', '金元宝饺子做法'],
+      ['东北粘豆包教程.pdf', '东北粘豆包教程'],
+      ['通义词典摘录.doc', '通义词典摘录'],
+    ]) {
+      const res = resolveFingerprint(
+        { captureId: `fp-${name}`, receivedAt: now, action: 'FILE', displayName: name, explicitAppId: 'manual' },
+        '',
+        title
+      );
+      expect(res.appId).toBe('manual');
+    }
+
+    // Review P1 #2 regression: medium-confidence singleTask hot-start referrer contradicted by WeChat FileProvider must prefer WeChat
+    const hotStartWechat = resolveFingerprint(
+      {
+        captureId: 'hot-wechat',
+        receivedAt: now,
+        action: 'VIEW',
+        displayName: 'invoice.docx',
+        referrerPackage: 'com.deepseek.chat',
+        referrerConfidence: 'medium',
+        uriAuthority: 'com.tencent.mm.external.fileprovider',
+      },
+      ''
+    );
+    expect(hotStartWechat.appId).toBe('wechat');
+    expect(hotStartWechat.relayAppId).toBe('wechat');
+  });
+
+  it('normalizes legacy aliases (qwen -> tongyi, wenxiaoyan -> wenxin) and strips doc/docx/pdf extensions in normalizeFilenamePattern', () => {
+    expect(getAppDescriptor('qwen').id).toBe('tongyi');
+    expect(getAppDescriptor('qwen').name).toBe('通义千问');
+    expect(getAppDescriptor('wenxiaoyan').id).toBe('wenxin');
+    expect(getAppDescriptor('wenxiaoyan').name).toBe('文小言');
+    expect(
+      resolveFingerprint(
+        { captureId: 'alias-1', receivedAt: now, action: 'SEND', explicitAppId: 'qwen' },
+        ''
+      ).appId
+    ).toBe('tongyi');
+
+    expect(normalizeFilenamePattern('weekly_report_20261219(1).docx')).toBe('weekly_report');
+    expect(normalizeFilenamePattern('quarterly_summary_副本.pdf')).toBe('quarterly_summary');
+    expect(normalizeFilenamePattern('draft_01.doc')).toBe('draft');
+  });
+});

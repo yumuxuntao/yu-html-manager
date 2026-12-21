@@ -13,6 +13,8 @@ import com.getcapacitor.BridgeWebViewClient
 
 class MainActivity : BridgeActivity() {
 
+    private var lastObservedReferrer: String? = null
+
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             val plugin = bridge?.getPlugin("HtmlIntentBridge")?.instance as? HtmlIntentBridgePlugin
@@ -60,6 +62,7 @@ class MainActivity : BridgeActivity() {
             }
         }
 
+        lastObservedReferrer = referrer?.toString()
         handleIncomingIntent(intent, isNewIntent = false)
     }
 
@@ -111,11 +114,14 @@ class MainActivity : BridgeActivity() {
         setIntent(intent)
 
         val currentReferrer = referrer?.toString()
+        val prevReferrer = lastObservedReferrer
+        lastObservedReferrer = currentReferrer
         HtmlFileVault.getInstance(applicationContext).captureIntentAsync(
             intent = intent,
             activityReferrer = currentReferrer,
             isNewIntent = isNewIntent,
-            activity = this
+            activity = this,
+            previousReferrer = prevReferrer
         )
     }
 

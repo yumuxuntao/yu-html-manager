@@ -115,7 +115,7 @@ export function inferFormatFromNameOrMime(
   if (fileName) {
     const cleanName = fileName.split('?')[0].split('#')[0].trim().toLowerCase().replace(/\.\d+$/, '');
     if (cleanName.endsWith('.pdf')) return 'pdf';
-    if (cleanName.endsWith('.docx')) return 'docx';
+    if (cleanName.endsWith('.docx') || cleanName.endsWith('.docm')) return 'docx';
     if (cleanName.endsWith('.doc')) return 'doc';
     if (/\.(?:x?html?|mhtml?|svg)$/.test(cleanName)) return 'html';
   }

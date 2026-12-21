@@ -37,7 +37,12 @@ export function inferSourceAppIdFromUrl(url: string): string {
     const host = parsed.hostname.toLowerCase();
     const path = parsed.pathname.toLowerCase();
 
-    if (host === 'gemini.google.com' || host.endsWith('.gemini.google.com') || (host === 'g.co' && path.startsWith('/gemini'))) {
+    if (
+      host === 'gemini.google.com' ||
+      host.endsWith('.gemini.google.com') ||
+      host === 'bard.google.com' ||
+      (host === 'g.co' && path.startsWith('/gemini'))
+    ) {
       return 'gemini';
     }
     if (
@@ -59,17 +64,36 @@ export function inferSourceAppIdFromUrl(url: string): string {
     ) {
       return 'claude';
     }
-    if (host === 'chat.deepseek.com' || host.endsWith('.deepseek.com')) {
+    if (host === 'deepseek.com' || host === 'chat.deepseek.com' || host.endsWith('.deepseek.com')) {
       return 'deepseek';
     }
-    if (host === 'kimi.moonshot.cn' || host === 'kimi.com' || host.endsWith('.kimi.com')) {
+    if (
+      host === 'kimi.moonshot.cn' ||
+      host === 'moonshot.cn' ||
+      host.endsWith('.moonshot.cn') ||
+      host === 'kimi.com' ||
+      host.endsWith('.kimi.com') ||
+      host === 'kimi.ai' ||
+      host.endsWith('.kimi.ai')
+    ) {
       return 'kimi';
     }
     if (host === 'doubao.com' || host.endsWith('.doubao.com')) {
       return 'doubao';
     }
-    if (host === 'tongyi.aliyun.com' || host === 'qianwen.com' || host.endsWith('.qianwen.com')) {
-      return 'qwen';
+    if (
+      host === 'tongyi.aliyun.com' ||
+      host === 'tongyi.com' ||
+      host.endsWith('.tongyi.com') ||
+      host === 'qianwen.com' ||
+      host.endsWith('.qianwen.com') ||
+      host === 'qianwen.aliyun.com' ||
+      host === 'chat.qwen.ai' ||
+      host === 'chat.qwenlm.ai' ||
+      host === 'qwen.ai' ||
+      host.endsWith('.qwen.ai')
+    ) {
+      return 'tongyi';
     }
     if (
       host === 'yuanbao.tencent.com' ||
@@ -83,8 +107,8 @@ export function inferSourceAppIdFromUrl(url: string): string {
     ) {
       return 'yuanbao';
     }
-    if (host === 'yiyan.baidu.com') {
-      return 'wenxiaoyan';
+    if (host === 'yiyan.baidu.com' || host === 'wenxiaoyan.baidu.com') {
+      return 'wenxin';
     }
     if (host === 'poe.com' || host.endsWith('.poe.com')) {
       return 'poe';

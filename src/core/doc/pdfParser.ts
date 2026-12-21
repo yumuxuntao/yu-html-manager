@@ -5,6 +5,7 @@ export interface PdfMetadataResult {
   title?: string;
   excerpt: string;
   searchText: string;
+  metadataText?: string;
 }
 
 type PdfJsModule = typeof PdfJsTypes;
@@ -63,14 +64,23 @@ export async function extractPdfMetadata(bytes: Uint8Array): Promise<PdfMetadata
     try {
       const pageCount = doc.numPages || 0;
       let pdfTitle: string | undefined;
+      let metadataText: string | undefined;
       try {
         const meta = await doc.getMetadata();
-        const rawTitle = (meta?.info as Record<string, unknown> | undefined)?.Title;
+        const info = meta?.info as Record<string, unknown> | undefined;
+        const rawTitle = info?.Title;
         if (typeof rawTitle === 'string') {
           const cleaned = rawTitle.replace(/\s+/g, ' ').trim();
           if (cleaned && cleaned.length >= 2 && !/^untitled$/i.test(cleaned)) {
             pdfTitle = cleaned.slice(0, 120);
           }
+        }
+        const metaFields = [info?.Author, info?.Creator, info?.Producer]
+          .filter((v): v is string => typeof v === 'string')
+          .map((v) => v.replace(/\s+/g, ' ').trim())
+          .filter(Boolean);
+        if (metaFields.length > 0) {
+          metadataText = Array.from(new Set(metaFields)).join(' | ').slice(0, 1024);
         }
       } catch {
         // Ignore missing PDF metadata
@@ -104,6 +114,7 @@ export async function extractPdfMetadata(bytes: Uint8Array): Promise<PdfMetadata
         title: pdfTitle,
         excerpt: fullText.replace(/\s+/g, ' ').slice(0, 220),
         searchText: fullText.slice(0, 60_000),
+        metadataText,
       };
     } finally {
       await doc.destroy().catch(() => {});

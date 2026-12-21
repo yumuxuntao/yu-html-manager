@@ -12,13 +12,23 @@
         <package android:name="com.openai.chatgpt" />
         <package android:name="com.anthropic.claude" />
         <package android:name="com.google.android.apps.bard" />
+        <package android:name="com.google.android.googlequicksearchbox" />
         <package android:name="com.larus.nova" />
+        <package android:name="com.larus.wolf" />
+        <package android:name="com.bytedance.doubao" />
         <package android:name="com.moonshot.kimichat" />
         <package android:name="com.aliyun.tongyi" />
+        <package android:name="com.alibaba.tongyi" />
+        <package android:name="ai.qwenlm.chat.android" />
+        <package android:name="com.alibaba.qwen" />
+        <package android:name="com.aliyun.qianwen" />
         <package android:name="com.tencent.hunyuan.app.chat" />
         <package android:name="com.tencent.yuanbao" />
         <package android:name="com.baidu.newapp" />
+        <package android:name="com.baidu.yiyan" />
+        <package android:name="com.baidu.wenxin" />
         <package android:name="com.poe.android" />
+        <package android:name="com.quora.poe" />
         <package android:name="ai.perplexity.app.android" />
 
         <!-- Relay apps, browsers & file managers -->
@@ -38,9 +48,13 @@
         <package android:name="com.google.android.documentsui" />
         <package android:name="com.android.documentsui" />
         <package android:name="com.android.fileexplorer" />
+        <package android:name="com.mi.android.globalFileexplorer" />
         <package android:name="com.huawei.filemanager" />
+        <package android:name="com.hihonor.filemanager" />
         <package android:name="com.coloros.filemanager" />
+        <package android:name="com.oplus.filemanager" />
         <package android:name="com.vivo.filemanager" />
+        <package android:name="com.sec.android.app.myfiles" />
         <package android:name="bin.mt.plus" />
 
         <intent>
@@ -136,9 +150,11 @@
                 <data android:pathPattern=".*\\.doc" />
                 <data android:pathPattern=".*\\..*\\.doc" />
                 <data android:pathPattern=".*\\..*\\..*\\.doc" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.doc" />
                 <data android:pathPattern=".*\\.docx" />
                 <data android:pathPattern=".*\\..*\\.docx" />
                 <data android:pathPattern=".*\\..*\\..*\\.docx" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.docx" />
                 <data android:pathPattern=".*\\.PDF" />
                 <data android:pathPattern=".*\\.DOC" />
                 <data android:pathPattern=".*\\.DOCX" />
@@ -187,9 +203,11 @@
                 <data android:pathPattern=".*\\.doc" />
                 <data android:pathPattern=".*\\..*\\.doc" />
                 <data android:pathPattern=".*\\..*\\..*\\.doc" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.doc" />
                 <data android:pathPattern=".*\\.docx" />
                 <data android:pathPattern=".*\\..*\\.docx" />
                 <data android:pathPattern=".*\\..*\\..*\\.docx" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.docx" />
                 <data android:pathPattern=".*\\.PDF" />
                 <data android:pathPattern=".*\\.DOC" />
                 <data android:pathPattern=".*\\.DOCX" />

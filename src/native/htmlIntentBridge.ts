@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-import { bytesToBase64, inferFormatFromNameOrMime } from '../core/doc';
+import { base64ToBytes, bytesToBase64, inferFormatFromNameOrMime } from '../core/doc';
 import type { DocumentFormat, NativeIncomingEnvelope } from '../core/types';
 
 export interface FetchUrlResult {
@@ -33,6 +33,7 @@ interface HtmlIntentBridgePluginContract {
     docId: string;
   }): Promise<{ nativeAbsPath: string; nativeRelPath: string; byteLength: number }>;
   deleteVaultFile(options: { path: string }): Promise<void>;
+  readVaultFileBase64(options: { path: string }): Promise<{ base64: string }>;
   setFallbackAliasEnabled(options: { enabled: boolean }): Promise<void>;
   shareHtmlFile(options: {
     nativeAbsPath?: string;
@@ -152,6 +153,46 @@ function extractFileNameFromUrl(rawUrl: string): string | undefined {
   }
 }
 
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchNativeFileArrayBuffer(nativeAbsPath: string, label: string): Promise<ArrayBuffer> {
+  const url = Capacitor.convertFileSrc(nativeAbsPath);
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await fetch(url, { cache: 'no-store' });
+      if (response.ok) {
+        return await response.arrayBuffer();
+      }
+      lastErr = new Error(`Failed to read ${label} (${response.status})`);
+    } catch (err) {
+      lastErr = err;
+    }
+    if (attempt === 0) {
+      await delayMs(120);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(`Failed to read ${label}`);
+}
+
+async function readNativeBytesResilient(nativeAbsPath: string, label: string): Promise<Uint8Array> {
+  try {
+    return new Uint8Array(await fetchNativeFileArrayBuffer(nativeAbsPath, label));
+  } catch (fetchErr) {
+    try {
+      const res = await NativeBridge.readVaultFileBase64({ path: nativeAbsPath });
+      if (typeof res?.base64 === 'string') {
+        return base64ToBytes(res.base64);
+      }
+    } catch {
+      // Preserve the original fetch error if native fallback also fails
+    }
+    throw fetchErr;
+  }
+}
+
 /**
  * Unified native/web bridge for incoming Android intents, vault file I/O,
  * share forwarding, external app launching, and safe external link opening.
@@ -171,23 +212,39 @@ export const htmlIntentBridge = {
     await NativeBridge.ackIncoming({ ids });
   },
 
+  async subscribeIncoming(
+    listener: (envelope: NativeIncomingEnvelope) => void
+  ): Promise<() => void> {
+    if (!isNativeAndroid()) return () => {};
+    let active = true;
+    const handle = await NativeBridge.addListener('incomingHtml', (envelope) => {
+      if (active) listener(envelope);
+    });
+    return () => {
+      active = false;
+      void handle.remove().catch(() => {});
+    };
+  },
+
   onIncoming(listener: (envelope: NativeIncomingEnvelope) => void): () => void {
     if (!isNativeAndroid()) return () => {};
     let active = true;
     let handle: PluginListenerHandle | null = null;
     void NativeBridge.addListener('incomingHtml', (envelope) => {
       if (active) listener(envelope);
-    }).then((h) => {
-      if (active) {
-        handle = h;
-      } else {
-        void h.remove();
-      }
-    });
+    })
+      .then((h) => {
+        if (active) {
+          handle = h;
+        } else {
+          void h.remove().catch(() => {});
+        }
+      })
+      .catch(() => {});
     return () => {
       active = false;
       if (handle) {
-        void handle.remove();
+        void handle.remove().catch(() => {});
         handle = null;
       }
     };
@@ -197,36 +254,34 @@ export const htmlIntentBridge = {
     if (!isNativeAndroid()) {
       throw new Error('readIncomingBytes is only supported on native Android');
     }
-    const url = Capacitor.convertFileSrc(nativeAbsPath);
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Failed to read incoming file (${response.status})`);
-    }
-    return new Uint8Array(await response.arrayBuffer());
+    return readNativeBytesResilient(nativeAbsPath, 'incoming file');
   },
 
   async readVaultFileText(nativeAbsPath: string): Promise<string> {
     if (!isNativeAndroid()) {
       throw new Error('readVaultFileText is only supported on native Android');
     }
-    const url = Capacitor.convertFileSrc(nativeAbsPath);
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Failed to read vault file (${response.status})`);
+    try {
+      const buf = await fetchNativeFileArrayBuffer(nativeAbsPath, 'vault file');
+      return new TextDecoder('utf-8').decode(buf);
+    } catch (fetchErr) {
+      try {
+        const res = await NativeBridge.readVaultFileBase64({ path: nativeAbsPath });
+        if (typeof res?.base64 === 'string') {
+          return new TextDecoder('utf-8').decode(base64ToBytes(res.base64));
+        }
+      } catch {
+        // Fall through to original error
+      }
+      throw fetchErr;
     }
-    return response.text();
   },
 
   async readVaultFileBytes(nativeAbsPath: string): Promise<Uint8Array> {
     if (!isNativeAndroid()) {
       throw new Error('readVaultFileBytes is only supported on native Android');
     }
-    const url = Capacitor.convertFileSrc(nativeAbsPath);
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Failed to read vault file (${response.status})`);
-    }
-    return new Uint8Array(await response.arrayBuffer());
+    return readNativeBytesResilient(nativeAbsPath, 'vault file');
   },
 
   async promoteInboxToVault(

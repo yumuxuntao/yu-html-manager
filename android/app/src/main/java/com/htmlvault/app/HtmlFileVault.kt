@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Base64
 import android.util.Log
 import androidx.core.content.IntentCompat
 import com.getcapacitor.JSArray
@@ -21,6 +22,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipFile
 
 /**
  * Thread-safe persistent vault for incoming Android intents & saved HTML blobs.
@@ -135,6 +137,37 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         }
     }
 
+    fun peekPendingIfReady(): List<JSObject> {
+        synchronized(queueLock) {
+            if (!isJsReady) return emptyList()
+            val arr = readQueueLocked()
+            val out = ArrayList<JSObject>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                out.add(jsonToJsObject(item))
+            }
+            return out
+        }
+    }
+
+    fun readVaultFileBase64(path: String): String {
+        val target = resolveInsideVault(path)
+            ?: throw FileNotFoundException("Vault file outside root or invalid path")
+        val targetCanonical = target.canonicalPath
+        val inboxPrefix = inboxDir.canonicalPath + File.separator
+        val docsPrefix = docsDir.canonicalPath + File.separator
+        if (!targetCanonical.startsWith(inboxPrefix) && !targetCanonical.startsWith(docsPrefix)) {
+            throw FileNotFoundException("Base64 fallback restricted to inbox/ and docs/")
+        }
+        if (!target.exists() || !target.isFile) {
+            throw FileNotFoundException("Vault file not found")
+        }
+        if (target.length() > MAX_BASE64_FALLBACK_BYTES) {
+            throw IllegalStateException("Vault file exceeds base64 fallback size limit")
+        }
+        return Base64.encodeToString(target.readBytes(), Base64.NO_WRAP)
+    }
+
     fun ackIncoming(ids: Set<String>) {
         if (ids.isEmpty()) return
         val inboxPathsToDelete = ArrayList<String>()
@@ -167,7 +200,8 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         intent: Intent,
         activityReferrer: String?,
         isNewIntent: Boolean,
-        activity: Activity? = null
+        activity: Activity? = null,
+        previousReferrer: String? = null
     ) {
         val actionRaw = intent.action ?: return
         val normalizedAction = when (actionRaw) {
@@ -184,7 +218,8 @@ class HtmlFileVault private constructor(private val appContext: Context) {
             extraReferrerUri,
             extraReferrerName,
             activityReferrer,
-            isNewIntent
+            isNewIntent,
+            previousReferrer
         )
 
         val extraTitle = intent.getStringExtra(Intent.EXTRA_TITLE)
@@ -272,11 +307,12 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                     HtmlUrlFetcher.cancelPrefetchIfUnclaimed(sharedWebUrl)
                 }
                 for (uri in effectiveStreamUris) {
+                    val effectiveMime = resolveEffectiveMimeType(mimeType, resolver, uri)
                     captureStreamUri(
                         resolver = resolver,
                         uri = uri,
                         action = normalizedAction,
-                        mimeType = mimeType ?: safeGetMimeType(resolver, uri),
+                        mimeType = effectiveMime,
                         referrerPkg = referrerPkg,
                         referrerConf = referrerConf,
                         extraTitle = resolvedTitle,
@@ -383,7 +419,8 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                     val buf = ByteArray(COPY_BUFFER_BYTES)
                     while (true) {
                         val read = input.read(buf)
-                        if (read <= 0) break
+                        if (read == -1) break
+                        if (read == 0) continue
 
                         totalBytes += read
                         if (totalBytes > MAX_FILE_BYTES) {
@@ -420,6 +457,14 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                     }
                 } else {
                     detectedFormat = "html"
+                }
+            }
+
+            if (verdict == "ok" && detectedFormat == FORMAT_ZIP_PENDING) {
+                if (inspectZipForDocx(tmpFile)) {
+                    detectedFormat = "docx"
+                } else {
+                    verdict = "non-html"
                 }
             }
 
@@ -802,7 +847,8 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         extraReferrerUri: Uri?,
         extraReferrerName: String?,
         activityReferrer: String?,
-        isNewIntent: Boolean
+        isNewIntent: Boolean,
+        previousReferrer: String? = null
     ): Pair<String?, String> {
         val fromExtraUri = extractPackageFromReferrer(extraReferrerUri?.toString())
         if (fromExtraUri != null) return fromExtraUri to "high"
@@ -810,25 +856,50 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         val fromExtraName = extractPackageFromReferrer(extraReferrerName)
         if (fromExtraName != null) return fromExtraName to "high"
 
-        // In singleTask mode, Activity.getReferrer() remains stale on onNewIntent().
-        // Only trust it during cold onCreate; warm launches without EXTRA_REFERRER must fall back to uriAuthority.
+        val fromActivity = extractPackageFromReferrer(activityReferrer)
         if (!isNewIntent) {
-            val fromActivity = extractPackageFromReferrer(activityReferrer)
             if (fromActivity != null) return fromActivity to "high"
+            return null to "low"
+        }
+
+        // In singleTask mode, activity.referrer on onNewIntent() is never treated as "high" so
+        // fingerprint.ts always enforces uriAuthority contradiction guards (L3 anti-hijack).
+        // If it changed since the previous intent it is at most "medium"; if unchanged it is "low".
+        if (fromActivity != null) {
+            val prevPkg = extractPackageFromReferrer(previousReferrer)
+            return if (prevPkg == null || fromActivity != prevPkg) {
+                fromActivity to "medium"
+            } else {
+                fromActivity to "low"
+            }
         }
 
         return null to "low"
     }
 
+    private fun isIgnoredReferrerPackage(pkg: String): Boolean {
+        val low = pkg.lowercase().trim()
+        if (low.isBlank() || low == appContext.packageName.lowercase()) return true
+        if (low == "android" ||
+            low == "com.android.systemui" ||
+            low == "com.huawei.android.internal.app" ||
+            low == "com.hihonor.android.internal.app"
+        ) {
+            return true
+        }
+        return low.endsWith(".intentresolver") || low.endsWith(".resolver")
+    }
+
     private fun extractPackageFromReferrer(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        return if (raw.startsWith("android-app://")) {
+        val pkg = if (raw.startsWith("android-app://")) {
             Uri.parse(raw).host?.takeIf { it.isNotBlank() }
         } else if (raw.contains('.') && !raw.contains("://")) {
             raw.trim()
         } else {
             null
-        }
+        } ?: return null
+        return if (isIgnoredReferrerPackage(pkg)) null else pkg
     }
 
     private fun collectCategorizedUris(intent: Intent): Pair<List<Uri>, List<String>> {
@@ -862,6 +933,55 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         null
     }
 
+    private fun resolveEffectiveMimeType(
+        intentMime: String?,
+        resolver: ContentResolver,
+        uri: Uri
+    ): String? {
+        val cleanIntent = intentMime
+            ?.substringBefore(';')
+            ?.trim()
+            ?.lowercase()
+            ?.takeIf { it.isNotBlank() }
+        val isGenericIntent = cleanIntent == null ||
+            cleanIntent == "*/*" ||
+            cleanIntent == "application/octet-stream" ||
+            cleanIntent == "application/zip"
+        if (!isGenericIntent) return cleanIntent
+
+        val fromResolver = safeGetMimeType(resolver, uri)
+            ?.substringBefore(';')
+            ?.trim()
+            ?.lowercase()
+            ?.takeIf { it.isNotBlank() }
+        return when {
+            fromResolver == null -> cleanIntent
+            fromResolver != "*/*" && fromResolver != "application/octet-stream" -> fromResolver
+            else -> cleanIntent ?: fromResolver
+        }
+    }
+
+    private fun inspectZipForDocx(file: File): Boolean {
+        return try {
+            ZipFile(file).use { zip ->
+                var hasWordEntry = false
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entryName = entries.nextElement().name.lowercase()
+                    if (entryName == "xl/workbook.xml" || entryName == "ppt/presentation.xml") {
+                        return false
+                    }
+                    if (entryName == "word/document.xml" || entryName.startsWith("word/")) {
+                        hasWordEntry = true
+                    }
+                }
+                hasWordEntry
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
         return try {
@@ -875,17 +995,22 @@ class HtmlFileVault private constructor(private val appContext: Context) {
     }
 
     private fun isBlacklistedByL0(mimeType: String?, pathOrName: String?): Boolean {
-        val m = mimeType?.lowercase()?.trim()
+        val normalizedName = pathOrName
+            ?.substringBefore('?')
+            ?.substringBefore('#')
+            ?.lowercase()
+            ?.trim()
+            ?.replace(Regex("\\.\\d+$"), "")
+            ?: ""
+        if (normalizedName.isNotEmpty() && BLOCKED_EXTENSIONS.any { normalizedName.endsWith(it) }) {
+            return true
+        }
+        val m = mimeType?.substringBefore(';')?.lowercase()?.trim()
         if (m != null) {
             if (m.startsWith("image/") || m.startsWith("video/") || m.startsWith("audio/")) {
                 return true
             }
             if (m in BLOCKED_MIMES) return true
-        }
-        if (!pathOrName.isNullOrBlank()) {
-            // Strip WeChat/QQ duplicate numeric suffixes such as ".html.1" or ".pdf.2"
-            val normalized = pathOrName.lowercase().replace(Regex("\\.\\d+$"), "")
-            if (BLOCKED_EXTENSIONS.any { normalized.endsWith(it) }) return true
         }
         return false
     }
@@ -896,7 +1021,7 @@ class HtmlFileVault private constructor(private val appContext: Context) {
      * and treats remaining non-binary payloads as "html".
      */
     private fun detectFormatByL1(head: ByteArray, mimeType: String?, fileName: String?): String? {
-        return Companion.detectFormatByL1(head, mimeType, fileName)
+        return Companion.detectFormatByL1(head, mimeType, fileName, allowZipPending = true)
     }
 
     private fun pickRawHtmlText(vararg candidates: String?): String? {
@@ -958,10 +1083,14 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         private const val SNIFF_HEAD_BYTES = 8 * 1024
         private const val MAX_PREVIEW_CHARS = 16 * 1024
         private const val MAX_FILE_BYTES = 100L * 1024 * 1024
+        private const val MAX_BASE64_FALLBACK_BYTES = 16L * 1024 * 1024
         private const val STALE_TEMP_AGE_MS = 24L * 60 * 60 * 1000
+        private const val FORMAT_ZIP_PENDING = "zip-pending"
 
+        // Note: application/zip is intentionally NOT blocked at L0 because Android file managers /
+        // downloaders frequently report application/zip for OOXML .docx files; real ZIP archives
+        // are rejected by extension at L0 or by L1/central-directory inspection.
         private val BLOCKED_MIMES = setOf(
-            "application/zip",
             "application/x-rar-compressed",
             "application/x-7z-compressed",
             "application/gzip",
@@ -982,6 +1111,7 @@ class HtmlFileVault private constructor(private val appContext: Context) {
 
         private const val MIME_DOC = "application/msword"
         private const val MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        private const val MIME_DOCX_MACRO = "application/vnd.ms-word.document.macroenabled.12"
 
         private val MAGIC_PDF = "%PDF-".toByteArray(Charsets.US_ASCII)
         private val MAGIC_OLE2 = byteArrayOf(
@@ -989,6 +1119,9 @@ class HtmlFileVault private constructor(private val appContext: Context) {
             0xA1.toByte(), 0xB1.toByte(), 0x1A, 0xE1.toByte()
         )
         private val MAGIC_DOCX_WORD_DIR = "word/".toByteArray(Charsets.US_ASCII)
+        private val MAGIC_OOXML_CONTENT_TYPES = "[Content_Types].xml".toByteArray(Charsets.US_ASCII)
+        private val MAGIC_OOXML_RELS = "_rels/".toByteArray(Charsets.US_ASCII)
+        private val MAGIC_OOXML_DOCPROPS = "docProps/".toByteArray(Charsets.US_ASCII)
         private val MAGIC_RTF = "{\\rtf".toByteArray(Charsets.US_ASCII)
         private val MAGIC_PNG = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
         private val MAGIC_JPEG = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
@@ -999,11 +1132,22 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         private val MAGIC_SQLITE = "SQLite format 3".toByteArray(Charsets.US_ASCII)
         private val MAGIC_ELF = byteArrayOf(0x7F, 0x45, 0x4C, 0x46)
 
-        internal fun detectFormatByL1(head: ByteArray, mimeType: String?, fileName: String?): String? {
+        internal fun detectFormatByL1(
+            head: ByteArray,
+            mimeType: String?,
+            fileName: String?,
+            allowZipPending: Boolean = false
+        ): String? {
             if (head.isEmpty()) return "html"
 
             val normMime = mimeType?.lowercase()?.substringBefore(';')?.trim() ?: ""
-            val normName = fileName?.lowercase()?.trim()?.replace(Regex("\\.\\d+$"), "") ?: ""
+            val normName = fileName
+                ?.substringBefore('?')
+                ?.substringBefore('#')
+                ?.lowercase()
+                ?.trim()
+                ?.replace(Regex("\\.\\d+$"), "")
+                ?: ""
 
             // 1. PDF magic within first 1024 bytes
             if (containsBytes(head, MAGIC_PDF, minOf(head.size, 1024))) {
@@ -1021,22 +1165,30 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                 return if (isSpreadsheetOrSlide) null else "doc"
             }
 
-            // 3. ZIP container — accept DOCX only, reject generic ZIP/APK/XLSX/PPTX
+            // 3. ZIP container — accept DOCX only, reject generic ZIP/APK/XLSX/PPTX.
+            //    When word/ is pushed past the first 8KB (e.g. by docProps/thumbnail.*),
+            //    defer verification to full ZIP central-directory inspection after copy.
             if (startsWith(head, MAGIC_ZIP)) {
                 val isBlockedZip = normName.endsWith(".apk") ||
                     normName.endsWith(".zip") ||
                     normName.endsWith(".xlsx") ||
                     normName.endsWith(".pptx") ||
                     normName.endsWith(".jar") ||
-                    normMime == "application/zip" ||
                     normMime == "application/vnd.android.package-archive" ||
                     normMime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
                     normMime == "application/vnd.openxmlformats-officedocument.presentationml.presentation"
                 if (isBlockedZip) return null
                 val isDocx = containsBytes(head, MAGIC_DOCX_WORD_DIR, head.size) ||
                     normName.endsWith(".docx") ||
-                    normMime == MIME_DOCX
-                return if (isDocx) "docx" else null
+                    normName.endsWith(".docm") ||
+                    normMime == MIME_DOCX ||
+                    normMime == MIME_DOCX_MACRO
+                if (isDocx) return "docx"
+                if (!allowZipPending) return null
+                val looksLikeOoxml = containsBytes(head, MAGIC_OOXML_CONTENT_TYPES, head.size) ||
+                    containsBytes(head, MAGIC_OOXML_RELS, head.size) ||
+                    containsBytes(head, MAGIC_OOXML_DOCPROPS, head.size)
+                return if (looksLikeOoxml) FORMAT_ZIP_PENDING else null
             }
 
             // 4. RTF document

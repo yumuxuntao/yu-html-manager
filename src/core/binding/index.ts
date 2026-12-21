@@ -5,8 +5,15 @@ export {
   PRIMARY_AI_APPS,
   getAppDescriptor,
   isRelayKind,
+  isSystemChooserPackage,
+  normalizeAppId,
 } from './aiRegistry';
-export { normalizeFilenamePattern, resolveFingerprint } from './fingerprint';
+export {
+  matchAppByPackage,
+  normalizeFilenamePattern,
+  resolveFingerprint,
+  type DocumentFingerprintContext,
+} from './fingerprint';
 export {
   isKeywordValid,
   matchBinding,
