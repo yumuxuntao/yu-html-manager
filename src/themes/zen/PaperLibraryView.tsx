@@ -9,6 +9,7 @@ import {
   ClipboardPaste,
   Database,
   Download,
+  ExternalLink,
   FileUp,
   FolderInput,
   Moon,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { INBOX_CATEGORY_ID, getAppDescriptor } from '../../core/binding/aiRegistry';
+import { DOCUMENT_FILE_ACCEPT, getDocumentFormat, getFormatMeta } from '../../core/doc';
 import { sanitizeCoverImageUrl } from '../../core/html';
 import type { AppController, Category, HtmlDocument } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
@@ -454,7 +456,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".html,.htm,.xhtml,.mhtml,.mht,text/html"
+        accept={DOCUMENT_FILE_ACCEPT}
         className="hidden"
         onChange={(e) => {
           if (e.target.files?.length) {
@@ -510,8 +512,13 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   onClick: () => setMoveDoc(actionDoc),
                 },
                 {
+                  icon: <ExternalLink className="h-[22px] w-[22px]" style={{ color: 'var(--zp-ink-secondary)' }} />,
+                  label: '用其他应用打开',
+                  onClick: () => void actions.openDocumentWithExternalApp(actionDoc.id),
+                },
+                {
                   icon: <Download className="h-[22px] w-[22px]" style={{ color: 'var(--zp-ink-secondary)' }} />,
-                  label: '分享 / 导出 HTML',
+                  label: '分享 / 导出文件',
                   onClick: () => void actions.exportDocumentHtml(actionDoc.id),
                 },
                 {
@@ -975,6 +982,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                         ) : (
                           items.map((doc) => {
                             const app = getAppDescriptor(doc.sourceAppId);
+                            const docFormat = getDocumentFormat(doc);
+                            const formatMeta = docFormat !== 'html' ? getFormatMeta(docFormat) : null;
                             const active = !batchMode && state.activeDocId === doc.id;
                             const checked = selectedIds.has(doc.id);
                             return (
@@ -1003,11 +1012,24 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                                 >
                                   {batchMode && renderSelectDot(checked, 'sm')}
                                   <div className="min-w-0 flex-1">
-                                    <div
-                                      className="truncate text-[13px] font-medium leading-[18px]"
-                                      style={{ color: 'var(--zp-ink-primary)' }}
-                                    >
-                                      {doc.title}
+                                    <div className="flex items-center gap-1.5">
+                                      <div
+                                        className="truncate text-[13px] font-medium leading-[18px]"
+                                        style={{ color: 'var(--zp-ink-primary)' }}
+                                      >
+                                        {doc.title}
+                                      </div>
+                                      {formatMeta && (
+                                        <span
+                                          className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide"
+                                          style={{
+                                            backgroundColor: formatMeta.badgeBg,
+                                            color: formatMeta.badgeColor,
+                                          }}
+                                        >
+                                          {formatMeta.label}
+                                        </span>
+                                      )}
                                     </div>
                                     <div
                                       className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] tabular-nums"
@@ -1018,6 +1040,12 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                                         style={{ backgroundColor: app.brandColor }}
                                       />
                                       <span className="truncate">{app.name}</span>
+                                      {docFormat === 'pdf' && doc.pageCount ? (
+                                        <>
+                                          <span>·</span>
+                                          <span className="shrink-0">{doc.pageCount} 页</span>
+                                        </>
+                                      ) : null}
                                       <span>·</span>
                                       <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
                                     </div>
@@ -1271,7 +1299,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  aria-label="导入 HTML"
+                  aria-label="导入文档"
                   onClick={() => actions.setSimulatorOpen(true)}
                   className="zp-ghost -mr-1 flex h-11 w-11 items-center justify-center rounded-xl"
                   style={{ color: 'var(--zp-ink-primary)' }}
@@ -1301,7 +1329,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  aria-label="导入 HTML"
+                  aria-label="导入文档"
                   onClick={() => actions.setSimulatorOpen(true)}
                   className="zp-ghost flex h-11 w-11 items-center justify-center rounded-xl"
                   style={{ color: 'var(--zp-ink-primary)' }}
@@ -1334,7 +1362,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 onChange={(e) => actions.setSearchQuery(e.target.value)}
                 placeholder={
                   inQuickImport
-                    ? '搜索要导入的 HTML…'
+                    ? '搜索要导入的文档…'
                     : inFolderDetail
                       ? `在「${activeFolderTitle}」中搜索…`
                       : '搜索标题或正文…'
@@ -1406,19 +1434,19 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               {state.searchQuery.trim()
                 ? '没有找到匹配文档'
                 : inQuickImport
-                  ? '还没有可导入的 HTML'
+                  ? '还没有可导入的文档'
                   : inFolderDetail
-                    ? `「${activeFolderTitle}」里还没有 HTML`
-                    : '还没有保存的 HTML'}
+                    ? `「${activeFolderTitle}」里还没有文档`
+                    : '还没有保存的文档'}
             </p>
             <p className="mt-2 max-w-[280px] text-[14px] leading-relaxed" style={{ color: 'var(--zp-ink-secondary)' }}>
               {state.searchQuery.trim()
                 ? '换个关键词试试，或清空当前搜索。'
                 : inQuickImport
-                  ? '先导入或粘贴一些 HTML 页面后，就可以批量快速归入此文件夹。'
+                  ? '先导入 HTML、PDF 或 Word 文档后，就可以批量快速归入此文件夹。'
                   : inFolderDetail
                     ? '可直接粘贴导入到此文件夹，或在主页长按已有文档移进来。'
-                    : '从 Gemini、浏览器或其他应用「分享链接」，或复制链接 / HTML 代码后一键粘贴导入。'}
+                    : '支持 HTML、PDF 与 Word 文档，可从其他应用分享打开，或复制链接后一键粘贴导入。'}
             </p>
             <div className="mt-6 flex w-full max-w-[280px] flex-col gap-2.5">
               {state.searchQuery.trim() ? (
@@ -1475,7 +1503,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                       style={{ borderColor: 'var(--zp-border-strong)', color: 'var(--zp-ink-primary)' }}
                     >
                       <FileUp className="h-5 w-5" />
-                      选择本地 HTML 文件
+                      选择本地文件（HTML / PDF / Word）
                     </button>
                   )}
                 </>
@@ -1499,6 +1527,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 <div>
                   {group.items.map((doc) => {
                     const app = getAppDescriptor(doc.sourceAppId);
+                    const docFormat = getDocumentFormat(doc);
+                    const formatMeta = docFormat !== 'html' ? getFormatMeta(docFormat) : null;
                     const cat = categoryMap.get(doc.categoryId);
                     const alreadyInTarget =
                       inQuickImport && quickImportCategoryId !== null && doc.categoryId === quickImportCategoryId;
@@ -1537,11 +1567,24 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                         >
                           {isSelectRow && renderSelectDot(alreadyInTarget || checked, 'md')}
                           <div className="min-w-0 flex-1">
-                            <div
-                              className="truncate text-[16px] font-medium leading-[22px]"
-                              style={{ color: 'var(--zp-ink-primary)' }}
-                            >
-                              {doc.title}
+                            <div className="flex items-center gap-1.5">
+                              <div
+                                className="truncate text-[16px] font-medium leading-[22px]"
+                                style={{ color: 'var(--zp-ink-primary)' }}
+                              >
+                                {doc.title}
+                              </div>
+                              {formatMeta && (
+                                <span
+                                  className="shrink-0 rounded-[5px] px-1.5 py-[1.5px] text-[10.5px] font-semibold tracking-wide"
+                                  style={{
+                                    backgroundColor: formatMeta.badgeBg,
+                                    color: formatMeta.badgeColor,
+                                  }}
+                                >
+                                  {formatMeta.label}
+                                </span>
+                              )}
                             </div>
                             <div
                               className="mt-1.5 flex items-center gap-1.5 truncate text-[13px] tabular-nums"
@@ -1552,6 +1595,12 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                                 style={{ backgroundColor: app.brandColor }}
                               />
                               <span className="truncate">{app.name}</span>
+                              {docFormat === 'pdf' && doc.pageCount ? (
+                                <>
+                                  <span>·</span>
+                                  <span className="shrink-0">{doc.pageCount} 页</span>
+                                </>
+                              ) : null}
                               {cat && !cat.isSystem && (
                                 <>
                                   <span>·</span>
@@ -1635,7 +1684,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                   ? '正在导入…'
                   : quickImportSelectedIds.size > 0
                     ? `导入 ${quickImportSelectedIds.size} 篇到「${quickImportCategory.name}」`
-                    : '请选择要导入的 HTML'}
+                    : '请选择要导入的文档'}
               </span>
             </button>
           </div>,

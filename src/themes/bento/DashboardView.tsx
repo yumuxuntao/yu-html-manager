@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { INBOX_CATEGORY_ID, getAppDescriptor } from '../../core/binding/aiRegistry';
+import { getDocumentFormat, getFormatMeta } from '../../core/doc';
 import type { AppController } from '../../core/types';
 import { useLongPress } from '../../shared/useLongPress';
 import { AiBadge } from './components/AiBadge';
@@ -218,7 +219,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {recentDocs.length === 0 ? (
             <div className="px-4 py-8 text-center">
               <p className="text-[13px]" style={{ color: 'var(--bento-text-muted)' }}>
-                还没有保存的 HTML 文件
+                还没有保存的文档（支持 HTML / PDF / Word）
               </p>
               <button
                 type="button"
@@ -226,13 +227,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="mt-3 rounded-[7px] px-3.5 py-1.5 text-[12px] font-medium"
                 style={{ backgroundColor: 'var(--bento-accent)', color: 'var(--bento-accent-fg)' }}
               >
-                导入 HTML
+                导入文档
               </button>
             </div>
           ) : (
             recentDocs.map((doc, idx) => {
               const catName = findCategoryName(state.categories, doc.categoryId);
               const sourceName = getAppDescriptor(doc.sourceAppId).name;
+              const docFormat = getDocumentFormat(doc);
+              const formatMeta = docFormat !== 'html' ? getFormatMeta(docFormat) : null;
               const checked = selectedIds.has(doc.id);
               return (
                 <button
@@ -256,14 +259,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 >
                   {batchMode && <BentoSelectDot checked={checked} />}
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <div className="truncate text-[13.5px] font-medium">{doc.title}</div>
+                    <div className="flex items-center gap-1.5">
+                      <div className="truncate text-[13.5px] font-medium">{doc.title}</div>
+                      {formatMeta && (
+                        <span
+                          className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide"
+                          style={{ backgroundColor: formatMeta.badgeBg, color: formatMeta.badgeColor }}
+                        >
+                          {formatMeta.label}
+                        </span>
+                      )}
+                    </div>
                     <div
                       className="flex items-center gap-1.5 text-[11.5px]"
                       style={{ color: 'var(--bento-text-muted)' }}
                     >
                       <AiBadge appId={doc.sourceAppId} size="xs" />
                       <span className="truncate">
-                        {sourceName} · {catName} · {formatRelativeTime(doc.updatedAt)}
+                        {sourceName}
+                        {docFormat === 'pdf' && doc.pageCount ? ` · ${doc.pageCount} 页` : ''} · {catName} · {formatRelativeTime(doc.updatedAt)}
                       </span>
                     </div>
                   </div>

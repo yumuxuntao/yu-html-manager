@@ -87,9 +87,12 @@
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="multipart/related" />
                 <data android:mimeType="message/rfc822" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/msword" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
             </intent-filter>
 
-            <!-- F2: Any MIME with explicit HTML/MHTML file extension (API 31+ pathSuffix + API 24-30 pathPattern) -->
+            <!-- F2: Any MIME with explicit HTML/MHTML/PDF/Word file extension (API 31+ pathSuffix + API 24-30 pathPattern) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -107,6 +110,12 @@
                 <data android:pathSuffix=".XHTML" tools:targetApi="31" />
                 <data android:pathSuffix=".MHTML" tools:targetApi="31" />
                 <data android:pathSuffix=".MHT" tools:targetApi="31" />
+                <data android:pathSuffix=".pdf" tools:targetApi="31" />
+                <data android:pathSuffix=".doc" tools:targetApi="31" />
+                <data android:pathSuffix=".docx" tools:targetApi="31" />
+                <data android:pathSuffix=".PDF" tools:targetApi="31" />
+                <data android:pathSuffix=".DOC" tools:targetApi="31" />
+                <data android:pathSuffix=".DOCX" tools:targetApi="31" />
                 <data android:pathPattern=".*\\.html" />
                 <data android:pathPattern=".*\\..*\\.html" />
                 <data android:pathPattern=".*\\..*\\..*\\.html" />
@@ -120,9 +129,25 @@
                 <data android:pathPattern=".*\\.HTM" />
                 <data android:pathPattern=".*\\.html\\.[0-9]" />
                 <data android:pathPattern=".*\\.htm\\.[0-9]" />
+                <data android:pathPattern=".*\\.pdf" />
+                <data android:pathPattern=".*\\..*\\.pdf" />
+                <data android:pathPattern=".*\\..*\\..*\\.pdf" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.pdf" />
+                <data android:pathPattern=".*\\.doc" />
+                <data android:pathPattern=".*\\..*\\.doc" />
+                <data android:pathPattern=".*\\..*\\..*\\.doc" />
+                <data android:pathPattern=".*\\.docx" />
+                <data android:pathPattern=".*\\..*\\.docx" />
+                <data android:pathPattern=".*\\..*\\..*\\.docx" />
+                <data android:pathPattern=".*\\.PDF" />
+                <data android:pathPattern=".*\\.DOC" />
+                <data android:pathPattern=".*\\.DOCX" />
+                <data android:pathPattern=".*\\.pdf\\.[0-9]" />
+                <data android:pathPattern=".*\\.doc\\.[0-9]" />
+                <data android:pathPattern=".*\\.docx\\.[0-9]" />
             </intent-filter>
 
-            <!-- F3: Null MIME with explicit HTML/MHTML extension (separate filter required by Android) -->
+            <!-- F3: Null MIME with explicit HTML/MHTML/PDF/Word extension (separate filter required by Android) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -136,6 +161,12 @@
                 <data android:pathSuffix=".mht" tools:targetApi="31" />
                 <data android:pathSuffix=".HTML" tools:targetApi="31" />
                 <data android:pathSuffix=".HTM" tools:targetApi="31" />
+                <data android:pathSuffix=".pdf" tools:targetApi="31" />
+                <data android:pathSuffix=".doc" tools:targetApi="31" />
+                <data android:pathSuffix=".docx" tools:targetApi="31" />
+                <data android:pathSuffix=".PDF" tools:targetApi="31" />
+                <data android:pathSuffix=".DOC" tools:targetApi="31" />
+                <data android:pathSuffix=".DOCX" tools:targetApi="31" />
                 <data android:pathPattern=".*\\.html" />
                 <data android:pathPattern=".*\\..*\\.html" />
                 <data android:pathPattern=".*\\..*\\..*\\.html" />
@@ -149,9 +180,25 @@
                 <data android:pathPattern=".*\\.HTM" />
                 <data android:pathPattern=".*\\.html\\.[0-9]" />
                 <data android:pathPattern=".*\\.htm\\.[0-9]" />
+                <data android:pathPattern=".*\\.pdf" />
+                <data android:pathPattern=".*\\..*\\.pdf" />
+                <data android:pathPattern=".*\\..*\\..*\\.pdf" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.pdf" />
+                <data android:pathPattern=".*\\.doc" />
+                <data android:pathPattern=".*\\..*\\.doc" />
+                <data android:pathPattern=".*\\..*\\..*\\.doc" />
+                <data android:pathPattern=".*\\.docx" />
+                <data android:pathPattern=".*\\..*\\.docx" />
+                <data android:pathPattern=".*\\..*\\..*\\.docx" />
+                <data android:pathPattern=".*\\.PDF" />
+                <data android:pathPattern=".*\\.DOC" />
+                <data android:pathPattern=".*\\.DOCX" />
+                <data android:pathPattern=".*\\.pdf\\.[0-9]" />
+                <data android:pathPattern=".*\\.doc\\.[0-9]" />
+                <data android:pathPattern=".*\\.docx\\.[0-9]" />
             </intent-filter>
 
-            <!-- F4: ACTION_SEND — text/*, HTML/MHTML/SVG & binary stream (never */* to avoid photo/video share clutter) -->
+            <!-- F4: ACTION_SEND — text/*, HTML/MHTML/SVG/PDF/Word & binary stream (never */* to avoid photo/video share clutter) -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -161,9 +208,12 @@
                 <data android:mimeType="multipart/related" />
                 <data android:mimeType="message/rfc822" />
                 <data android:mimeType="image/svg+xml" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/msword" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
             </intent-filter>
 
-            <!-- F4b: ACTION_SEND_MULTIPLE — HTML/MHTML/SVG/stream batches -->
+            <!-- F4b: ACTION_SEND_MULTIPLE — HTML/MHTML/SVG/PDF/Word/stream batches -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -174,6 +224,9 @@
                 <data android:mimeType="multipart/related" />
                 <data android:mimeType="message/rfc822" />
                 <data android:mimeType="image/svg+xml" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/msword" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
             </intent-filter>
         </activity>
 

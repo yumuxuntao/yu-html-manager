@@ -20,6 +20,7 @@ import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Thread-safe persistent vault for incoming Android intents & saved HTML blobs.
@@ -36,8 +37,20 @@ class HtmlFileVault private constructor(private val appContext: Context) {
     private val docsDir = File(vaultRoot, "docs")
     private val queueFile = File(vaultRoot, "pending_queue.json")
 
-    private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "hv-vault-io").apply { isDaemon = true }
+    private val ioThreadSeq = AtomicInteger(1)
+    private val ioExecutor = Executors.newFixedThreadPool(2) { runnable ->
+        Thread(runnable, "hv-vault-io-${ioThreadSeq.getAndIncrement()}").apply { isDaemon = true }
+    }
+
+    fun submitIo(block: () -> Unit) {
+        ioExecutor.execute(block)
+    }
+
+    fun createInboxBinaryFile(captureId: String): File {
+        val safeId = captureId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { UUID.randomUUID().toString() }
+        inboxDir.mkdirs()
+        return File(inboxDir, "$safeId.raw")
     }
 
     private val queueLock = Any()
@@ -362,6 +375,8 @@ class HtmlFileVault private constructor(private val appContext: Context) {
             val headBuf = ByteArrayOutputStream(SNIFF_HEAD_BYTES)
             var totalBytes = 0L
             var verdict = "ok"
+            var detectedFormat: String? = null
+            val sniffName = displayName ?: uri.path
 
             stream.use { input ->
                 FileOutputStream(tmpFile).use { output ->
@@ -379,21 +394,33 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                         if (headBuf.size() < SNIFF_HEAD_BYTES) {
                             val need = SNIFF_HEAD_BYTES - headBuf.size()
                             headBuf.write(buf, 0, minOf(read, need))
-                            if (headBuf.size() >= SNIFF_HEAD_BYTES && isBinaryByL1(headBuf.toByteArray())) {
-                                verdict = "non-html"
-                                break
+                            if (headBuf.size() >= SNIFF_HEAD_BYTES) {
+                                val fmt = detectFormatByL1(headBuf.toByteArray(), mimeType, sniffName)
+                                if (fmt == null) {
+                                    verdict = "non-html"
+                                    break
+                                }
+                                detectedFormat = fmt
                             }
                         }
 
                         digest.update(buf, 0, read)
                         output.write(buf, 0, read)
                     }
-                    output.fd.sync()
                 }
             }
 
-            if (verdict == "ok" && headBuf.size() > 0 && isBinaryByL1(headBuf.toByteArray())) {
-                verdict = "non-html"
+            if (verdict == "ok" && detectedFormat == null) {
+                if (headBuf.size() > 0) {
+                    val fmt = detectFormatByL1(headBuf.toByteArray(), mimeType, sniffName)
+                    if (fmt == null) {
+                        verdict = "non-html"
+                    } else {
+                        detectedFormat = fmt
+                    }
+                } else {
+                    detectedFormat = "html"
+                }
             }
 
             if (verdict != "ok") {
@@ -428,7 +455,8 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                     extraSubject = extraSubject,
                     extraText = extraText,
                     extraHtmlText = extraHtmlText,
-                    sniffVerdict = "ok"
+                    sniffVerdict = "ok",
+                    detectedFormat = detectedFormat ?: "html"
                 )
             )
         } catch (e: SecurityException) {
@@ -536,7 +564,6 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         try {
             FileOutputStream(tmpFile).use { out ->
                 out.write(bytes)
-                out.fd.sync()
             }
             if (!tmpFile.renameTo(targetFile)) {
                 tmpFile.copyTo(targetFile, overwrite = true)
@@ -565,7 +592,8 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                     extraSubject = extraSubject,
                     extraText = extraText,
                     extraHtmlText = extraHtmlText,
-                    sniffVerdict = "ok"
+                    sniffVerdict = "ok",
+                    detectedFormat = "html"
                 )
             )
         } catch (e: Exception) {
@@ -574,17 +602,36 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         }
     }
 
+    private fun sanitizeDocId(docId: String): String {
+        val cleaned = docId
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .trimStart('.')
+        return cleaned.ifBlank { UUID.randomUUID().toString() }
+    }
+
+    private fun resolveSafeDocFolder(safeDocId: String): File {
+        val docFolder = File(docsDir, safeDocId)
+        val docsCanonical = docsDir.canonicalPath + File.separator
+        val folderCanonical = docFolder.canonicalPath
+        if (!folderCanonical.startsWith(docsCanonical)) {
+            throw SecurityException("Invalid docId path: $safeDocId")
+        }
+        docFolder.mkdirs()
+        return docFolder
+    }
+
     fun saveDocRawText(docId: String, content: String): JSObject {
-        val safeDocId = docId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            .ifBlank { UUID.randomUUID().toString() }
-        val docFolder = File(docsDir, safeDocId).apply { mkdirs() }
+        return saveDocRawBytes(docId, content.toByteArray(Charsets.UTF_8))
+    }
+
+    fun saveDocRawBytes(docId: String, bytes: ByteArray): JSObject {
+        val safeDocId = sanitizeDocId(docId)
+        val docFolder = resolveSafeDocFolder(safeDocId)
         val tmpFile = File(docFolder, "raw.bin.tmp")
         val targetFile = File(docFolder, "raw.bin")
-        val bytes = content.toByteArray(Charsets.UTF_8)
 
         FileOutputStream(tmpFile).use { out ->
             out.write(bytes)
-            out.fd.sync()
         }
         if (!tmpFile.renameTo(targetFile)) {
             tmpFile.copyTo(targetFile, overwrite = true)
@@ -594,7 +641,47 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         return JSObject().apply {
             put("nativeAbsPath", targetFile.absolutePath)
             put("nativeRelPath", "docs/$safeDocId/raw.bin")
-            put("byteLength", bytes.size)
+            put("byteLength", bytes.size.toLong())
+        }
+    }
+
+    fun promoteInboxToVault(inboxPath: String, docId: String): JSObject {
+        if (inboxPath.isBlank()) {
+            throw IllegalArgumentException("Empty inboxPath")
+        }
+        val candidate = if (File(inboxPath).isAbsolute) File(inboxPath) else File(vaultRoot, inboxPath)
+        val inboxCanonical = inboxDir.canonicalPath + File.separator
+        val srcCanonical = candidate.canonicalPath
+        if (!srcCanonical.startsWith(inboxCanonical) || !candidate.exists() || !candidate.isFile) {
+            throw FileNotFoundException("Inbox file not found or outside inbox: $inboxPath")
+        }
+
+        val safeDocId = sanitizeDocId(docId)
+        val docFolder = resolveSafeDocFolder(safeDocId)
+        val targetFile = File(docFolder, "raw.bin")
+        if (targetFile.exists()) {
+            targetFile.delete()
+        }
+
+        if (!candidate.renameTo(targetFile)) {
+            val tmpFile = File(docFolder, "raw.bin.tmp")
+            try {
+                candidate.copyTo(tmpFile, overwrite = true)
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                candidate.delete()
+            } catch (e: Exception) {
+                tmpFile.delete()
+                throw e
+            }
+        }
+
+        return JSObject().apply {
+            put("nativeAbsPath", targetFile.absolutePath)
+            put("nativeRelPath", "docs/$safeDocId/raw.bin")
+            put("byteLength", targetFile.length())
         }
     }
 
@@ -648,7 +735,6 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         val tmp = File(vaultRoot, "pending_queue.json.tmp")
         FileOutputStream(tmp).use { out ->
             out.write(array.toString().toByteArray(Charsets.UTF_8))
-            out.fd.sync()
         }
         if (!tmp.renameTo(queueFile)) {
             tmp.copyTo(queueFile, overwrite = true)
@@ -676,7 +762,8 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         extraText: String?,
         extraHtmlText: String?,
         sniffVerdict: String,
-        sharedUrl: String? = null
+        sharedUrl: String? = null,
+        detectedFormat: String? = null
     ): JSONObject = JSONObject().apply {
         put("captureId", captureId)
         put("receivedAt", receivedAt)
@@ -697,6 +784,7 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         extraText?.let { put("extraText", it) }
         extraHtmlText?.let { put("extraHtmlText", it) }
         sharedUrl?.let { put("sharedUrl", it) }
+        detectedFormat?.let { put("detectedFormat", it) }
         put("sniffVerdict", sniffVerdict)
     }
 
@@ -803,52 +891,12 @@ class HtmlFileVault private constructor(private val appContext: Context) {
     }
 
     /**
-     * L1 binary check only (first 8KB): rejects known binary magic headers and NUL bytes
-     * (except UTF-16/UTF-32 BOM). Encoding & HTML text sniffing happen exclusively in TS.
+     * L1 binary & format sniffing (first 8KB): identifies PDF, DOC (OLE2/RTF/disguised text),
+     * DOCX (ZIP + word/ or .docx hint), rejects known binary magic headers and non-UTF-16/32 NUL bytes,
+     * and treats remaining non-binary payloads as "html".
      */
-    private fun isBinaryByL1(head: ByteArray): Boolean {
-        if (head.isEmpty()) return false
-
-        val hasUtf16Or32Bom =
-            (head.size >= 2 && head[0] == 0xFF.toByte() && head[1] == 0xFE.toByte()) ||
-                (head.size >= 2 && head[0] == 0xFE.toByte() && head[1] == 0xFF.toByte()) ||
-                (head.size >= 4 && head[0] == 0x00.toByte() && head[1] == 0x00.toByte() &&
-                    head[2] == 0xFE.toByte() && head[3] == 0xFF.toByte())
-
-        if (startsWith(head, MAGIC_PDF) ||
-            startsWith(head, MAGIC_PNG) ||
-            startsWith(head, MAGIC_JPEG) ||
-            startsWith(head, MAGIC_GIF) ||
-            startsWith(head, MAGIC_ZIP) ||
-            startsWith(head, MAGIC_GZIP) ||
-            startsWith(head, MAGIC_RAR) ||
-            startsWith(head, MAGIC_SQLITE) ||
-            startsWith(head, MAGIC_ELF) ||
-            isWebp(head)
-        ) {
-            return true
-        }
-
-        if (!hasUtf16Or32Bom && head.any { it == 0x00.toByte() }) {
-            return true
-        }
-        return false
-    }
-
-    private fun startsWith(data: ByteArray, prefix: ByteArray): Boolean {
-        if (data.size < prefix.size) return false
-        for (i in prefix.indices) {
-            if (data[i] != prefix[i]) return false
-        }
-        return true
-    }
-
-    private fun isWebp(data: ByteArray): Boolean {
-        if (data.size < 12) return false
-        return data[0] == 'R'.code.toByte() && data[1] == 'I'.code.toByte() &&
-            data[2] == 'F'.code.toByte() && data[3] == 'F'.code.toByte() &&
-            data[8] == 'W'.code.toByte() && data[9] == 'E'.code.toByte() &&
-            data[10] == 'B'.code.toByte() && data[11] == 'P'.code.toByte()
+    private fun detectFormatByL1(head: ByteArray, mimeType: String?, fileName: String?): String? {
+        return Companion.detectFormatByL1(head, mimeType, fileName)
     }
 
     private fun pickRawHtmlText(vararg candidates: String?): String? {
@@ -913,29 +961,35 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         private const val STALE_TEMP_AGE_MS = 24L * 60 * 60 * 1000
 
         private val BLOCKED_MIMES = setOf(
-            "application/pdf",
             "application/zip",
             "application/x-rar-compressed",
             "application/x-7z-compressed",
             "application/gzip",
             "application/vnd.android.package-archive",
             "application/x-msdownload",
-            "application/msword",
             "application/vnd.ms-excel",
             "application/vnd.ms-powerpoint",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "application/vnd.openxmlformats-officedocument.presentationml.presentation"
         )
 
         private val BLOCKED_EXTENSIONS = listOf(
-            ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
+            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
             ".zip", ".rar", ".7z", ".gz", ".tar", ".apk", ".exe", ".dmg",
             ".mp4", ".mkv", ".mov", ".mp3", ".wav", ".flac",
-            ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"
+            ".xls", ".xlsx", ".ppt", ".pptx"
         )
 
-        private val MAGIC_PDF = "%PDF".toByteArray(Charsets.US_ASCII)
+        private const val MIME_DOC = "application/msword"
+        private const val MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+        private val MAGIC_PDF = "%PDF-".toByteArray(Charsets.US_ASCII)
+        private val MAGIC_OLE2 = byteArrayOf(
+            0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(),
+            0xA1.toByte(), 0xB1.toByte(), 0x1A, 0xE1.toByte()
+        )
+        private val MAGIC_DOCX_WORD_DIR = "word/".toByteArray(Charsets.US_ASCII)
+        private val MAGIC_RTF = "{\\rtf".toByteArray(Charsets.US_ASCII)
         private val MAGIC_PNG = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
         private val MAGIC_JPEG = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
         private val MAGIC_GIF = "GIF8".toByteArray(Charsets.US_ASCII)
@@ -944,6 +998,128 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         private val MAGIC_RAR = byteArrayOf(0x52, 0x61, 0x72, 0x21)
         private val MAGIC_SQLITE = "SQLite format 3".toByteArray(Charsets.US_ASCII)
         private val MAGIC_ELF = byteArrayOf(0x7F, 0x45, 0x4C, 0x46)
+
+        internal fun detectFormatByL1(head: ByteArray, mimeType: String?, fileName: String?): String? {
+            if (head.isEmpty()) return "html"
+
+            val normMime = mimeType?.lowercase()?.substringBefore(';')?.trim() ?: ""
+            val normName = fileName?.lowercase()?.trim()?.replace(Regex("\\.\\d+$"), "") ?: ""
+
+            // 1. PDF magic within first 1024 bytes
+            if (containsBytes(head, MAGIC_PDF, minOf(head.size, 1024))) {
+                return "pdf"
+            }
+
+            // 2. OLE2 Compound Document (.doc) — reject Excel/PowerPoint
+            if (startsWith(head, MAGIC_OLE2)) {
+                val isSpreadsheetOrSlide = normName.endsWith(".xls") ||
+                    normName.endsWith(".ppt") ||
+                    normName.endsWith(".xlt") ||
+                    normName.endsWith(".pps") ||
+                    normMime == "application/vnd.ms-excel" ||
+                    normMime == "application/vnd.ms-powerpoint"
+                return if (isSpreadsheetOrSlide) null else "doc"
+            }
+
+            // 3. ZIP container — accept DOCX only, reject generic ZIP/APK/XLSX/PPTX
+            if (startsWith(head, MAGIC_ZIP)) {
+                val isBlockedZip = normName.endsWith(".apk") ||
+                    normName.endsWith(".zip") ||
+                    normName.endsWith(".xlsx") ||
+                    normName.endsWith(".pptx") ||
+                    normName.endsWith(".jar") ||
+                    normMime == "application/zip" ||
+                    normMime == "application/vnd.android.package-archive" ||
+                    normMime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+                    normMime == "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                if (isBlockedZip) return null
+                val isDocx = containsBytes(head, MAGIC_DOCX_WORD_DIR, head.size) ||
+                    normName.endsWith(".docx") ||
+                    normMime == MIME_DOCX
+                return if (isDocx) "docx" else null
+            }
+
+            // 4. RTF document
+            if (startsWithRtf(head)) {
+                return "doc"
+            }
+
+            // 5. Reject known binary formats and non-UTF-16/32 NUL bytes
+            val hasUtf16Or32Bom =
+                (head.size >= 2 && head[0] == 0xFF.toByte() && head[1] == 0xFE.toByte()) ||
+                    (head.size >= 2 && head[0] == 0xFE.toByte() && head[1] == 0xFF.toByte()) ||
+                    (head.size >= 4 && head[0] == 0x00.toByte() && head[1] == 0x00.toByte() &&
+                        head[2] == 0xFE.toByte() && head[3] == 0xFF.toByte())
+
+            if (startsWith(head, MAGIC_PNG) ||
+                startsWith(head, MAGIC_JPEG) ||
+                startsWith(head, MAGIC_GIF) ||
+                startsWith(head, MAGIC_GZIP) ||
+                startsWith(head, MAGIC_RAR) ||
+                startsWith(head, MAGIC_SQLITE) ||
+                startsWith(head, MAGIC_ELF) ||
+                isWebp(head)
+            ) {
+                return null
+            }
+
+            if (!hasUtf16Or32Bom && head.any { it == 0x00.toByte() }) {
+                return null
+            }
+
+            // 6. Disguised text/HTML-saved .doc file
+            if (normName.endsWith(".doc") || normMime == MIME_DOC) {
+                return "doc"
+            }
+
+            return "html"
+        }
+
+        private fun startsWith(data: ByteArray, prefix: ByteArray): Boolean {
+            if (data.size < prefix.size) return false
+            for (i in prefix.indices) {
+                if (data[i] != prefix[i]) return false
+            }
+            return true
+        }
+
+        private fun containsBytes(haystack: ByteArray, needle: ByteArray, maxLen: Int): Boolean {
+            val limit = minOf(haystack.size, maxLen)
+            if (needle.isEmpty() || limit < needle.size) return false
+            val lastStart = limit - needle.size
+            outer@ for (i in 0..lastStart) {
+                for (j in needle.indices) {
+                    if (haystack[i + j] != needle[j]) continue@outer
+                }
+                return true
+            }
+            return false
+        }
+
+        private fun startsWithRtf(data: ByteArray): Boolean {
+            var i = 0
+            if (data.size >= 3 && data[0] == 0xEF.toByte() && data[1] == 0xBB.toByte() && data[2] == 0xBF.toByte()) {
+                i = 3
+            }
+            while (i < data.size && (data[i] == ' '.code.toByte() || data[i] == '\t'.code.toByte() ||
+                data[i] == '\r'.code.toByte() || data[i] == '\n'.code.toByte())
+            ) {
+                i++
+            }
+            if (data.size - i < MAGIC_RTF.size) return false
+            for (k in MAGIC_RTF.indices) {
+                if (data[i + k] != MAGIC_RTF[k]) return false
+            }
+            return true
+        }
+
+        private fun isWebp(data: ByteArray): Boolean {
+            if (data.size < 12) return false
+            return data[0] == 'R'.code.toByte() && data[1] == 'I'.code.toByte() &&
+                data[2] == 'F'.code.toByte() && data[3] == 'F'.code.toByte() &&
+                data[8] == 'W'.code.toByte() && data[9] == 'E'.code.toByte() &&
+                data[10] == 'B'.code.toByte() && data[11] == 'P'.code.toByte()
+        }
 
         private val HTTP_URL_RE = Regex("https?://[^\\s<>\"'\\u3000-\\u303f\\uff00-\\uffef]+", RegexOption.IGNORE_CASE)
         private val RAW_HTML_SIGNAL_RE = Regex(

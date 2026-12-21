@@ -25,6 +25,8 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
@@ -32,7 +34,10 @@ import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.security.MessageDigest
 import java.util.Collections
+import java.util.LinkedHashMap
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -66,17 +71,37 @@ import java.util.zip.InflaterInputStream
 object HtmlUrlFetcher {
 
     data class FetchResult(
-        val html: String,
-        val title: String?,
+        val kind: String = "html", // "html" | "pdf" | "doc" | "docx"
+        val html: String = "",
+        val title: String? = null,
+        val fileName: String? = null,
+        val mimeType: String? = null,
         val finalUrl: String,
-        val sourceKind: String
+        val sourceKind: String,
+        val nativeAbsPath: String? = null,
+        val nativeRelPath: String? = null,
+        val byteLength: Long = 0L,
+        val sha256: String? = null
+    )
+
+    private class BlockedMediaException(message: String) : Exception(message)
+
+    private data class CachedHtmlEntry(
+        val result: FetchResult,
+        val cachedAtMs: Long
     )
 
     private data class HttpResponseData(
         val finalUrl: String,
         val statusCode: Int,
         val contentType: String,
-        val body: String
+        val body: String = "",
+        val binaryKind: String? = null, // "pdf" | "doc" | "docx"
+        val fileName: String? = null,
+        val nativeAbsPath: String? = null,
+        val nativeRelPath: String? = null,
+        val byteLength: Long = 0L,
+        val sha256: String? = null
     )
 
     private class InFlightJob(
@@ -97,11 +122,15 @@ object HtmlUrlFetcher {
     private const val HTTP_CONNECT_TIMEOUT_MS = 6_000
     private const val HTTP_READ_TIMEOUT_MS = 8_000
     private const val WEBVIEW_TIMEOUT_MS = 18_500L
-    private const val POLL_INTERVAL_MS = 180L
-    private const val SUBFRAME_GRACE_MS = 250L
+    private const val POLL_INTERVAL_MS = 100L
+    private const val SUBFRAME_GRACE_MS = 150L
     private const val PREFETCH_TTL_MS = 20_000L
+    private const val HTML_CACHE_TTL_MS = 60_000L
+    private const val HTML_CACHE_MAX_ENTRIES = 8
     private const val MAX_REDIRECTS = 8
     private const val MAX_FETCH_BYTES = 15 * 1024 * 1024
+    private const val MAX_BINARY_FETCH_BYTES = 50L * 1024 * 1024
+    private const val HEAD_SNIFF_BYTES = 8 * 1024
 
     private const val MOBILE_CHROME_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -111,6 +140,12 @@ object HtmlUrlFetcher {
     }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val inFlightJobs = ConcurrentHashMap<String, InFlightJob>()
+    private val htmlCacheLock = Any()
+    private val htmlResultCache = object : LinkedHashMap<String, CachedHtmlEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedHtmlEntry>?): Boolean {
+            return size > HTML_CACHE_MAX_ENTRIES
+        }
+    }
 
     private val AI_DYNAMIC_HOSTS = listOf(
         "gemini.google.com",
@@ -166,13 +201,23 @@ object HtmlUrlFetcher {
     )
 
     private val BLOCKED_BINARY_MIMES = setOf(
-        "application/pdf",
         "application/zip",
         "application/gzip",
         "application/x-rar-compressed",
         "application/x-7z-compressed",
         "application/vnd.android.package-archive",
-        "application/octet-stream"
+        "application/x-msdownload",
+        "application/vnd.ms-excel",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    )
+
+    private val BLOCKED_BINARY_EXTENSIONS = listOf(
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".avif",
+        ".zip", ".rar", ".7z", ".gz", ".tar", ".apk", ".exe", ".dmg",
+        ".mp4", ".mkv", ".mov", ".webm", ".mp3", ".wav", ".flac", ".ogg", ".m4a",
+        ".xls", ".xlsx", ".ppt", ".pptx"
     )
 
     private val BLOCKED_TELEMETRY_HOSTS = listOf(
@@ -202,6 +247,36 @@ object HtmlUrlFetcher {
         ".mp4", ".webm", ".mp3", ".wav", ".ogg", ".m4a"
     )
 
+    private fun getCachedHtmlResult(url: String): FetchResult? {
+        synchronized(htmlCacheLock) {
+            val entry = htmlResultCache[url] ?: return null
+            if (System.currentTimeMillis() - entry.cachedAtMs >= HTML_CACHE_TTL_MS) {
+                htmlResultCache.remove(url)
+                return null
+            }
+            return entry.result
+        }
+    }
+
+    private fun putCachedHtmlResult(url: String, result: FetchResult) {
+        if (result.kind != "html" || result.html.isBlank()) return
+        synchronized(htmlCacheLock) {
+            htmlResultCache[url] = CachedHtmlEntry(result, System.currentTimeMillis())
+        }
+    }
+
+    private fun ensureHtmlMetrics(res: FetchResult): FetchResult {
+        if (res.kind != "html") return res
+        if (!res.sha256.isNullOrBlank() && res.byteLength > 0L) return res
+        val bytes = res.html.toByteArray(Charsets.UTF_8)
+        val sha = MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        return res.copy(
+            byteLength = bytes.size.toLong(),
+            sha256 = sha
+        )
+    }
+
     /**
      * Speculatively starts fetching a shared URL immediately when Android delivers the Intent,
      * overlapping network & WebView hydration with Capacitor/React startup.
@@ -213,6 +288,7 @@ object HtmlUrlFetcher {
     ) {
         val cleanUrl = rawUrl.trim()
         if (!isValidHttpUrl(cleanUrl)) return
+        if (getCachedHtmlResult(cleanUrl) != null) return
 
         val existing = inFlightJobs[cleanUrl]
         if (existing != null) {
@@ -264,6 +340,12 @@ object HtmlUrlFetcher {
         val safeAppContext = appContext.applicationContext
         val activityRef = activity?.let(::WeakReference)
 
+        // 0ms hit from 60s TTL in-memory HTML LRU cache
+        getCachedHtmlResult(cleanUrl)?.let { cachedHtml ->
+            onSuccess(cachedHtml)
+            return
+        }
+
         // Attach to an in-flight or freshly completed speculative pre-fetch if present
         repeat(2) {
             val existing = inFlightJobs[cleanUrl]
@@ -276,6 +358,7 @@ object HtmlUrlFetcher {
                             val res = existing.result
                             if (res != null && (System.currentTimeMillis() - existing.completedAtMs) < PREFETCH_TTL_MS) {
                                 cachedResult = res
+                                existing.result = null
                                 existing.ttlCleanup?.let { mainHandler.removeCallbacks(it) }
                                 existing.ttlCleanup = null
                             }
@@ -325,23 +408,63 @@ object HtmlUrlFetcher {
         return (scheme == "http" || scheme == "https") && !parsed.host.isNullOrBlank()
     }
 
-    private fun completeJobSuccess(job: InFlightJob, res: FetchResult) {
+    private fun deleteTempBinaryPath(path: String?) {
+        if (path.isNullOrBlank()) return
+        try {
+            File(path).delete()
+        } catch (_: Exception) {
+            // Ignore temp cleanup failure
+        }
+    }
+
+    private fun completeJobSuccess(job: InFlightJob, rawRes: FetchResult) {
+        val res = ensureHtmlMetrics(rawRes)
         val toNotify: List<Pair<(FetchResult) -> Unit, (String) -> Unit>>
         var keepForPrefetch = false
+        var discarded = false
         synchronized(job.lock) {
-            if (job.finished) return
-            job.finished = true
-            job.result = res
-            job.completedAtMs = System.currentTimeMillis()
-            toNotify = job.listeners.toList()
-            job.listeners.clear()
-            keepForPrefetch = toNotify.isEmpty() && !job.cancelled.get()
+            if (job.finished || job.cancelled.get()) {
+                discarded = true
+                toNotify = emptyList()
+            } else {
+                job.finished = true
+                job.completedAtMs = System.currentTimeMillis()
+                toNotify = job.listeners.toList()
+                job.listeners.clear()
+                keepForPrefetch = toNotify.isEmpty() && !job.cancelled.get()
+                if (keepForPrefetch) {
+                    job.result = res
+                }
+            }
+        }
+
+        if (discarded) {
+            if (res.kind != "html") {
+                deleteTempBinaryPath(res.nativeAbsPath)
+            }
+            return
+        }
+
+        if (res.kind == "html") {
+            putCachedHtmlResult(job.url, res)
         }
 
         if (keepForPrefetch) {
-            val cleanup = Runnable { inFlightJobs.remove(job.url, job) }
+            val cleanup = Runnable {
+                var toDelete: String? = null
+                synchronized(job.lock) {
+                    val unclaimed = job.result
+                    if (unclaimed != null && unclaimed.kind != "html" && !unclaimed.nativeAbsPath.isNullOrBlank()) {
+                        toDelete = unclaimed.nativeAbsPath
+                        job.result = null
+                    }
+                    job.ttlCleanup = null
+                }
+                inFlightJobs.remove(job.url, job)
+                deleteTempBinaryPath(toDelete)
+            }
             synchronized(job.lock) {
-                if (inFlightJobs[job.url] === job) {
+                if (inFlightJobs[job.url] === job && job.result != null && !job.cancelled.get()) {
                     job.ttlCleanup = cleanup
                     mainHandler.postDelayed(cleanup, PREFETCH_TTL_MS)
                 }
@@ -386,13 +509,36 @@ object HtmlUrlFetcher {
 
     private fun cancelJob(job: InFlightJob, reason: String) {
         job.cancelled.set(true)
+        var unclaimedBinaryPath: String? = null
+        val toNotify: List<Pair<(FetchResult) -> Unit, (String) -> Unit>>
         synchronized(job.lock) {
             job.ttlCleanup?.let { mainHandler.removeCallbacks(it) }
             job.ttlCleanup = null
+            val res = job.result
+            if (res != null && res.kind != "html" && !res.nativeAbsPath.isNullOrBlank()) {
+                unclaimedBinaryPath = res.nativeAbsPath
+            }
             job.result = null
+            if (!job.finished) {
+                job.finished = true
+                job.error = reason
+                toNotify = job.listeners.toList()
+                job.listeners.clear()
+            } else {
+                toNotify = emptyList()
+            }
         }
         inFlightJobs.remove(job.url, job)
-        completeJobError(job, reason)
+        deleteTempBinaryPath(unclaimedBinaryPath)
+        runCancelHooks(job)
+
+        for ((_, onError) in toNotify) {
+            try {
+                onError(reason)
+            } catch (e: Exception) {
+                Log.w(TAG, "Error callback error: ${e.message}")
+            }
+        }
     }
 
     /**
@@ -431,7 +577,8 @@ object HtmlUrlFetcher {
     ) {
         val cleanUrl = job.url
         val initialHost = Uri.parse(cleanUrl).host?.lowercase() ?: ""
-        val isAiInitial = isAiOrDynamicHost(initialHost)
+        val isDirectDoc = isDirectDocumentUrl(cleanUrl)
+        val isAiInitial = !isDirectDoc && isAiOrDynamicHost(initialHost)
 
         val httpFallbackRef = AtomicReference<HttpResponseData?>(null)
         val embeddedFallbackRef = AtomicReference<String?>(null)
@@ -450,8 +597,8 @@ object HtmlUrlFetcher {
             return
         }
 
-        // For AI dynamic hosts (g.co, gemini.google.com, claude.ai, etc.), race Stage 2 WebView
-        // immediately at t=0ms in parallel with Stage 1 HTTP + AF_initDataCallback extraction.
+        // For AI dynamic hosts (g.co, gemini.google.com, claude.ai, etc.) — unless URL is a direct
+        // .pdf/.doc/.docx file — race Stage 2 WebView immediately at t=0ms in parallel with Stage 1 HTTP.
         if (isAiInitial) {
             extractViaOffscreenWebView(
                 job = job,
@@ -468,14 +615,19 @@ object HtmlUrlFetcher {
             try {
                 if (!isJobActive(job)) return@execute
 
+                var blockedError: String? = null
                 val httpResp = try {
                     fetchViaHttpWithFallback(
+                        appContext = appContext,
                         url = cleanUrl,
-                        useWebViewCookies = isAiInitial,
+                        useWebViewCookies = isAiInitial || isDirectDoc,
                         referer = null,
                         activeConnRef = activeConnRef,
                         shouldAbort = { !isJobActive(job) }
                     )
+                } catch (e: BlockedMediaException) {
+                    blockedError = e.message ?: "该链接指向不支持的文件类型，无法导入"
+                    null
                 } catch (e: Exception) {
                     Log.w(TAG, "HTTP stage failed for $cleanUrl: ${e.message}")
                     null
@@ -485,11 +637,37 @@ object HtmlUrlFetcher {
 
                 if (!isJobActive(job)) return@execute
 
+                if (blockedError != null) {
+                    completeJobError(job, blockedError!!)
+                    return@execute
+                }
+
                 if (httpResp != null && httpResp.statusCode in 200..299) {
+                    // Direct PDF / DOC / DOCX streamed to native inbox
+                    if (httpResp.binaryKind != null) {
+                        completeJobSuccess(
+                            job,
+                            FetchResult(
+                                kind = httpResp.binaryKind,
+                                html = "",
+                                title = stripExtension(httpResp.fileName),
+                                fileName = httpResp.fileName,
+                                mimeType = httpResp.contentType,
+                                finalUrl = httpResp.finalUrl,
+                                sourceKind = "http-binary",
+                                nativeAbsPath = httpResp.nativeAbsPath,
+                                nativeRelPath = httpResp.nativeRelPath,
+                                byteLength = httpResp.byteLength,
+                                sha256 = httpResp.sha256
+                            )
+                        )
+                        return@execute
+                    }
+
                     val mime = httpResp.contentType.substringBefore(';').trim().lowercase()
                     val isSvg = mime == "image/svg+xml" || httpResp.finalUrl.lowercase().substringBefore('?').endsWith(".svg")
                     if (!isSvg && (mime.startsWith("image/") || BLOCKED_BINARY_MIME_PREFIXES.any { mime.startsWith(it) } || mime in BLOCKED_BINARY_MIMES)) {
-                        completeJobError(job, "该链接指向非 HTML 文件（$mime），无法作为网页导入")
+                        completeJobError(job, "该链接指向非 HTML/文档文件（$mime），无法导入")
                         return@execute
                     }
 
@@ -503,8 +681,10 @@ object HtmlUrlFetcher {
                         completeJobSuccess(
                             job,
                             FetchResult(
+                                kind = "html",
                                 html = prepared,
                                 title = extractHtmlTitle(prepared),
+                                mimeType = mime.ifBlank { "text/html" },
                                 finalUrl = httpResp.finalUrl,
                                 sourceKind = "http-static"
                             )
@@ -530,8 +710,10 @@ object HtmlUrlFetcher {
                         completeJobSuccess(
                             job,
                             FetchResult(
+                                kind = "html",
                                 html = embeddedFallback,
                                 title = extractHtmlTitle(embeddedFallback),
+                                mimeType = "text/html",
                                 finalUrl = startUrl,
                                 sourceKind = "embedded-json-fast"
                             )
@@ -559,6 +741,7 @@ object HtmlUrlFetcher {
     }
 
     private fun fetchViaHttpWithFallback(
+        appContext: Context,
         url: String,
         useWebViewCookies: Boolean,
         referer: String?,
@@ -566,11 +749,13 @@ object HtmlUrlFetcher {
         shouldAbort: () -> Boolean = { false }
     ): HttpResponseData {
         return try {
-            fetchViaHttp(url, useWebViewCookies, referer, activeConnRef, shouldAbort)
+            fetchViaHttp(appContext, url, useWebViewCookies, referer, activeConnRef, shouldAbort)
+        } catch (e: BlockedMediaException) {
+            throw e
         } catch (e: Exception) {
             if (!shouldAbort() && url.startsWith("http://", ignoreCase = true)) {
                 val upgraded = "https://" + url.substring(7)
-                fetchViaHttp(upgraded, useWebViewCookies, referer, activeConnRef, shouldAbort)
+                fetchViaHttp(appContext, upgraded, useWebViewCookies, referer, activeConnRef, shouldAbort)
             } else {
                 throw e
             }
@@ -578,6 +763,7 @@ object HtmlUrlFetcher {
     }
 
     private fun fetchViaHttp(
+        appContext: Context,
         startUrl: String,
         useWebViewCookies: Boolean,
         referer: String?,
@@ -606,9 +792,10 @@ object HtmlUrlFetcher {
                 readTimeout = HTTP_READ_TIMEOUT_MS
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", MOBILE_CHROME_UA)
-                setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,*/*;q=0.8")
                 setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
                 setRequestProperty("Accept-Encoding", "gzip, deflate")
+                setRequestProperty("Connection", "keep-alive")
                 if (!hopCookie.isNullOrBlank()) {
                     setRequestProperty("Cookie", hopCookie)
                 }
@@ -638,7 +825,21 @@ object HtmlUrlFetcher {
                     throw Exception("服务器返回状态码 $code")
                 }
 
-                val contentType = conn.contentType ?: "text/html; charset=utf-8"
+                val rawContentType = conn.contentType ?: ""
+                val mime = rawContentType.substringBefore(';').trim().lowercase()
+                val contentDisposition = conn.getHeaderField("Content-Disposition")
+                val headerFileName = parseFileNameFromContentDisposition(contentDisposition)
+                    ?: extractFileNameFromUrl(currentUrl)
+
+                val isSvg = mime == "image/svg+xml" || currentUrl.lowercase().substringBefore('?').endsWith(".svg")
+                if (!isSvg && mime.isNotBlank() && mime != "application/octet-stream" &&
+                    (mime.startsWith("image/") ||
+                        BLOCKED_BINARY_MIME_PREFIXES.any { mime.startsWith(it) } ||
+                        mime in BLOCKED_BINARY_MIMES)
+                ) {
+                    throw BlockedMediaException("该链接指向非 HTML/文档文件（$mime），无法导入")
+                }
+
                 val rawStream: InputStream = conn.inputStream
                 val decodedStream: InputStream = when (conn.contentEncoding?.lowercase()?.trim()) {
                     "gzip" -> GZIPInputStream(rawStream)
@@ -646,15 +847,109 @@ object HtmlUrlFetcher {
                     else -> rawStream
                 }
 
-                val bytes = decodedStream.use { readLimitedBytes(it, MAX_FETCH_BYTES, shouldAbort) }
-                val body = decodeHttpBytes(bytes, contentType)
+                return decodedStream.use { stream ->
+                    val headOut = ByteArrayOutputStream(HEAD_SNIFF_BYTES)
+                    val readBuf = ByteArray(16 * 1024)
+                    var eofReached = false
+                    while (headOut.size() < HEAD_SNIFF_BYTES) {
+                        if (shouldAbort()) throw Exception("已取消链接导入")
+                        val want = minOf(readBuf.size, HEAD_SNIFF_BYTES - headOut.size())
+                        val n = stream.read(readBuf, 0, want)
+                        if (n <= 0) {
+                            eofReached = true
+                            break
+                        }
+                        headOut.write(readBuf, 0, n)
+                    }
+                    val headBytes = headOut.toByteArray()
 
-                return HttpResponseData(
-                    finalUrl = currentUrl,
-                    statusCode = code,
-                    contentType = contentType,
-                    body = body
-                )
+                    val detectedKind = detectHttpDocumentKind(headBytes, mime, headerFileName, currentUrl)
+                        ?: throw BlockedMediaException(
+                            "该链接指向不支持的二进制文件（${mime.ifBlank { headerFileName ?: "binary" }}），无法导入"
+                        )
+
+                    if (detectedKind == "pdf" || detectedKind == "doc" || detectedKind == "docx") {
+                        val captureId = UUID.randomUUID().toString()
+                        val vault = HtmlFileVault.getInstance(appContext)
+                        val targetFile = vault.createInboxBinaryFile(captureId)
+                        val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        var totalBytes = 0L
+
+                        try {
+                            FileOutputStream(tmpFile).use { out ->
+                                if (headBytes.isNotEmpty()) {
+                                    out.write(headBytes)
+                                    digest.update(headBytes)
+                                    totalBytes += headBytes.size
+                                }
+                                if (!eofReached) {
+                                    while (true) {
+                                        if (shouldAbort()) throw Exception("已取消链接导入")
+                                        val n = stream.read(readBuf)
+                                        if (n <= 0) break
+                                        totalBytes += n
+                                        if (totalBytes > MAX_BINARY_FETCH_BYTES) {
+                                            throw BlockedMediaException("文档体积超过 50 MB 上限")
+                                        }
+                                        digest.update(readBuf, 0, n)
+                                        out.write(readBuf, 0, n)
+                                    }
+                                }
+                            }
+                            if (!tmpFile.renameTo(targetFile)) {
+                                tmpFile.copyTo(targetFile, overwrite = true)
+                                tmpFile.delete()
+                            }
+                        } catch (e: Exception) {
+                            tmpFile.delete()
+                            targetFile.delete()
+                            throw e
+                        }
+
+                        val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
+                        val resolvedMime = resolveDocumentMime(detectedKind, mime)
+                        val resolvedName = ensureDocumentFileName(headerFileName, detectedKind)
+
+                        HttpResponseData(
+                            finalUrl = currentUrl,
+                            statusCode = code,
+                            contentType = resolvedMime,
+                            binaryKind = detectedKind,
+                            fileName = resolvedName,
+                            nativeAbsPath = targetFile.absolutePath,
+                            nativeRelPath = "inbox/${targetFile.name}",
+                            byteLength = totalBytes,
+                            sha256 = shaHex
+                        )
+                    } else {
+                        val bodyOut = ByteArrayOutputStream(maxOf(headBytes.size, 16 * 1024))
+                        if (headBytes.isNotEmpty()) {
+                            bodyOut.write(headBytes)
+                        }
+                        var total = headBytes.size
+                        if (!eofReached) {
+                            while (true) {
+                                if (shouldAbort()) throw Exception("已取消链接导入")
+                                val n = stream.read(readBuf)
+                                if (n <= 0) break
+                                total += n
+                                if (total > MAX_FETCH_BYTES) {
+                                    throw Exception("网页内容超过 15 MB 上限")
+                                }
+                                bodyOut.write(readBuf, 0, n)
+                            }
+                        }
+                        val effectiveCt = rawContentType.ifBlank { "text/html; charset=utf-8" }
+                        val body = decodeHttpBytes(bodyOut.toByteArray(), effectiveCt)
+                        HttpResponseData(
+                            finalUrl = currentUrl,
+                            statusCode = code,
+                            contentType = effectiveCt,
+                            body = body
+                        )
+                    }
+                }
             } finally {
                 activeConnRef?.compareAndSet(conn, null)
                 conn.disconnect()
@@ -664,25 +959,127 @@ object HtmlUrlFetcher {
         throw Exception("链接重定向次数过多")
     }
 
-    private fun readLimitedBytes(
-        input: InputStream,
-        limit: Int,
-        shouldAbort: () -> Boolean
-    ): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(16 * 1024)
-        var total = 0
-        while (true) {
-            if (shouldAbort()) throw Exception("已取消链接导入")
-            val n = input.read(buf)
-            if (n <= 0) break
-            total += n
-            if (total > limit) {
-                throw Exception("网页内容超过 15 MB 上限")
-            }
-            out.write(buf, 0, n)
+    private fun detectHttpDocumentKind(
+        headBytes: ByteArray,
+        mime: String,
+        fileName: String?,
+        url: String
+    ): String? {
+        val normMime = mime.substringBefore(';').trim().lowercase()
+        val normName = (fileName ?: extractFileNameFromUrl(url) ?: "")
+            .lowercase()
+            .trim()
+            .replace(Regex("\\.\\d+$"), "")
+
+        // Explicit HTML/SVG text responses: only override if magic bytes actually prove PDF/OLE2/DOCX/RTF
+        val l1Kind = HtmlFileVault.detectFormatByL1(
+            head = headBytes,
+            mimeType = normMime.ifBlank { null },
+            fileName = normName.ifBlank { null }
+        )
+
+        if (l1Kind == null) {
+            return null
         }
-        return out.toByteArray()
+
+        if (l1Kind == "pdf" || l1Kind == "docx") {
+            return l1Kind
+        }
+
+        if (l1Kind == "doc") {
+            // If server explicitly declared text/html and body looks like HTML, don't misclassify a .doc viewer page
+            if ((normMime == "text/html" || normMime == "application/xhtml+xml") &&
+                !looksLikeBinaryOleOrRtf(headBytes)
+            ) {
+                return "html"
+            }
+            return "doc"
+        }
+
+        // l1Kind == "html" (non-binary text)
+        if (normMime == "application/octet-stream" && BLOCKED_BINARY_EXTENSIONS.any { normName.endsWith(it) }) {
+            return null
+        }
+
+        return "html"
+    }
+
+    private fun looksLikeBinaryOleOrRtf(head: ByteArray): Boolean {
+        if (head.size >= 8 &&
+            head[0] == 0xD0.toByte() && head[1] == 0xCF.toByte() &&
+            head[2] == 0x11.toByte() && head[3] == 0xE0.toByte() &&
+            head[4] == 0xA1.toByte() && head[5] == 0xB1.toByte() &&
+            head[6] == 0x1A.toByte() && head[7] == 0xE1.toByte()
+        ) {
+            return true
+        }
+        val ascii = String(head, 0, minOf(head.size, 32), Charsets.US_ASCII).trimStart()
+        return ascii.startsWith("{\\rtf")
+    }
+
+    private fun isDirectDocumentUrl(url: String): Boolean {
+        val path = try {
+            Uri.parse(url).path?.lowercase() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        return path.endsWith(".pdf") || path.endsWith(".doc") || path.endsWith(".docx")
+    }
+
+    private fun isDocumentExtension(name: String?): Boolean {
+        if (name.isNullOrBlank()) return false
+        val low = name.lowercase().trim().replace(Regex("\\.\\d+$"), "")
+        return low.endsWith(".pdf") || low.endsWith(".doc") || low.endsWith(".docx")
+    }
+
+    private fun parseFileNameFromContentDisposition(header: String?): String? {
+        if (header.isNullOrBlank()) return null
+        val starMatch = Regex("filename\\*\\s*=\\s*(?:[a-zA-Z0-9_-]*'[^']*')?([^;\\r\\n]+)", RegexOption.IGNORE_CASE)
+            .find(header)
+        if (starMatch != null) {
+            val raw = starMatch.groupValues[1].trim().trim('"', '\'')
+            val decoded = try { Uri.decode(raw) } catch (_: Exception) { raw }
+            if (decoded.isNotBlank()) return decoded
+        }
+        val plainMatch = Regex("filename\\s*=\\s*\"([^\"]+)\"|filename\\s*=\\s*([^;\\r\\n]+)", RegexOption.IGNORE_CASE)
+            .find(header)
+        if (plainMatch != null) {
+            val raw = (plainMatch.groupValues[1].ifBlank { plainMatch.groupValues[2] }).trim().trim('"', '\'')
+            val decoded = try { Uri.decode(raw) } catch (_: Exception) { raw }
+            if (decoded.isNotBlank()) return decoded
+        }
+        return null
+    }
+
+    private fun extractFileNameFromUrl(url: String): String? {
+        return try {
+            val seg = Uri.parse(url).lastPathSegment?.let { Uri.decode(it) }?.trim()
+            seg?.takeIf { it.isNotBlank() && it.contains('.') }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveDocumentMime(kind: String, rawMime: String): String {
+        val low = rawMime.substringBefore(';').trim().lowercase()
+        return when (kind) {
+            "pdf" -> "application/pdf"
+            "doc" -> if (low == "application/rtf" || low == "text/rtf") low else "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            else -> low.ifBlank { "text/html" }
+        }
+    }
+
+    private fun ensureDocumentFileName(rawName: String?, kind: String): String {
+        val ext = ".$kind"
+        val cleaned = rawName?.trim()?.takeIf { it.isNotBlank() } ?: return "document$ext"
+        return if (cleaned.lowercase().endsWith(ext)) cleaned else "$cleaned$ext"
+    }
+
+    private fun stripExtension(fileName: String?): String? {
+        val clean = fileName?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val dot = clean.lastIndexOf('.')
+        return if (dot > 0) clean.substring(0, dot) else clean
     }
 
     private fun decodeHttpBytes(bytes: ByteArray, contentType: String): String {
@@ -1400,6 +1797,7 @@ object HtmlUrlFetcher {
                 webView = null
                 try {
                     wv.stopLoading()
+                    wv.setDownloadListener(null)
                     wv.webViewClient = WebViewClient()
                     attachedParent?.removeView(wv)
                     attachedParent = null
@@ -1412,7 +1810,13 @@ object HtmlUrlFetcher {
             fun finishBranchSuccess(result: FetchResult) {
                 if (!localFinished.compareAndSet(false, true)) return
                 mainHandler.post { cleanupOnUi() }
-                completeJobSuccess(job, result)
+                if (Looper.myLooper() == Looper.getMainLooper() && result.kind == "html" && result.sha256.isNullOrBlank()) {
+                    netExecutor.execute {
+                        completeJobSuccess(job, ensureHtmlMetrics(result))
+                    }
+                } else {
+                    completeJobSuccess(job, result)
+                }
             }
 
             fun finishBranchError(message: String) {
@@ -1453,11 +1857,30 @@ object HtmlUrlFetcher {
                         if (!attemptedIframeUrls.add(iframeCandidate)) continue
                         try {
                             val sub = fetchViaHttpWithFallback(
+                                appContext = appContext,
                                 url = iframeCandidate,
                                 useWebViewCookies = true,
                                 referer = referer,
                                 shouldAbort = { localFinished.get() || !isJobActive(job) }
                             )
+                            if (sub.binaryKind != null) {
+                                finishBranchSuccess(
+                                    FetchResult(
+                                        kind = sub.binaryKind,
+                                        html = "",
+                                        title = stripExtension(sub.fileName),
+                                        fileName = sub.fileName,
+                                        mimeType = sub.contentType,
+                                        finalUrl = sub.finalUrl,
+                                        sourceKind = "http-binary",
+                                        nativeAbsPath = sub.nativeAbsPath,
+                                        nativeRelPath = sub.nativeRelPath,
+                                        byteLength = sub.byteLength,
+                                        sha256 = sub.sha256
+                                    )
+                                )
+                                return@execute
+                            }
                             if (isSubstantialArtifactHtml(sub.body)) {
                                 finishBranchSuccess(
                                     FetchResult(
@@ -1736,11 +2159,30 @@ object HtmlUrlFetcher {
                                                 if (localFinished.get() || !isJobActive(job)) return@execute
                                                 try {
                                                     val sub = fetchViaHttpWithFallback(
+                                                        appContext = appContext,
                                                         url = iframeUrl,
                                                         useWebViewCookies = true,
                                                         referer = finalUrl,
                                                         shouldAbort = { localFinished.get() || !isJobActive(job) }
                                                     )
+                                                    if (sub.binaryKind != null) {
+                                                        finishBranchSuccess(
+                                                            FetchResult(
+                                                                kind = sub.binaryKind,
+                                                                html = "",
+                                                                title = stripExtension(sub.fileName),
+                                                                fileName = sub.fileName,
+                                                                mimeType = sub.contentType,
+                                                                finalUrl = sub.finalUrl,
+                                                                sourceKind = "http-binary",
+                                                                nativeAbsPath = sub.nativeAbsPath,
+                                                                nativeRelPath = sub.nativeRelPath,
+                                                                byteLength = sub.byteLength,
+                                                                sha256 = sub.sha256
+                                                            )
+                                                        )
+                                                        return@execute
+                                                    }
                                                     if (isSubstantialArtifactHtml(sub.body)) {
                                                         finishBranchSuccess(
                                                             FetchResult(
@@ -1821,6 +2263,71 @@ object HtmlUrlFetcher {
                     if (pollStarted || localFinished.get() || !isJobActive(job)) return
                     pollStarted = true
                     mainHandler.postDelayed(probeTask, delayMs)
+                }
+
+                wv.setDownloadListener { downloadUrl, _, contentDisposition, mimetype, _ ->
+                    if (localFinished.get() || !isJobActive(job) || downloadUrl.isNullOrBlank()) {
+                        return@setDownloadListener
+                    }
+                    val scheme = try { Uri.parse(downloadUrl).scheme?.lowercase() } catch (_: Exception) { null }
+                    if (scheme != "http" && scheme != "https") return@setDownloadListener
+
+                    val dispName = parseFileNameFromContentDisposition(contentDisposition)
+                        ?: extractFileNameFromUrl(downloadUrl)
+                    val mimeLow = mimetype?.substringBefore(';')?.trim()?.lowercase() ?: ""
+                    val looksLikeDoc = mimeLow == "application/pdf" ||
+                        mimeLow == "application/msword" ||
+                        mimeLow == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+                        mimeLow == "application/octet-stream" ||
+                        mimeLow.isBlank() ||
+                        isDocumentExtension(dispName) ||
+                        isDirectDocumentUrl(downloadUrl)
+                    if (!looksLikeDoc) return@setDownloadListener
+
+                    val referer = currentLoadedUrl.get()
+                    val dlConnRef = AtomicReference<HttpURLConnection?>(null)
+                    if (!registerCancelHookIfActive(job) {
+                            try { dlConnRef.getAndSet(null)?.disconnect() } catch (_: Exception) {}
+                        }
+                    ) {
+                        return@setDownloadListener
+                    }
+                    netExecutor.execute {
+                        if (localFinished.get() || !isJobActive(job)) return@execute
+                        try {
+                            val dlResp = fetchViaHttpWithFallback(
+                                appContext = appContext,
+                                url = downloadUrl,
+                                useWebViewCookies = true,
+                                referer = referer,
+                                activeConnRef = dlConnRef,
+                                shouldAbort = { localFinished.get() || !isJobActive(job) }
+                            )
+                            if (dlResp.binaryKind != null) {
+                                finishBranchSuccess(
+                                    FetchResult(
+                                        kind = dlResp.binaryKind,
+                                        html = "",
+                                        title = stripExtension(dlResp.fileName),
+                                        fileName = dlResp.fileName,
+                                        mimeType = dlResp.contentType,
+                                        finalUrl = dlResp.finalUrl,
+                                        sourceKind = "http-binary",
+                                        nativeAbsPath = dlResp.nativeAbsPath,
+                                        nativeRelPath = dlResp.nativeRelPath,
+                                        byteLength = dlResp.byteLength,
+                                        sha256 = dlResp.sha256
+                                    )
+                                )
+                            }
+                        } catch (e: BlockedMediaException) {
+                            finishBranchError(e.message ?: "该链接指向不支持的文件类型，无法导入")
+                        } catch (e: Exception) {
+                            Log.w(TAG, "WebView download listener fetch failed ($downloadUrl): ${e.message}")
+                        } finally {
+                            dlConnRef.set(null)
+                        }
+                    }
                 }
 
                 wv.webViewClient = object : WebViewClient() {

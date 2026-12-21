@@ -3,6 +3,7 @@ export type ColorMode = 'light' | 'dark';
 export type ViewportMode = 'mobile' | 'desktop';
 export type SecurityMode = 'compatible' | 'strict-offline';
 export type HomePrimaryView = 'docs' | 'folders';
+export type DocumentFormat = 'html' | 'pdf' | 'doc' | 'docx';
 export type BindingLevel = 'L1' | 'L2' | 'L3';
 export type SourceKind = 'ai' | 'im' | 'browser' | 'files' | 'custom' | 'manual';
 export type SniffVerdict = 'ok' | 'url' | 'non-html' | 'too-large' | 'read-error';
@@ -37,6 +38,9 @@ export interface HtmlDocument {
   id: string;
   title: string;
   fileName: string;
+  format?: DocumentFormat; // defaults to 'html' for legacy records
+  mimeType?: string;
+  pageCount?: number; // cached page count for PDF documents
   categoryId: string; // 'inbox' is the built-in uncategorized bucket
   sourceAppId: string; // canonical id from aiRegistry (e.g. 'deepseek', 'chatgpt', 'unknown')
   sourceAppName: string;
@@ -66,6 +70,9 @@ export interface HtmlDocument {
 export interface HtmlContentRecord {
   docId: string;
   rawHtml?: string; // stored in IDB on Web/PWA; omitted on Android (source of truth is native vault)
+  rawBinary?: ArrayBuffer; // PDF / DOC / DOCX binary cached in IDB on Web/PWA (omitted on Android)
+  rawBase64?: string; // JSON backup transport for binary documents
+  renderedHtml?: string; // cached converted HTML for DOC / DOCX for instant reopening
   searchText: string;
 }
 
@@ -120,6 +127,7 @@ export interface NativeIncomingEnvelope {
   extraText?: string;
   extraHtmlText?: string;
   sharedUrl?: string;
+  detectedFormat?: DocumentFormat;
   sniffVerdict: SniffVerdict;
 }
 
@@ -129,6 +137,8 @@ export interface IncomingHtmlPayload {
   action: NativeIncomingEnvelope['action'];
   rawBytes?: Uint8Array;
   rawText?: string;
+  contentHashHint?: string;
+  detectedFormat?: DocumentFormat;
   nativeAbsPath?: string;
   nativeRelPath?: string;
   byteLength?: number;
@@ -226,8 +236,10 @@ export interface AppState {
   bindings: AiConversationBinding[];
   settings: AppSettings;
   activeDocId: string | null;
+  activeDocFormat: DocumentFormat | null;
   activeDocHtml: string | null;
   activeDocNormalizedHtml: string | null;
+  activeDocBytes: Uint8Array | null;
   activeDocLoading: boolean;
   searchQuery: string;
   selectedCategoryId: string | null; // null = all
@@ -296,6 +308,7 @@ export interface AppActions {
   batchMoveDocuments: (docIds: string[], categoryId: string) => Promise<void>;
   batchDeleteDocuments: (docIds: string[]) => Promise<void>;
   exportDocumentHtml: (docId: string) => Promise<void>;
+  openDocumentWithExternalApp: (docId: string) => Promise<void>;
 
   // Categories CRUD
   createCategory: (name: string, color: string, icon?: string, coverImage?: string) => Promise<Category>;

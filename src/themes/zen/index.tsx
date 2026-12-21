@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { INBOX_CATEGORY_ID } from '../../core/binding/aiRegistry';
+import { DOCUMENT_FILE_ACCEPT } from '../../core/doc';
 import type { HomePrimaryView, SchemeViewProps } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useHorizontalSwipe } from '../../shared/useHorizontalSwipe';
@@ -460,8 +461,8 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
               <div className="flex items-center gap-0.5">
                 <button
                   type="button"
-                  aria-label="导入 HTML"
-                  title="导入 HTML"
+                  aria-label="导入文档"
+                  title="导入文档"
                   onClick={() => actions.setSimulatorOpen(true)}
                   className="zp-ghost flex h-7 w-7 items-center justify-center rounded-md"
                   style={{ color: 'var(--zp-ink-secondary)' }}
@@ -531,7 +532,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
             ref={homeFileInputRef}
             type="file"
             multiple
-            accept=".html,.htm,.xhtml,.mhtml,.mht,.svg,text/html,text/plain"
+            accept={DOCUMENT_FILE_ACCEPT}
             className="hidden"
             onChange={(e) => {
               if (e.target.files?.length) {
@@ -574,7 +575,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                         </button>
                         <button
                           type="button"
-                          aria-label="导入 HTML"
+                          aria-label="导入文档"
                           onClick={() => actions.setSimulatorOpen(true)}
                           className="zp-ghost flex h-11 w-11 items-center justify-center rounded-xl"
                           style={{ color: 'var(--zp-ink-primary)' }}

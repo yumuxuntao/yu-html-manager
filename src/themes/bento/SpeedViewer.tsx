@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Code2,
   Download,
+  ExternalLink,
   Monitor,
   MoreHorizontal,
   Pencil,
@@ -14,8 +15,9 @@ import {
   X,
 } from 'lucide-react';
 import { getAppDescriptor } from '../../core/binding/aiRegistry';
+import { getDocumentFormat, getFormatMeta } from '../../core/doc';
 import type { AppController, ViewportMode } from '../../core/types';
-import { BACK_PRIORITY, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
+import { BACK_PRIORITY, PdfViewer, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
 import { AiBadge } from './components/AiBadge';
 import { CategoryPicker } from './components/CategoryPicker';
 import { findCategoryName, formatBytes } from './helpers';
@@ -59,6 +61,9 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
 
   const catName = findCategoryName(state.categories, doc.categoryId);
   const app = getAppDescriptor(doc.sourceAppId);
+  const docFormat = getDocumentFormat(doc);
+  const isHtml = docFormat === 'html';
+  const formatMeta = getFormatMeta(docFormat);
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,6 +105,14 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
           <div className="flex items-center gap-1.5">
             <AiBadge appId={doc.sourceAppId} size="xs" />
             <span className="truncate text-[13px] font-medium leading-tight">{doc.title}</span>
+            {!isHtml && (
+              <span
+                className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide"
+                style={{ backgroundColor: formatMeta.badgeBg, color: formatMeta.badgeColor }}
+              >
+                {formatMeta.label}
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -112,32 +125,47 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
           </button>
         </div>
 
-        <button
-          type="button"
-          aria-label="查看源码"
-          onClick={() => setSourceOpen(true)}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px]"
-          style={{ color: 'var(--bento-text-muted)' }}
-        >
-          <Code2 className="h-4 w-4" />
-        </button>
+        {isHtml ? (
+          <>
+            <button
+              type="button"
+              aria-label="查看源码"
+              onClick={() => setSourceOpen(true)}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px]"
+              style={{ color: 'var(--bento-text-muted)' }}
+            >
+              <Code2 className="h-4 w-4" />
+            </button>
 
-        <button
-          type="button"
-          aria-label={viewportMode === 'mobile' ? '切换桌面宽度' : '切换手机宽度'}
-          onClick={() => setViewportMode((v) => (v === 'mobile' ? 'desktop' : 'mobile'))}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px]"
-          style={{
-            color: viewportMode === 'desktop' ? 'var(--bento-text)' : 'var(--bento-text-muted)',
-            backgroundColor: viewportMode === 'desktop' ? 'var(--bento-surface-2)' : 'transparent',
-          }}
-        >
-          {viewportMode === 'mobile' ? (
-            <Smartphone className="h-4 w-4" />
-          ) : (
-            <Monitor className="h-4 w-4" />
-          )}
-        </button>
+            <button
+              type="button"
+              aria-label={viewportMode === 'mobile' ? '切换桌面宽度' : '切换手机宽度'}
+              onClick={() => setViewportMode((v) => (v === 'mobile' ? 'desktop' : 'mobile'))}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px]"
+              style={{
+                color: viewportMode === 'desktop' ? 'var(--bento-text)' : 'var(--bento-text-muted)',
+                backgroundColor: viewportMode === 'desktop' ? 'var(--bento-surface-2)' : 'transparent',
+              }}
+            >
+              {viewportMode === 'mobile' ? (
+                <Smartphone className="h-4 w-4" />
+              ) : (
+                <Monitor className="h-4 w-4" />
+              )}
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            aria-label="用其他应用打开"
+            title="用其他应用打开"
+            onClick={() => void actions.openDocumentWithExternalApp(doc.id)}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px]"
+            style={{ color: 'var(--bento-text-muted)' }}
+          >
+            <ExternalLink className="h-4 w-4" />
+          </button>
+        )}
 
         <button
           type="button"
@@ -150,9 +178,22 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
         </button>
       </header>
 
-      {/* Main sandboxed preview */}
+      {/* Main document preview */}
       <main className="relative min-h-0 flex-1 overflow-hidden">
-        {state.activeDocLoading || state.activeDocNormalizedHtml === null ? (
+        {docFormat === 'pdf' ? (
+          state.activeDocLoading || !state.activeDocBytes ? (
+            <div className="flex h-full items-center justify-center text-[12.5px]" style={{ color: 'var(--bento-text-muted)' }}>
+              正在加载文档...
+            </div>
+          ) : (
+            <PdfViewer
+              docKey={doc.id}
+              bytes={state.activeDocBytes}
+              title={doc.title}
+              onOpenWithExternalApp={() => void actions.openDocumentWithExternalApp(doc.id)}
+            />
+          )
+        ) : state.activeDocLoading || state.activeDocNormalizedHtml === null ? (
           <div className="flex h-full items-center justify-center text-[12.5px]" style={{ color: 'var(--bento-text-muted)' }}>
             正在加载页面...
           </div>
@@ -161,9 +202,11 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
             docKey={doc.id}
             html={state.activeDocNormalizedHtml}
             title={doc.title}
-            viewportMode={viewportMode}
+            viewportMode={isHtml ? viewportMode : 'mobile'}
             onSwitchCompatibleMode={
-              state.settings.securityMode === 'strict-offline' ? handleSwitchCompatible : undefined
+              isHtml && state.settings.securityMode === 'strict-offline'
+                ? handleSwitchCompatible
+                : undefined
             }
           />
         )}
@@ -188,7 +231,9 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
             >
               <ChevronDown className="h-3 w-3 shrink-0" />
               <span className="truncate">
-                来自 {app.name} · {formatBytes(doc.sizeBytes)} · {doc.encoding.toUpperCase()}
+                {isHtml
+                  ? `来自 ${app.name} · ${formatBytes(doc.sizeBytes)} · ${doc.encoding.toUpperCase()}`
+                  : `来自 ${app.name} · ${formatMeta.label}${docFormat === 'pdf' && doc.pageCount ? ` · ${doc.pageCount} 页` : ''} · ${formatBytes(doc.sizeBytes)}`}
               </span>
             </button>
             <div className="flex shrink-0 items-center gap-2.5">
@@ -206,7 +251,7 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
                 className="text-[11.5px]"
                 style={{ color: 'var(--bento-text-muted)' }}
               >
-                导出
+                导出文件
               </button>
             </div>
           </div>
@@ -277,12 +322,23 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
                 type="button"
                 onClick={() => {
                   setMenuOpen(false);
+                  void actions.openDocumentWithExternalApp(doc.id);
+                }}
+                className="flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium active:opacity-75"
+              >
+                <ExternalLink className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--bento-text-muted)' }} />
+                用其他应用打开
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
                   void actions.exportDocumentHtml(doc.id);
                 }}
                 className="flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium active:opacity-75"
               >
                 <Download className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--bento-text-muted)' }} />
-                导出 HTML
+                导出文件
               </button>
               <div className="my-1.5 border-t" style={{ borderColor: 'var(--bento-border)' }} />
               <button
@@ -403,7 +459,7 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
       )}
 
       <SourceDrawer
-        open={sourceOpen}
+        open={isHtml && sourceOpen}
         title={doc.title}
         fileName={doc.fileName}
         encoding={doc.encoding}

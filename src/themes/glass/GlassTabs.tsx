@@ -14,6 +14,7 @@ import {
   INBOX_CATEGORY_ID,
   getAppDescriptor,
 } from '../../core/binding/aiRegistry';
+import { getDocumentFormat, getFormatMeta } from '../../core/doc';
 import { sanitizeCoverImageUrl } from '../../core/html';
 import type { AppController, HtmlDocument } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
@@ -365,9 +366,9 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
           className="mt-6 flex flex-col items-center justify-center rounded-[12px] border border-dashed px-6 py-16 text-center"
           style={{ borderColor: 'var(--sg-border)', background: 'var(--sg-bg-subtle)' }}
         >
-          <p className="text-sm font-medium">没有匹配的 HTML 文档</p>
+          <p className="text-sm font-medium">没有匹配的文档</p>
           <p className="mt-1 max-w-xs text-xs" style={{ color: 'var(--sg-text-muted)' }}>
-            从其他应用点「分享链接」或「用其他应用打开」即可保存，也可点右上角「导入」。
+            支持 HTML、PDF 与 Word 文档，从其他应用分享打开或点右上角「导入」。
           </p>
           {hasFilter && (
             <button
@@ -389,6 +390,8 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
         <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
           {docs.map((doc) => {
             const app = getAppDescriptor(doc.sourceAppId);
+            const docFormat = getDocumentFormat(doc);
+            const formatMeta = docFormat !== 'html' ? getFormatMeta(docFormat) : null;
             const checked = selectedIds.has(doc.id);
             return (
               <article
@@ -450,11 +453,22 @@ export const GalleryTab: React.FC<GalleryTabProps> = ({
                     style={{ color: 'var(--sg-text-muted)' }}
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className="h-1.5 w-1.5 shrink-0 rounded-full"
-                        style={{ background: app.brandColor }}
-                      />
-                      <span className="truncate">{app.name}</span>
+                      {formatMeta ? (
+                        <span
+                          className="shrink-0 rounded px-1.5 py-[1px] text-[9.5px] font-semibold tracking-wide"
+                          style={{ backgroundColor: formatMeta.badgeBg, color: formatMeta.badgeColor }}
+                        >
+                          {formatMeta.label}
+                        </span>
+                      ) : (
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ background: app.brandColor }}
+                        />
+                      )}
+                      <span className="truncate">
+                        {docFormat === 'pdf' && doc.pageCount ? `${doc.pageCount} 页 · ${app.name}` : app.name}
+                      </span>
                     </span>
                     <span className="shrink-0 tabular-nums">{formatRelTime(doc.updatedAt)}</span>
                   </div>

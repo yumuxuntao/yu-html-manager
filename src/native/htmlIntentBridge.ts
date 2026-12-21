@@ -1,5 +1,21 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-import type { NativeIncomingEnvelope } from '../core/types';
+import { bytesToBase64, inferFormatFromNameOrMime } from '../core/doc';
+import type { DocumentFormat, NativeIncomingEnvelope } from '../core/types';
+
+export interface FetchUrlResult {
+  kind?: DocumentFormat;
+  html?: string;
+  rawBytes?: Uint8Array;
+  title?: string;
+  fileName?: string;
+  mimeType?: string;
+  finalUrl: string;
+  sourceKind?: string;
+  nativeAbsPath?: string;
+  nativeRelPath?: string;
+  byteLength?: number;
+  sha256?: string;
+}
 
 interface HtmlIntentBridgePluginContract {
   markReadyAndDrain(): Promise<{ items: NativeIncomingEnvelope[] }>;
@@ -8,21 +24,46 @@ interface HtmlIntentBridgePluginContract {
     docId: string;
     content: string;
   }): Promise<{ nativeAbsPath: string; nativeRelPath: string; byteLength: number }>;
+  saveVaultFileBase64(options: {
+    docId: string;
+    base64: string;
+  }): Promise<{ nativeAbsPath: string; nativeRelPath: string; byteLength: number }>;
+  promoteInboxToVault(options: {
+    inboxAbsPath: string;
+    docId: string;
+  }): Promise<{ nativeAbsPath: string; nativeRelPath: string; byteLength: number }>;
   deleteVaultFile(options: { path: string }): Promise<void>;
   setFallbackAliasEnabled(options: { enabled: boolean }): Promise<void>;
   shareHtmlFile(options: {
     nativeAbsPath?: string;
     title: string;
     fileName: string;
+    mimeType?: string;
     html?: string;
+    base64?: string;
+  }): Promise<void>;
+  openWithExternalApp(options: {
+    nativeAbsPath?: string;
+    title: string;
+    fileName: string;
+    mimeType?: string;
+    html?: string;
+    base64?: string;
   }): Promise<void>;
   openExternalUrl(options: { url: string }): Promise<void>;
   readClipboardText(): Promise<{ text: string }>;
   fetchHtmlFromUrl(options: { url: string }): Promise<{
-    html: string;
+    kind?: DocumentFormat;
+    html?: string;
     title?: string;
+    fileName?: string;
+    mimeType?: string;
     finalUrl: string;
     sourceKind?: string;
+    nativeAbsPath?: string;
+    nativeRelPath?: string;
+    byteLength?: number;
+    sha256?: string;
   }>;
   cancelUrlImport(): Promise<void>;
   setBackInterceptEnabled(options: { enabled: boolean }): Promise<void>;
@@ -52,9 +93,27 @@ function assertSafeExternalUrl(rawUrl: string): string {
   return parsed.toString();
 }
 
-function triggerBrowserDownload(fileName: string, html: string): void {
+function makeBlobPart(payload: string | Uint8Array): BlobPart {
+  return typeof payload === 'string' ? payload : new Uint8Array(payload);
+}
+
+function normalizeBlobMime(mimeType?: string, isBinary = false): string {
+  const base = mimeType?.split(';')[0]?.trim();
+  if (!base) {
+    return isBinary ? 'application/octet-stream' : 'text/html;charset=utf-8';
+  }
+  return base === 'text/html' ? 'text/html;charset=utf-8' : base;
+}
+
+function triggerBrowserDownload(
+  fileName: string,
+  payload: string | Uint8Array,
+  mimeType?: string
+): void {
   const safeName = fileName.trim() || 'document.html';
-  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const blob = new Blob([makeBlobPart(payload)], {
+    type: normalizeBlobMime(mimeType, typeof payload !== 'string'),
+  });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -66,9 +125,36 @@ function triggerBrowserDownload(fileName: string, html: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function extractFileNameFromDisposition(header?: string | null): string | undefined {
+  if (!header) return undefined;
+  const utf8Match = /filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)/i.exec(header);
+  if (utf8Match?.[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ''));
+      if (decoded) return decoded;
+    } catch {
+      // Ignore malformed percent-encoding
+    }
+  }
+  const plainMatch = /filename\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\r\n]+))/i.exec(header);
+  const raw = (plainMatch?.[1] || plainMatch?.[2] || plainMatch?.[3] || '').trim();
+  return raw || undefined;
+}
+
+function extractFileNameFromUrl(rawUrl: string): string | undefined {
+  try {
+    const parsed = new URL(rawUrl);
+    const seg = parsed.pathname.split('/').filter(Boolean).pop();
+    if (!seg) return undefined;
+    return decodeURIComponent(seg);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Unified native/web bridge for incoming Android intents, vault file I/O,
- * share forwarding, and safe external link opening.
+ * share forwarding, external app launching, and safe external link opening.
  *
  * Security rule: Capacitor.convertFileSrc(nativeAbsPath) is ONLY used with fetch()
  * to retrieve raw bytes/text into JS; never pass its URL directly into an iframe src.
@@ -131,6 +217,28 @@ export const htmlIntentBridge = {
     return response.text();
   },
 
+  async readVaultFileBytes(nativeAbsPath: string): Promise<Uint8Array> {
+    if (!isNativeAndroid()) {
+      throw new Error('readVaultFileBytes is only supported on native Android');
+    }
+    const url = Capacitor.convertFileSrc(nativeAbsPath);
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`Failed to read vault file (${response.status})`);
+    }
+    return new Uint8Array(await response.arrayBuffer());
+  },
+
+  async promoteInboxToVault(
+    inboxAbsPath: string,
+    docId: string
+  ): Promise<{ nativeAbsPath: string; nativeRelPath: string; byteLength: number }> {
+    if (!isNativeAndroid()) {
+      throw new Error('promoteInboxToVault is only supported on native Android');
+    }
+    return NativeBridge.promoteInboxToVault({ inboxAbsPath, docId });
+  },
+
   async saveVaultFileText(
     docId: string,
     content: string
@@ -143,6 +251,23 @@ export const htmlIntentBridge = {
       };
     }
     return NativeBridge.saveVaultFileText({ docId, content });
+  },
+
+  async saveVaultFileBase64(
+    docId: string,
+    bytes: Uint8Array
+  ): Promise<{ nativeAbsPath: string; nativeRelPath: string; byteLength: number }> {
+    if (!isNativeAndroid()) {
+      return {
+        nativeAbsPath: '',
+        nativeRelPath: '',
+        byteLength: bytes.byteLength,
+      };
+    }
+    return NativeBridge.saveVaultFileBase64({
+      docId,
+      base64: bytesToBase64(bytes),
+    });
   },
 
   async deleteVaultFile(path: string): Promise<void> {
@@ -159,23 +284,31 @@ export const htmlIntentBridge = {
     nativeAbsPath?: string;
     title: string;
     fileName: string;
+    mimeType?: string;
     html?: string;
+    bytes?: Uint8Array;
   }): Promise<void> {
     if (isNativeAndroid()) {
       await NativeBridge.shareHtmlFile({
         nativeAbsPath: params.nativeAbsPath,
         title: params.title,
         fileName: params.fileName,
+        mimeType: params.mimeType,
         html: params.html,
+        base64: !params.nativeAbsPath && params.bytes ? bytesToBase64(params.bytes) : undefined,
       });
       return;
     }
 
-    const html = params.html ?? '';
+    const payload: string | Uint8Array = params.bytes ?? params.html ?? '';
+    const isBinary = params.bytes !== undefined;
+    const mime = params.mimeType?.split(';')[0]?.trim() || (isBinary ? 'application/octet-stream' : 'text/html');
     const safeName = params.fileName.trim() || `${params.title || 'document'}.html`;
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && html) {
+    const hasContent = typeof payload === 'string' ? payload.length > 0 : payload.byteLength > 0;
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && hasContent) {
       try {
-        const file = new File([html], safeName, { type: 'text/html' });
+        const file = new File([makeBlobPart(payload)], safeName, { type: mime });
         if (navigator.canShare?.({ files: [file] })) {
           await navigator.share({ title: params.title, files: [file] });
           return;
@@ -184,7 +317,50 @@ export const htmlIntentBridge = {
         if ((err as { name?: string })?.name === 'AbortError') return;
       }
     }
-    triggerBrowserDownload(safeName, html);
+    triggerBrowserDownload(safeName, payload, mime);
+  },
+
+  async openWithExternalApp(params: {
+    nativeAbsPath?: string;
+    title: string;
+    fileName: string;
+    mimeType?: string;
+    html?: string;
+    bytes?: Uint8Array;
+  }): Promise<void> {
+    if (isNativeAndroid()) {
+      await NativeBridge.openWithExternalApp({
+        nativeAbsPath: params.nativeAbsPath,
+        title: params.title,
+        fileName: params.fileName,
+        mimeType: params.mimeType,
+        html: params.html,
+        base64: !params.nativeAbsPath && params.bytes ? bytesToBase64(params.bytes) : undefined,
+      });
+      return;
+    }
+
+    const payload: string | Uint8Array = params.bytes ?? params.html ?? '';
+    const isBinary = params.bytes !== undefined;
+    const safeName = params.fileName.trim() || `${params.title || 'document'}.html`;
+    const blob = new Blob([makeBlobPart(payload)], {
+      type: normalizeBlobMime(params.mimeType, isBinary),
+    });
+    const url = URL.createObjectURL(blob);
+    const opened = window.open(url, '_blank', 'noopener,noreferrer');
+    if (opened) {
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      return;
+    }
+    // Fallback to browser download when popups are blocked
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = safeName;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
 
   async readClipboardText(): Promise<{ ok: boolean; text: string }> {
@@ -207,12 +383,7 @@ export const htmlIntentBridge = {
     return { ok: false, text: '' };
   },
 
-  async fetchHtmlFromUrl(url: string): Promise<{
-    html: string;
-    title?: string;
-    finalUrl: string;
-    sourceKind?: string;
-  }> {
+  async fetchHtmlFromUrl(url: string): Promise<FetchUrlResult> {
     const safeUrl = assertSafeExternalUrl(url);
     if (isNativeAndroid()) {
       return NativeBridge.fetchHtmlFromUrl({ url: safeUrl });
@@ -222,13 +393,40 @@ export const htmlIntentBridge = {
       if (!resp.ok) {
         throw new Error(`网页请求失败（HTTP ${resp.status}）`);
       }
+      const finalUrl = resp.url || safeUrl;
+      const rawContentType = resp.headers.get('content-type') || undefined;
+      const mimeType = rawContentType?.split(';')[0]?.trim() || undefined;
+      const headerFileName = extractFileNameFromDisposition(resp.headers.get('content-disposition'));
+      const urlFileName = extractFileNameFromUrl(finalUrl);
+      const fileName = headerFileName || urlFileName;
+      const inferred = inferFormatFromNameOrMime(fileName, mimeType);
+
+      if (inferred === 'pdf' || inferred === 'doc' || inferred === 'docx') {
+        const rawBytes = new Uint8Array(await resp.arrayBuffer());
+        return {
+          kind: inferred,
+          rawBytes,
+          fileName,
+          mimeType,
+          finalUrl,
+          sourceKind: 'web-fetch-binary',
+          byteLength: rawBytes.byteLength,
+        };
+      }
+
       const html = await resp.text();
       return {
+        kind: 'html',
         html,
-        finalUrl: resp.url || safeUrl,
+        fileName: headerFileName,
+        mimeType,
+        finalUrl,
         sourceKind: 'web-fetch',
       };
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('网页请求失败')) {
+        throw err;
+      }
       throw new Error('浏览器模式受跨域限制无法直接抓取此链接，请在 Android 客户端使用分享链接导入，或直接复制 HTML 代码粘贴');
     }
   },

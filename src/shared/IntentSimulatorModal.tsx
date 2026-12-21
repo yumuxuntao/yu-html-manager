@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronUp, ClipboardPaste, Code2, FileUp, Globe, Loader2, X } from 'lucide-react';
 import { INBOX_CATEGORY_ID, getAppDescriptor } from '../core/binding/aiRegistry';
+import { DOCUMENT_FILE_ACCEPT } from '../core/doc';
 import type { AppController } from '../core/types';
 import { htmlIntentBridge } from '../native/htmlIntentBridge';
 
@@ -144,7 +145,7 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
           className="flex h-14 shrink-0 items-center justify-between border-b px-5"
           style={{ borderColor: 'var(--hv-border)' }}
         >
-          <h3 className="text-[17px] font-semibold">导入 HTML</h3>
+          <h3 className="text-[17px] font-semibold">导入文档</h3>
           <button
             type="button"
             aria-label="关闭"
@@ -183,7 +184,7 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".html,.htm,.xhtml,.mhtml,.mht,.svg,text/html"
+              accept={DOCUMENT_FILE_ACCEPT}
               className="hidden"
               onChange={async (e) => {
                 if (e.target.files?.length) {
@@ -249,7 +250,7 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
           <form onSubmit={handleUrlSubmit} className="space-y-2.5 border-t pt-4" style={{ borderColor: 'var(--hv-border)' }}>
             <label className="flex items-center gap-1.5 text-[14px] font-medium">
               <Globe className="h-4 w-4 opacity-70" />
-              链接导入（Gemini / 元宝 / GPT / Claude）
+              链接导入（网页链接 / PDF / Word 直链）
             </label>
             <div className="flex gap-2">
               <input
@@ -257,7 +258,7 @@ export const IntentSimulatorModal: React.FC<IntentSimulatorModalProps> = ({ cont
                 inputMode="url"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="粘贴 Gemini、元宝、ChatGPT、Claude 分享链接…"
+                placeholder="粘贴 Gemini、元宝、GPT、Claude 网页链接或 PDF / Word 直链…"
                 className="h-11 min-w-0 flex-1 rounded-xl border px-3.5 text-[14.5px] outline-none"
                 style={{ background: 'var(--hv-bg)', borderColor: 'var(--hv-border)' }}
               />

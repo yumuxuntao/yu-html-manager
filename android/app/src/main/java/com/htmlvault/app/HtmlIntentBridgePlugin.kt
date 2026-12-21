@@ -1,10 +1,13 @@
 package com.htmlvault.app
 
+import android.content.ClipData
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Base64
 import androidx.core.content.FileProvider
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -81,11 +84,50 @@ class HtmlIntentBridgePlugin : Plugin() {
             call.reject("Missing docId or content")
             return
         }
-        try {
-            val saved = vault.saveDocRawText(docId, content)
-            call.resolve(saved)
-        } catch (e: Exception) {
-            call.reject("Failed saving vault file: ${e.message}")
+        vault.submitIo {
+            try {
+                val saved = vault.saveDocRawText(docId, content)
+                call.resolve(saved)
+            } catch (e: Exception) {
+                call.reject("Failed saving vault file: ${e.message}")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun saveVaultFileBase64(call: PluginCall) {
+        val docId = call.getString("docId")
+        val base64 = call.getString("base64")
+        if (docId.isNullOrBlank() || base64 == null) {
+            call.reject("Missing docId or base64")
+            return
+        }
+        vault.submitIo {
+            try {
+                val bytes = decodeBase64Payload(base64)
+                val saved = vault.saveDocRawBytes(docId, bytes)
+                call.resolve(saved)
+            } catch (e: Exception) {
+                call.reject("Failed saving base64 vault file: ${e.message}")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun promoteInboxToVault(call: PluginCall) {
+        val inboxAbsPath = call.getString("inboxAbsPath")
+        val docId = call.getString("docId")
+        if (inboxAbsPath.isNullOrBlank() || docId.isNullOrBlank()) {
+            call.reject("Missing inboxAbsPath or docId")
+            return
+        }
+        vault.submitIo {
+            try {
+                val saved = vault.promoteInboxToVault(inboxAbsPath, docId)
+                call.resolve(saved)
+            } catch (e: Exception) {
+                call.reject("Failed promoting inbox file: ${e.message}")
+            }
         }
     }
 
@@ -110,50 +152,173 @@ class HtmlIntentBridgePlugin : Plugin() {
     fun shareHtmlFile(call: PluginCall) {
         val title = call.getString("title") ?: "HTML 文档"
         val rawFileName = call.getString("fileName") ?: "document.html"
+        val explicitMime = call.getString("mimeType")
         val nativeAbsPath = call.getString("nativeAbsPath")
         val htmlContent = call.getString("html")
+        val base64Content = call.getString("base64")
 
-        try {
-            val shareDir = File(context.cacheDir, "share").apply { mkdirs() }
-            val safeName = rawFileName
-                .replace(Regex("[^a-zA-Z0-9\\u4e00-\\u9fa5._-]"), "_")
-                .ifBlank { "document.html" }
-                .let { if (it.contains('.')) it else "$it.html" }
-            val outFile = File(shareDir, safeName)
-
-            val sourceFile = nativeAbsPath?.let { vault.resolveInsideVault(it) }
-            if (sourceFile != null && sourceFile.exists() && sourceFile.isFile) {
-                sourceFile.copyTo(outFile, overwrite = true)
-            } else if (htmlContent != null) {
-                FileOutputStream(outFile).use { it.write(htmlContent.toByteArray(Charsets.UTF_8)) }
-            } else {
-                call.reject("Nothing to share")
-                return
-            }
-
-            val authority = "${context.packageName}.vault.fileprovider"
-            val contentUri = FileProvider.getUriForFile(context, authority, outFile)
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/html"
-                putExtra(Intent.EXTRA_SUBJECT, title)
-                putExtra(Intent.EXTRA_TITLE, title)
-                putExtra(Intent.EXTRA_STREAM, contentUri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val chooser = Intent.createChooser(sendIntent, title).apply {
-                putExtra(
-                    Intent.EXTRA_EXCLUDE_COMPONENTS,
-                    arrayOf(
-                        ComponentName(context.packageName, "${context.packageName}.MainActivity")
-                    )
+        vault.submitIo {
+            try {
+                val resolvedMime = resolveExportMimeType(explicitMime, rawFileName)
+                val outFile = prepareExportFile(
+                    rawFileName = rawFileName,
+                    resolvedMime = resolvedMime,
+                    nativeAbsPath = nativeAbsPath,
+                    htmlContent = htmlContent,
+                    base64Content = base64Content
                 )
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+                val authority = "${context.packageName}.vault.fileprovider"
+                val contentUri = FileProvider.getUriForFile(context, authority, outFile)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = resolvedMime
+                    putExtra(Intent.EXTRA_SUBJECT, title)
+                    putExtra(Intent.EXTRA_TITLE, title)
+                    putExtra(Intent.EXTRA_STREAM, contentUri)
+                    clipData = ClipData.newUri(context.contentResolver, title, contentUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(sendIntent, title).apply {
+                    putExtra(
+                        Intent.EXTRA_EXCLUDE_COMPONENTS,
+                        arrayOf(
+                            ComponentName(context.packageName, "${context.packageName}.MainActivity")
+                        )
+                    )
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                launchChooserIntent(chooser, call, "Failed sharing file")
+            } catch (e: Exception) {
+                call.reject("Failed sharing file: ${e.message}")
             }
-            context.startActivity(chooser)
-            call.resolve()
-        } catch (e: Exception) {
-            call.reject("Failed sharing HTML file: ${e.message}")
         }
+    }
+
+    @PluginMethod
+    fun openWithExternalApp(call: PluginCall) {
+        val title = call.getString("title") ?: "打开文档"
+        val rawFileName = call.getString("fileName") ?: "document.html"
+        val explicitMime = call.getString("mimeType")
+        val nativeAbsPath = call.getString("nativeAbsPath")
+        val htmlContent = call.getString("html")
+        val base64Content = call.getString("base64")
+
+        vault.submitIo {
+            try {
+                val resolvedMime = resolveExportMimeType(explicitMime, rawFileName)
+                val outFile = prepareExportFile(
+                    rawFileName = rawFileName,
+                    resolvedMime = resolvedMime,
+                    nativeAbsPath = nativeAbsPath,
+                    htmlContent = htmlContent,
+                    base64Content = base64Content
+                )
+
+                val authority = "${context.packageName}.vault.fileprovider"
+                val contentUri = FileProvider.getUriForFile(context, authority, outFile)
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(contentUri, resolvedMime)
+                    clipData = ClipData.newUri(context.contentResolver, title, contentUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(viewIntent, title).apply {
+                    putExtra(
+                        Intent.EXTRA_EXCLUDE_COMPONENTS,
+                        arrayOf(
+                            ComponentName(context.packageName, "${context.packageName}.MainActivity")
+                        )
+                    )
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                launchChooserIntent(chooser, call, "Failed opening file with external app")
+            } catch (e: Exception) {
+                call.reject("Failed opening file with external app: ${e.message}")
+            }
+        }
+    }
+
+    private fun launchChooserIntent(chooser: Intent, call: PluginCall, errorPrefix: String) {
+        val act = activity
+        if (act != null && !act.isFinishing && !act.isDestroyed) {
+            act.runOnUiThread {
+                try {
+                    act.startActivity(chooser)
+                    call.resolve()
+                } catch (e: Exception) {
+                    call.reject("$errorPrefix: ${e.message}")
+                }
+            }
+        } else {
+            try {
+                context.startActivity(chooser)
+                call.resolve()
+            } catch (e: Exception) {
+                call.reject("$errorPrefix: ${e.message}")
+            }
+        }
+    }
+
+    private fun decodeBase64Payload(raw: String): ByteArray {
+        val payload = if (raw.startsWith("data:", ignoreCase = true) && raw.contains(";base64,", ignoreCase = true)) {
+            raw.substringAfter(";base64,")
+        } else {
+            raw
+        }
+        return Base64.decode(payload, Base64.DEFAULT)
+    }
+
+    private fun resolveExportMimeType(explicitMime: String?, fileName: String): String {
+        val cleanMime = explicitMime?.substringBefore(';')?.trim()?.lowercase()
+        if (!cleanMime.isNullOrBlank() && cleanMime != "*/*" && cleanMime != "application/octet-stream") {
+            return cleanMime
+        }
+        val low = fileName.lowercase().trim()
+        return when {
+            low.endsWith(".pdf") -> "application/pdf"
+            low.endsWith(".doc") -> "application/msword"
+            low.endsWith(".docx") -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            low.endsWith(".svg") -> "image/svg+xml"
+            low.endsWith(".mhtml") || low.endsWith(".mht") -> "multipart/related"
+            else -> "text/html"
+        }
+    }
+
+    private fun prepareExportFile(
+        rawFileName: String,
+        resolvedMime: String,
+        nativeAbsPath: String?,
+        htmlContent: String?,
+        base64Content: String?
+    ): File {
+        val defaultExt = when (resolvedMime) {
+            "application/pdf" -> ".pdf"
+            "application/msword" -> ".doc"
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> ".docx"
+            "image/svg+xml" -> ".svg"
+            else -> ".html"
+        }
+        val shareDir = File(context.cacheDir, "share").apply { mkdirs() }
+        val safeName = rawFileName
+            .replace(Regex("[^a-zA-Z0-9\\u4e00-\\u9fa5._-]"), "_")
+            .trimStart('.')
+            .ifBlank { "document$defaultExt" }
+            .let { if (it.contains('.')) it else "$it$defaultExt" }
+        val outFile = File(shareDir, safeName)
+
+        val sourceFile = nativeAbsPath?.let { vault.resolveInsideVault(it) }
+        if (sourceFile != null && sourceFile.exists() && sourceFile.isFile) {
+            sourceFile.copyTo(outFile, overwrite = true)
+        } else if (!base64Content.isNullOrBlank()) {
+            val bytes = decodeBase64Payload(base64Content)
+            FileOutputStream(outFile).use { it.write(bytes) }
+        } else if (htmlContent != null) {
+            FileOutputStream(outFile).use { it.write(htmlContent.toByteArray(Charsets.UTF_8)) }
+        } else {
+            throw IllegalArgumentException("Nothing to share")
+        }
+        return outFile
     }
 
     @PluginMethod
@@ -200,10 +365,17 @@ class HtmlIntentBridgePlugin : Plugin() {
             rawUrl = rawUrl,
             onSuccess = { res ->
                 val out = JSObject().apply {
+                    put("kind", res.kind)
                     put("html", res.html)
                     put("finalUrl", res.finalUrl)
                     put("sourceKind", res.sourceKind)
+                    put("byteLength", res.byteLength)
                     res.title?.let { put("title", it) }
+                    res.fileName?.let { put("fileName", it) }
+                    res.mimeType?.let { put("mimeType", it) }
+                    res.nativeAbsPath?.let { put("nativeAbsPath", it) }
+                    res.nativeRelPath?.let { put("nativeRelPath", it) }
+                    res.sha256?.let { put("sha256", it) }
                 }
                 call.resolve(out)
             },

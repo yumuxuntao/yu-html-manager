@@ -1,6 +1,6 @@
 {
   "name": "yu-html-manager",
-  "version": "1.0.4",
+  "version": "1.1.0-beta.1",
   "private": true,
   "type": "module",
   "description": "Mobile HTML manager with share-link import, clipboard paste, and offline sandbox viewing",
@@ -16,6 +16,8 @@
   "dependencies": {
     "@capacitor/core": "^6.2.0",
     "lucide-react": "^0.469.0",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^4.10.38",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

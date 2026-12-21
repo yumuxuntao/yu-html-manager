@@ -18,9 +18,10 @@ import {
   X,
 } from 'lucide-react';
 import { getAppDescriptor } from '../../core/binding/aiRegistry';
+import { getDocumentFormat, getFormatMeta } from '../../core/doc';
 import type { AppController, ViewportMode } from '../../core/types';
 import { htmlIntentBridge } from '../../native/htmlIntentBridge';
-import { BACK_PRIORITY, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
+import { BACK_PRIORITY, PdfViewer, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
 import { formatBytes, formatShortTime } from './helpers';
 
@@ -122,7 +123,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
           选择一篇文档预览
         </p>
         <p className="mt-1.5 max-w-xs text-[13px] leading-relaxed">
-          点击左侧列表查看页面，或直接导入本地文件 / 粘贴代码。
+          点击左侧列表查看文档，或直接导入本地文件（HTML / PDF / Word）与链接。
         </p>
         <div className="mt-5 flex items-center gap-2">
           <button
@@ -132,7 +133,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             style={{ backgroundColor: 'var(--zp-accent)', color: 'var(--zp-accent-fg)' }}
           >
             <Plus className="h-4 w-4" />
-            导入 HTML
+            导入文档
           </button>
         </div>
       </div>
@@ -142,6 +143,9 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
   const app = getAppDescriptor(doc.sourceAppId);
   const relayApp = doc.relayAppId ? getAppDescriptor(doc.relayAppId) : null;
   const category = state.categories.find((c) => c.id === doc.categoryId);
+  const docFormat = getDocumentFormat(doc);
+  const isHtml = docFormat === 'html';
+  const formatMeta = getFormatMeta(docFormat);
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -203,6 +207,17 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             <h2 className={`truncate font-semibold ${embedded ? 'text-[14px]' : 'text-[16px]'}`} style={{ color: 'var(--zp-ink-primary)' }}>
               {doc.title}
             </h2>
+            {!isHtml && (
+              <span
+                className="shrink-0 rounded px-1.5 py-[1px] text-[10.5px] font-semibold tracking-wide"
+                style={{
+                  backgroundColor: formatMeta.badgeBg,
+                  color: formatMeta.badgeColor,
+                }}
+              >
+                {formatMeta.label}
+              </span>
+            )}
             {versionChain.length >= 2 && (
               <div className="relative shrink-0">
                 <button
@@ -309,50 +324,64 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                 {category?.name ?? '未分类'}
               </button>
 
-              <div
-                className="ml-1 inline-flex rounded-[6px] border p-0.5"
-                style={{ borderColor: 'var(--zp-border)', backgroundColor: 'var(--zp-sidebar)' }}
-              >
-                {(
-                  [
-                    ['mobile', Smartphone, '手机视口'],
-                    ['desktop', Monitor, '桌面视口'],
-                  ] as const
-                ).map(([mode, Icon, label]) => {
-                  const active = viewportMode === mode;
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      aria-label={label}
-                      title={label}
-                      onClick={() => {
-                        setViewportMode(mode);
-                        void actions.setDefaultViewport(mode);
-                      }}
-                      className={`flex h-[24px] w-[26px] items-center justify-center rounded-[4px] transition-colors ${active ? 'zp-seg-active' : ''}`}
-                      style={!active ? { color: 'var(--zp-ink-tertiary)' } : undefined}
-                    >
-                      <Icon className="h-3.5 w-3.5" />
-                    </button>
-                  );
-                })}
-              </div>
+              {isHtml && (
+                <div
+                  className="ml-1 inline-flex rounded-[6px] border p-0.5"
+                  style={{ borderColor: 'var(--zp-border)', backgroundColor: 'var(--zp-sidebar)' }}
+                >
+                  {(
+                    [
+                      ['mobile', Smartphone, '手机视口'],
+                      ['desktop', Monitor, '桌面视口'],
+                    ] as const
+                  ).map(([mode, Icon, label]) => {
+                    const active = viewportMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-label={label}
+                        title={label}
+                        onClick={() => {
+                          setViewportMode(mode);
+                          void actions.setDefaultViewport(mode);
+                        }}
+                        className={`flex h-[24px] w-[26px] items-center justify-center rounded-[4px] transition-colors ${active ? 'zp-seg-active' : ''}`}
+                        style={!active ? { color: 'var(--zp-ink-tertiary)' } : undefined}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
+              {isHtml && (
+                <button
+                  type="button"
+                  aria-label="查看源码"
+                  title="查看源码"
+                  onClick={() => setSourceOpen(true)}
+                  className="zp-ghost flex h-[28px] w-[28px] items-center justify-center rounded-[6px]"
+                  style={{ color: 'var(--zp-ink-secondary)' }}
+                >
+                  <Code2 className="h-4 w-4" />
+                </button>
+              )}
               <button
                 type="button"
-                aria-label="查看源码"
-                title="查看源码"
-                onClick={() => setSourceOpen(true)}
+                aria-label="用其他应用打开"
+                title="用其他应用打开"
+                onClick={() => void actions.openDocumentWithExternalApp(doc.id)}
                 className="zp-ghost flex h-[28px] w-[28px] items-center justify-center rounded-[6px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
               >
-                <Code2 className="h-4 w-4" />
+                <ExternalLink className="h-4 w-4" />
               </button>
               <button
                 type="button"
-                aria-label="导出 HTML"
-                title="导出 HTML"
+                aria-label="导出文件"
+                title="导出文件"
                 onClick={() => void actions.exportDocumentHtml(doc.id)}
                 className="zp-ghost flex h-[28px] w-[28px] items-center justify-center rounded-[6px]"
                 style={{ color: 'var(--zp-ink-secondary)' }}
@@ -440,9 +469,25 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
 
       </header>
 
-      {/* Live HTML Sandbox preview */}
+      {/* Live document preview */}
       <div className="relative min-h-0 flex-1">
-        {state.activeDocLoading || !state.activeDocNormalizedHtml ? (
+        {docFormat === 'pdf' ? (
+          state.activeDocLoading || !state.activeDocBytes ? (
+            <div
+              className="flex h-full items-center justify-center text-[13px]"
+              style={{ backgroundColor: 'var(--zp-bg)', color: 'var(--zp-ink-tertiary)' }}
+            >
+              加载中…
+            </div>
+          ) : (
+            <PdfViewer
+              docKey={doc.id}
+              bytes={state.activeDocBytes}
+              title={doc.title}
+              onOpenWithExternalApp={() => void actions.openDocumentWithExternalApp(doc.id)}
+            />
+          )
+        ) : state.activeDocLoading || !state.activeDocNormalizedHtml ? (
           <div
             className="flex h-full items-center justify-center text-[13px]"
             style={{ backgroundColor: 'var(--zp-bg)', color: 'var(--zp-ink-tertiary)' }}
@@ -454,9 +499,9 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             docKey={doc.id}
             html={state.activeDocNormalizedHtml}
             title={doc.title}
-            viewportMode={viewportMode}
+            viewportMode={isHtml ? viewportMode : 'mobile'}
             onSwitchCompatibleMode={
-              state.settings.securityMode === 'strict-offline'
+              isHtml && state.settings.securityMode === 'strict-offline'
                 ? handleSwitchCompatibleMode
                 : undefined
             }
@@ -478,55 +523,91 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
           <button
             type="button"
             onClick={() => setMoveOpen(true)}
-            className="flex flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+            className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
             style={{ color: 'var(--zp-ink-secondary)' }}
           >
             <FolderInput className="h-[19px] w-[19px]" />
             <span>分类</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setSourceOpen(true)}
-            className="flex flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
-            style={{ color: 'var(--zp-ink-secondary)' }}
-          >
-            <Code2 className="h-[19px] w-[19px]" />
-            <span>源码</span>
-          </button>
+          {isHtml ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setSourceOpen(true)}
+                className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+                style={{ color: 'var(--zp-ink-secondary)' }}
+              >
+                <Code2 className="h-[19px] w-[19px]" />
+                <span>源码</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => void actions.exportDocumentHtml(doc.id)}
-            className="flex flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
-            style={{ color: 'var(--zp-ink-secondary)' }}
-          >
-            <Download className="h-[19px] w-[19px]" />
-            <span>分享</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => void actions.exportDocumentHtml(doc.id)}
+                className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+                style={{ color: 'var(--zp-ink-secondary)' }}
+              >
+                <Download className="h-[19px] w-[19px]" />
+                <span>分享</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              const nextMode: ViewportMode = viewportMode === 'mobile' ? 'desktop' : 'mobile';
-              setViewportMode(nextMode);
-              void actions.setDefaultViewport(nextMode);
-            }}
-            className="flex flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
-            style={{ color: viewportMode === 'desktop' ? 'var(--zp-ink-primary)' : 'var(--zp-ink-secondary)' }}
-          >
-            {viewportMode === 'mobile' ? (
-              <Smartphone className="h-[19px] w-[19px]" />
-            ) : (
-              <Monitor className="h-[19px] w-[19px]" />
-            )}
-            <span>{viewportMode === 'mobile' ? '手机' : '桌面'}</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextMode: ViewportMode = viewportMode === 'mobile' ? 'desktop' : 'mobile';
+                  setViewportMode(nextMode);
+                  void actions.setDefaultViewport(nextMode);
+                }}
+                className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+                style={{ color: viewportMode === 'desktop' ? 'var(--zp-ink-primary)' : 'var(--zp-ink-secondary)' }}
+              >
+                {viewportMode === 'mobile' ? (
+                  <Smartphone className="h-[19px] w-[19px]" />
+                ) : (
+                  <Monitor className="h-[19px] w-[19px]" />
+                )}
+                <span>{viewportMode === 'mobile' ? '手机' : '桌面'}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => void actions.openDocumentWithExternalApp(doc.id)}
+                className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+                style={{ color: 'var(--zp-ink-secondary)' }}
+              >
+                <ExternalLink className="h-[19px] w-[19px]" />
+                <span>其他应用</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void actions.exportDocumentHtml(doc.id)}
+                className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+                style={{ color: 'var(--zp-ink-secondary)' }}
+              >
+                <Download className="h-[19px] w-[19px]" />
+                <span>分享</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setInfoOpen(true)}
+                className="flex min-h-[44px] flex-col items-center justify-center gap-1 text-[12px] font-medium active:opacity-70"
+                style={{ color: 'var(--zp-ink-secondary)' }}
+              >
+                <Info className="h-[19px] w-[19px]" />
+                <span>信息</span>
+              </button>
+            </>
+          )}
         </footer>
       )}
 
       <SourceDrawer
-        open={sourceOpen}
+        open={isHtml && sourceOpen}
         title={doc.title}
         fileName={doc.fileName}
         encoding={doc.encoding}
@@ -597,6 +678,17 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   fill={doc.starred ? 'currentColor' : 'none'}
                 />
                 {doc.starred ? '取消收藏' : '收藏'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void actions.openDocumentWithExternalApp(doc.id);
+                }}
+                className="zp-ghost flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+              >
+                <ExternalLink className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                用其他应用打开
               </button>
               <button
                 type="button"
@@ -714,9 +806,17 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             <dl className="text-[15px]">
               {[
                 ['文件名', doc.fileName],
+                [
+                  '格式',
+                  docFormat === 'pdf' && doc.pageCount
+                    ? `${formatMeta.label}（${doc.pageCount} 页）`
+                    : formatMeta.label,
+                ],
                 ['来源', relayApp ? `${app.name}（经 ${relayApp.name} 转发）` : app.name],
                 ['分类', category?.name ?? '未分类'],
-                ['大小与编码', `${formatBytes(doc.sizeBytes)} · ${doc.encoding.toUpperCase()}`],
+                isHtml
+                  ? ['大小与编码', `${formatBytes(doc.sizeBytes)} · ${doc.encoding.toUpperCase()}`]
+                  : ['文件大小', formatBytes(doc.sizeBytes)],
                 ['保存时间', formatShortTime(doc.createdAt)],
               ].map(([k, v], idx) => (
                 <div

@@ -124,11 +124,56 @@ describe('vaultDb - CRUD & JSON backup/restore', () => {
       contents: Array<{ docId: string; rawHtml?: string }>;
     };
     expect(parsedBackup.format).toBe('html-vault-backup');
-    expect(parsedBackup.schemaVersion).toBe(1);
+    expect(parsedBackup.schemaVersion).toBe(2);
     expect(parsedBackup.documents.some((d) => d.id === doc.id)).toBe(true);
     expect(parsedBackup.contents.find((c) => c.docId === nativeOnlyDoc.id)?.rawHtml).toBe(
       '<html><body>native-vault-content</body></html>'
     );
+
+    // Binary document (PDF/DOCX) backup & restore + renderedHtml cache round-trip
+    const pdfDoc = makeDoc({
+      id: 'doc-pdf-1',
+      title: '季度财报',
+      fileName: 'report.pdf',
+      format: 'pdf',
+      mimeType: 'application/pdf',
+      pageCount: 4,
+    });
+    const pdfSample = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+    await vaultDb.saveDocument(pdfDoc, {
+      docId: pdfDoc.id,
+      rawBinary: pdfSample.buffer.slice(0),
+      searchText: '季度财报 营收增长',
+    });
+    expect(Array.from((await vaultDb.getDocumentBinary(pdfDoc.id)) ?? [])).toEqual(Array.from(pdfSample));
+
+    const docxDoc = makeDoc({
+      id: 'doc-docx-1',
+      title: '需求文档',
+      fileName: 'spec.docx',
+      format: 'docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+    await vaultDb.saveDocument(docxDoc, {
+      docId: docxDoc.id,
+      rawBinary: new Uint8Array([0x50, 0x4b, 0x03, 0x04]).buffer,
+      searchText: '需求文档',
+    });
+    await vaultDb.updateDocumentRenderedHtml(docxDoc.id, '<!doctype html><html><body>cached docx</body></html>');
+    expect((await vaultDb.getDocumentRecord(docxDoc.id))?.renderedHtml).toContain('cached docx');
+
+    const v2Backup = await vaultDb.exportBackupJson();
+    const parsedV2 = JSON.parse(v2Backup) as {
+      schemaVersion: number;
+      contents: Array<{ docId: string; rawBase64?: string; renderedHtml?: string }>;
+    };
+    expect(parsedV2.schemaVersion).toBe(2);
+    expect(parsedV2.contents.find((c) => c.docId === pdfDoc.id)?.rawBase64).toBeTruthy();
+    expect(parsedV2.contents.find((c) => c.docId === docxDoc.id)?.renderedHtml).toContain('cached docx');
+
+    await vaultDb.importBackupJson(v2Backup, 'replace');
+    expect(Array.from((await vaultDb.getDocumentBinary(pdfDoc.id)) ?? [])).toEqual(Array.from(pdfSample));
+    expect((await vaultDb.getDocumentRecord(docxDoc.id))?.renderedHtml).toContain('cached docx');
 
     // Reject invalid backup format
     await expect(

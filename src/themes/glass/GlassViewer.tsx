@@ -4,6 +4,7 @@ import {
   Code2,
   Download,
   Edit3,
+  ExternalLink,
   Monitor,
   MoreHorizontal,
   Smartphone,
@@ -12,8 +13,9 @@ import {
   X,
 } from 'lucide-react';
 import { getAppDescriptor } from '../../core/binding/aiRegistry';
+import { getDocumentFormat, getFormatMeta } from '../../core/doc';
 import type { AppController } from '../../core/types';
-import { BACK_PRIORITY, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
+import { BACK_PRIORITY, PdfViewer, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
 import { formatBytes, formatRelTime } from './format';
 
 interface GlassViewerProps {
@@ -64,6 +66,9 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
 
   const app = getAppDescriptor(doc.sourceAppId);
   const category = state.categories.find((c) => c.id === doc.categoryId);
+  const docFormat = getDocumentFormat(doc);
+  const isHtml = docFormat === 'html';
+  const formatMeta = getFormatMeta(docFormat);
 
   const handleEdgeStart = (e: React.TouchEvent) => {
     edgeStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
@@ -107,7 +112,17 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
         </button>
 
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[13px] font-medium">{doc.title}</div>
+          <div className="flex items-center gap-1.5">
+            <div className="truncate text-[13px] font-medium">{doc.title}</div>
+            {!isHtml && (
+              <span
+                className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide"
+                style={{ backgroundColor: formatMeta.badgeBg, color: formatMeta.badgeColor }}
+              >
+                {formatMeta.label}
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-1.5 text-[10.5px]" style={{ color: 'var(--sg-text-muted)' }}>
             <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: app.brandColor }} />
             <span className="truncate">
@@ -129,25 +144,38 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
           {category?.name ?? '未分类'}
         </button>
 
-        <button
-          type="button"
-          aria-label="切换手机或桌面视口"
-          onClick={() => setViewportMode((m) => (m === 'mobile' ? 'desktop' : 'mobile'))}
-          className="flex h-8 items-center gap-1 rounded-[8px] border px-2 text-[11px] font-medium"
-          style={{ borderColor: 'var(--sg-border)', color: 'var(--sg-text-secondary)' }}
-        >
-          {viewportMode === 'mobile' ? (
-            <>
-              <Smartphone className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">手机</span>
-            </>
-          ) : (
-            <>
-              <Monitor className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">桌面</span>
-            </>
-          )}
-        </button>
+        {isHtml ? (
+          <button
+            type="button"
+            aria-label="切换手机或桌面视口"
+            onClick={() => setViewportMode((m) => (m === 'mobile' ? 'desktop' : 'mobile'))}
+            className="flex h-8 items-center gap-1 rounded-[8px] border px-2 text-[11px] font-medium"
+            style={{ borderColor: 'var(--sg-border)', color: 'var(--sg-text-secondary)' }}
+          >
+            {viewportMode === 'mobile' ? (
+              <>
+                <Smartphone className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">手机</span>
+              </>
+            ) : (
+              <>
+                <Monitor className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">桌面</span>
+              </>
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label="用其他应用打开"
+            onClick={() => void actions.openDocumentWithExternalApp(doc.id)}
+            className="flex h-8 items-center gap-1 rounded-[8px] border px-2 text-[11px] font-medium"
+            style={{ borderColor: 'var(--sg-border)', color: 'var(--sg-text-secondary)' }}
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">其他应用</span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -166,9 +194,29 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
         onTouchEnd={handleEdgeEnd}
       />
 
-      {/* Full-screen HTML Sandbox viewport */}
+      {/* Full-screen document viewport */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
-        {state.activeDocLoading ? (
+        {docFormat === 'pdf' ? (
+          state.activeDocLoading || !state.activeDocBytes ? (
+            <div
+              className="flex h-full w-full flex-col items-center justify-center gap-2.5"
+              style={{ background: 'var(--sg-bg-subtle)', color: 'var(--sg-text-muted)' }}
+            >
+              <div
+                className="h-5 w-5 animate-spin rounded-full border-2 border-t-transparent"
+                style={{ borderColor: 'var(--sg-border-strong)', borderTopColor: 'transparent' }}
+              />
+              <span className="text-xs">正在加载文档…</span>
+            </div>
+          ) : (
+            <PdfViewer
+              docKey={doc.id}
+              bytes={state.activeDocBytes}
+              title={doc.title}
+              onOpenWithExternalApp={() => void actions.openDocumentWithExternalApp(doc.id)}
+            />
+          )
+        ) : state.activeDocLoading ? (
           <div
             className="flex h-full w-full flex-col items-center justify-center gap-2.5"
             style={{ background: 'var(--sg-bg-subtle)', color: 'var(--sg-text-muted)' }}
@@ -184,9 +232,11 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
             docKey={doc.id}
             html={state.activeDocNormalizedHtml ?? ''}
             title={doc.title}
-            viewportMode={viewportMode}
+            viewportMode={isHtml ? viewportMode : 'mobile'}
             onSwitchCompatibleMode={
-              state.settings.securityMode === 'strict-offline' ? handleSwitchCompatible : undefined
+              isHtml && state.settings.securityMode === 'strict-offline'
+                ? handleSwitchCompatible
+                : undefined
             }
           />
         )}
@@ -266,7 +316,8 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
               <div className="min-w-0">
                 <div className="truncate text-[17.5px] font-semibold">{doc.title}</div>
                 <div className="mt-0.5 truncate text-[13.5px]" style={{ color: 'var(--sg-text-muted)' }}>
-                  {app.name} · v{doc.version} · {formatBytes(doc.sizeBytes)} · {formatRelTime(doc.updatedAt)}
+                  {app.name} · {isHtml ? `v${doc.version}` : formatMeta.label}
+                  {docFormat === 'pdf' && doc.pageCount ? ` · ${doc.pageCount} 页` : ''} · {formatBytes(doc.sizeBytes)} · {formatRelTime(doc.updatedAt)}
                 </div>
               </div>
               <button
@@ -328,6 +379,22 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
               </span>
             </button>
 
+            {isHtml && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setRenaming(false);
+                  void actions.openDocumentWithExternalApp(doc.id);
+                }}
+                className="mb-3 flex min-h-[54px] w-full items-center justify-between rounded-2xl border px-4 text-[16px] font-medium"
+                style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
+              >
+                <span>用其他应用打开</span>
+                <ExternalLink className="h-4 w-4 opacity-70" />
+              </button>
+            )}
+
             <div className="grid grid-cols-4 gap-2.5 pb-3.5">
               <button
                 type="button"
@@ -350,19 +417,35 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
                 <Edit3 className="h-5 w-5" />
                 重命名
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  setRenaming(false);
-                  setSourceOpen(true);
-                }}
-                className="flex min-h-[72px] flex-col items-center justify-center gap-1.5 rounded-2xl border text-[13.5px] font-medium"
-                style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
-              >
-                <Code2 className="h-5 w-5" />
-                源码
-              </button>
+              {isHtml ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setRenaming(false);
+                    setSourceOpen(true);
+                  }}
+                  className="flex min-h-[72px] flex-col items-center justify-center gap-1.5 rounded-2xl border text-[13.5px] font-medium"
+                  style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
+                >
+                  <Code2 className="h-5 w-5" />
+                  源码
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setRenaming(false);
+                    void actions.openDocumentWithExternalApp(doc.id);
+                  }}
+                  className="flex min-h-[72px] flex-col items-center justify-center gap-1.5 rounded-2xl border text-[13.5px] font-medium"
+                  style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
+                >
+                  <ExternalLink className="h-5 w-5" />
+                  其他应用
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -374,7 +457,7 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
                 style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
               >
                 <Download className="h-5 w-5" />
-                导出
+                导出文件
               </button>
             </div>
 
@@ -399,7 +482,7 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
       )}
 
       <SourceDrawer
-        open={sourceOpen}
+        open={isHtml && sourceOpen}
         title={doc.title}
         fileName={doc.fileName}
         encoding={doc.encoding}

@@ -15,6 +15,7 @@ import {
   INBOX_CATEGORY_ID,
   getAppDescriptor,
 } from '../../core/binding/aiRegistry';
+import { getDocumentFormat, getFormatMeta } from '../../core/doc';
 import type { AppController } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
 import { useLongPress } from '../../shared/useLongPress';
@@ -275,6 +276,8 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
           ) : (
             docs.map((doc, idx) => {
               const checked = selectedIds.has(doc.id);
+              const docFormat = getDocumentFormat(doc);
+              const formatMeta = docFormat !== 'html' ? getFormatMeta(docFormat) : null;
               return (
                 <div
                   key={doc.id}
@@ -300,14 +303,25 @@ export const IndexDualView: React.FC<IndexDualViewProps> = ({
                   >
                     {batchMode && <BentoSelectDot checked={checked} />}
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <div className="truncate text-[13.5px] font-medium">{doc.title}</div>
+                      <div className="flex items-center gap-1.5">
+                        <div className="truncate text-[13.5px] font-medium">{doc.title}</div>
+                        {formatMeta && (
+                          <span
+                            className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide"
+                            style={{ backgroundColor: formatMeta.badgeBg, color: formatMeta.badgeColor }}
+                          >
+                            {formatMeta.label}
+                          </span>
+                        )}
+                      </div>
                       <div
                         className="flex items-center gap-1.5 text-[11.5px]"
                         style={{ color: 'var(--bento-text-muted)' }}
                       >
                         <AiBadge appId={doc.sourceAppId} size="xs" />
                         <span className="truncate">
-                          {getAppDescriptor(doc.sourceAppId).name} ·{' '}
+                          {getAppDescriptor(doc.sourceAppId).name}
+                          {docFormat === 'pdf' && doc.pageCount ? ` · ${doc.pageCount} 页` : ''} ·{' '}
                           {findCategoryName(state.categories, doc.categoryId)} ·{' '}
                           {formatRelativeTime(doc.updatedAt)}
                         </span>

@@ -31,6 +31,7 @@ export interface SniffAndDecodeResult {
   encoding: string;
   isMhtml: boolean;
   isFragment: boolean;
+  isUnmodifiedUtf8?: boolean;
   byteLength: number;
   reason?: string;
 }
@@ -272,6 +273,7 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
   let byteLength = 0;
   let text = '';
   let encoding = 'utf-8';
+  let rawUtf8NoBom = false;
 
   if (input.rawBytes) {
     byteLength = input.rawBytes.byteLength;
@@ -290,6 +292,7 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
     const decoded = decodeBytes(input.rawBytes);
     text = decoded.text;
     encoding = decoded.encoding;
+    rawUtf8NoBom = !bom && decoded.encoding === 'utf-8';
   } else if (typeof input.rawText === 'string') {
     text = input.rawText;
     byteLength = textEncoder.encode(text).byteLength;
@@ -364,6 +367,7 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
       encoding,
       isMhtml: false,
       isFragment: false,
+      isUnmodifiedUtf8: rawUtf8NoBom,
       byteLength,
     };
   }
@@ -377,6 +381,7 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
         encoding,
         isMhtml: false,
         isFragment: true,
+        isUnmodifiedUtf8: rawUtf8NoBom,
         byteLength,
       };
     }
@@ -404,6 +409,7 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
       encoding,
       isMhtml: false,
       isFragment: true,
+      isUnmodifiedUtf8: rawUtf8NoBom,
       byteLength,
     };
   }
@@ -431,6 +437,7 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
       encoding,
       isMhtml: false,
       isFragment: true,
+      isUnmodifiedUtf8: rawUtf8NoBom,
       byteLength,
     };
   }

@@ -1,4 +1,5 @@
 import { INBOX_CATEGORY_ID } from '../binding/aiRegistry';
+import { base64ToBytes, bytesToBase64, getDocumentFormat } from '../doc';
 import { normalizeHtmlForSandbox, sanitizeCoverImageUrl } from '../html';
 import type {
   AiConversationBinding,
@@ -95,6 +96,36 @@ function idbTxDone(tx: IDBTransaction): Promise<void> {
     tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'));
     tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
   });
+}
+
+function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+  ) {
+    return bytes.buffer;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+function binaryFieldToUint8Array(rawBinary: unknown, rawBase64?: string): Uint8Array | null {
+  if (rawBinary instanceof ArrayBuffer) {
+    return new Uint8Array(rawBinary);
+  }
+  if (ArrayBuffer.isView(rawBinary)) {
+    return new Uint8Array(rawBinary.buffer, rawBinary.byteOffset, rawBinary.byteLength);
+  }
+  if (typeof rawBase64 === 'string' && rawBase64.length > 0) {
+    try {
+      return base64ToBytes(rawBase64);
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function ensureInboxCategory(categories: Category[]): Category[] {
@@ -388,14 +419,62 @@ class VaultDatabase {
     await idbTxDone(tx);
   }
 
-  async getDocumentRawHtml(docId: string): Promise<string | null> {
+  async getDocumentRecord(docId: string): Promise<HtmlContentRecord | null> {
     await this.init();
     if (this.mem) {
-      return this.mem.contents.get(docId)?.rawHtml ?? null;
+      return this.mem.contents.get(docId) ?? null;
     }
     const tx = this.db!.transaction(STORE_CONTENTS, 'readonly');
-    const record = await idbRequest<HtmlContentRecord | undefined>(tx.objectStore(STORE_CONTENTS).get(docId));
+    const record = await idbRequest<HtmlContentRecord | undefined>(
+      tx.objectStore(STORE_CONTENTS).get(docId)
+    );
+    return record ?? null;
+  }
+
+  async getDocumentRawHtml(docId: string): Promise<string | null> {
+    const record = await this.getDocumentRecord(docId);
     return record?.rawHtml ?? null;
+  }
+
+  async getDocumentBinary(docId: string): Promise<Uint8Array | null> {
+    const record = await this.getDocumentRecord(docId);
+    if (!record) return null;
+    return binaryFieldToUint8Array(record.rawBinary, record.rawBase64);
+  }
+
+  async updateDocumentRenderedHtml(docId: string, renderedHtml: string): Promise<void> {
+    await this.init();
+    if (this.mem) {
+      const existing = this.mem.contents.get(docId);
+      if (existing) {
+        this.mem.contents.set(docId, { ...existing, renderedHtml });
+      } else {
+        const searchText = this.mem.searchIndex.get(docId) ?? '';
+        this.mem.contents.set(docId, { docId, renderedHtml, searchText });
+      }
+      return;
+    }
+    const tx = this.db!.transaction([STORE_CONTENTS, STORE_SEARCH], 'readwrite');
+    const contentStore = tx.objectStore(STORE_CONTENTS);
+    const searchStore = tx.objectStore(STORE_SEARCH);
+    const getReq = contentStore.get(docId);
+    getReq.onsuccess = () => {
+      const existing = getReq.result as HtmlContentRecord | undefined;
+      if (existing) {
+        contentStore.put({ ...existing, renderedHtml });
+      } else {
+        const searchReq = searchStore.get(docId);
+        searchReq.onsuccess = () => {
+          const searchEntry = searchReq.result as SearchIndexEntry | undefined;
+          contentStore.put({
+            docId,
+            renderedHtml,
+            searchText: searchEntry?.searchText ?? '',
+          } satisfies HtmlContentRecord);
+        };
+      }
+    };
+    await idbTxDone(tx);
   }
 
   async deleteDocument(docId: string): Promise<void> {
@@ -527,9 +606,10 @@ class VaultDatabase {
     await this.putMeta('settings', s);
   }
 
-  async exportBackupJson(
-    options?: { resolveRawHtml?: (doc: HtmlDocument) => Promise<string | null> }
-  ): Promise<string> {
+  async exportBackupJson(options?: {
+    resolveRawHtml?: (doc: HtmlDocument) => Promise<string | null>;
+    resolveRawBinary?: (doc: HtmlDocument) => Promise<Uint8Array | null>;
+  }): Promise<string> {
     await this.init();
     const snapshot = await this.loadAll();
     let rawContents: HtmlContentRecord[];
@@ -541,31 +621,55 @@ class VaultDatabase {
     }
 
     const resolveRawHtml = options?.resolveRawHtml;
-    const byId = new Map<string, HtmlContentRecord>(rawContents.map((c) => [c.docId, c]));
-    if (resolveRawHtml) {
-      for (const doc of snapshot.docs) {
-        const existing = byId.get(doc.id);
-        if (existing?.rawHtml) continue;
-        const resolved = await resolveRawHtml(doc);
-        if (resolved !== null) {
-          byId.set(doc.id, {
-            docId: doc.id,
-            rawHtml: resolved,
-            searchText: existing?.searchText ?? '',
-          });
+    const resolveRawBinary = options?.resolveRawBinary;
+    const existingById = new Map<string, HtmlContentRecord>(rawContents.map((c) => [c.docId, c]));
+    const exportedContents: HtmlContentRecord[] = [];
+
+    for (const doc of snapshot.docs) {
+      const existing = existingById.get(doc.id);
+      const searchText = existing?.searchText ?? snapshot.contentMap.get(doc.id) ?? '';
+      const format = getDocumentFormat(doc);
+
+      if (format === 'html') {
+        let rawHtml = existing?.rawHtml;
+        if (!rawHtml && resolveRawHtml) {
+          const resolved = await resolveRawHtml(doc);
+          if (resolved !== null) rawHtml = resolved;
         }
+        exportedContents.push({
+          docId: doc.id,
+          ...(rawHtml !== undefined ? { rawHtml } : {}),
+          searchText,
+        });
+      } else {
+        let rawBase64 = existing?.rawBase64;
+        if (!rawBase64) {
+          let bytes = binaryFieldToUint8Array(existing?.rawBinary);
+          if (!bytes && resolveRawBinary) {
+            bytes = await resolveRawBinary(doc);
+          }
+          if (bytes && bytes.byteLength > 0) {
+            rawBase64 = bytesToBase64(bytes);
+          }
+        }
+        exportedContents.push({
+          docId: doc.id,
+          ...(rawBase64 !== undefined ? { rawBase64 } : {}),
+          ...(existing?.renderedHtml !== undefined ? { renderedHtml: existing.renderedHtml } : {}),
+          searchText,
+        });
       }
     }
 
     const payload: BackupPayload = {
       format: 'html-vault-backup',
-      schemaVersion: 1,
+      schemaVersion: 2,
       exportedAt: Date.now(),
       settings: snapshot.settings,
       categories: snapshot.categories,
       bindings: snapshot.bindings,
       documents: snapshot.docs,
-      contents: Array.from(byId.values()),
+      contents: exportedContents,
     };
     return JSON.stringify(payload);
   }
@@ -608,13 +712,31 @@ class VaultDatabase {
     const contentById = new Map<string, HtmlContentRecord>();
     for (const item of contentsRaw) {
       if (!item || typeof item.docId !== 'string') continue;
-      let searchText = typeof item.searchText === 'string' ? item.searchText : '';
-      if (!searchText && typeof item.rawHtml === 'string') {
-        searchText = normalizeHtmlForSandbox(item.rawHtml, { securityMode: 'compatible' }).searchText;
+      const rawHtml = typeof item.rawHtml === 'string' ? item.rawHtml : undefined;
+      const renderedHtml = typeof item.renderedHtml === 'string' ? item.renderedHtml : undefined;
+      let rawBinary: ArrayBuffer | undefined;
+      if (typeof item.rawBase64 === 'string' && item.rawBase64.length > 0) {
+        try {
+          rawBinary = toExactArrayBuffer(base64ToBytes(item.rawBase64));
+        } catch {
+          rawBinary = undefined;
+        }
+      } else if (item.rawBinary instanceof ArrayBuffer) {
+        rawBinary = item.rawBinary;
       }
+
+      let searchText = typeof item.searchText === 'string' ? item.searchText : '';
+      if (!searchText && rawHtml) {
+        searchText = normalizeHtmlForSandbox(rawHtml, { securityMode: 'compatible' }).searchText;
+      } else if (!searchText && renderedHtml) {
+        searchText = normalizeHtmlForSandbox(renderedHtml, { securityMode: 'compatible' }).searchText;
+      }
+
       contentById.set(item.docId, {
         docId: item.docId,
-        rawHtml: typeof item.rawHtml === 'string' ? item.rawHtml : undefined,
+        ...(rawHtml !== undefined ? { rawHtml } : {}),
+        ...(rawBinary !== undefined ? { rawBinary } : {}),
+        ...(renderedHtml !== undefined ? { renderedHtml } : {}),
         searchText,
       });
     }

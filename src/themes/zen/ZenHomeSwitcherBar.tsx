@@ -55,7 +55,7 @@ export const ZenHomeSwitcherBar: React.FC<ZenHomeSwitcherBarProps> = ({
           const isDocs = view === 'docs';
           const active = activeView === view;
           const Icon = isDocs ? List : Folder;
-          const label = isDocs ? '全部 HTML' : '文件夹';
+          const label = isDocs ? '全部文档' : '文件夹';
           const count = isDocs ? docsCount : foldersCount;
 
           return (
@@ -85,7 +85,7 @@ export const ZenHomeSwitcherBar: React.FC<ZenHomeSwitcherBarProps> = ({
 
       <button
         type="button"
-        aria-label="交换全部 HTML 与文件夹位置"
+        aria-label="交换全部文档与文件夹位置"
         title="交换首页第一栏位置"
         onClick={onSwapOrder}
         className="zp-ghost flex h-[46px] shrink-0 items-center justify-center gap-1 rounded-xl border px-3 text-[13px] font-medium active:scale-[0.97]"

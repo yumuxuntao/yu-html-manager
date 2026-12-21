@@ -11,6 +11,17 @@ import {
   upsertActiveSessionBinding,
 } from './binding';
 import {
+  buildBinaryCoverMeta,
+  ensureFormatFileName,
+  extractPdfMetadata,
+  getDocumentFormat,
+  getFormatMeta,
+  parseDocxBytes,
+  parseLegacyDocBytes,
+  sniffDocument,
+  stripDocumentExt,
+} from './doc';
+import {
   extractShareUrl,
   inferSourceAppIdFromUrl,
   normalizeHtmlForSandbox,
@@ -30,7 +41,9 @@ import type {
   ClassifyAndBindInput,
   ColorMode,
   CreateBindingInput,
+  DocumentFormat,
   HomePrimaryView,
+  HtmlContentRecord,
   HtmlDocument,
   IncomingHtmlPayload,
   NativeIncomingEnvelope,
@@ -57,9 +70,11 @@ interface UndoSnapshot {
 
 interface PreviewCacheEntry {
   docId: string;
-  rawHtml: string;
-  normalizedHtml: string;
-  sizeChars: number;
+  format: DocumentFormat;
+  rawHtml: string | null;
+  normalizedHtml: string | null;
+  rawBytes: Uint8Array | null;
+  sizeBytes: number;
 }
 
 interface LaunchParamsLike {
@@ -73,8 +88,8 @@ interface WindowWithLaunchQueue extends Window {
 }
 
 const SHARE_CACHE_NAME = 'hv-share-target-v1';
-const PREVIEW_LRU_MAX_ENTRIES = 8;
-const PREVIEW_LRU_MAX_CHARS = 12 * 1024 * 1024;
+const PREVIEW_LRU_MAX_ENTRIES = 10;
+const PREVIEW_LRU_MAX_BYTES = 24 * 1024 * 1024;
 const LAST_OPENED_DEBOUNCE_MS = 30_000;
 
 function makeId(prefix: string): string {
@@ -84,16 +99,23 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function stripExt(name?: string): string | undefined {
-  if (!name) return undefined;
-  const base = name.replace(/^.*[\\/]/, '').replace(/\.(?:x?html?|mhtml?|txt)(?:\.\d+)?$/i, '').trim();
-  return base || undefined;
+function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+  ) {
+    return bytes.buffer;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
 }
 
-function ensureHtmlFileName(rawName: string | undefined, fallbackTitle: string): string {
-  const cleaned = (rawName || fallbackTitle || 'document').trim().replace(/[\\/:*?"<>|]+/g, '_');
-  if (/\.(?:x?html?|mhtml?)$/i.test(cleaned)) return cleaned;
-  return `${cleaned.slice(0, 60)}.html`;
+function isInboxPath(nativeAbsPath?: string): boolean {
+  return Boolean(
+    nativeAbsPath && (nativeAbsPath.includes('/inbox/') || nativeAbsPath.includes('\\inbox\\'))
+  );
 }
 
 function findParentDocForVersion(
@@ -127,6 +149,8 @@ function envelopeToPayload(env: NativeIncomingEnvelope): IncomingHtmlPayload {
     nativeAbsPath: env.nativeAbsPath,
     nativeRelPath: env.nativeRelPath,
     byteLength: env.byteLength,
+    contentHashHint: env.sha256,
+    detectedFormat: env.detectedFormat,
     // Neon P0 #1: Never let Kotlin's truncated 16KB extraHtmlText preview bypass reading the full native file.
     rawText: env.nativeAbsPath ? undefined : env.extraHtmlText || undefined,
     mimeType: env.mimeType,
@@ -154,8 +178,10 @@ export function useAppController(): AppController {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [activeDocFormat, setActiveDocFormat] = useState<DocumentFormat | null>(null);
   const [activeDocHtml, setActiveDocHtml] = useState<string | null>(null);
   const [activeDocNormalizedHtml, setActiveDocNormalizedHtml] = useState<string | null>(null);
+  const [activeDocBytes, setActiveDocBytes] = useState<Uint8Array | null>(null);
   const [activeDocLoading, setActiveDocLoading] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -178,12 +204,13 @@ export function useAppController(): AppController {
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   const contentMapRef = useRef<Map<string, string>>(new Map());
   const previewCacheRef = useRef<Map<string, PreviewCacheEntry>>(new Map());
-  const previewCharsRef = useRef(0);
+  const previewBytesRef = useRef(0);
   const lastOpenedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const undoRef = useRef<UndoSnapshot | null>(null);
   const openReqRef = useRef(0);
   const urlImportReqRef = useRef(0);
   const incomingQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const ingestLockRef = useRef<Promise<void>>(Promise.resolve());
 
   docsRef.current = documents;
   categoriesRef.current = categories;
@@ -205,35 +232,35 @@ export function useAppController(): AppController {
     for (const [key, entry] of cache.entries()) {
       if (entry.docId === docId) {
         cache.delete(key);
-        previewCharsRef.current -= entry.sizeChars;
+        previewBytesRef.current -= entry.sizeBytes;
       }
     }
   }, []);
 
   const clearPreviewCache = useCallback(() => {
     previewCacheRef.current.clear();
-    previewCharsRef.current = 0;
+    previewBytesRef.current = 0;
   }, []);
 
   const setCachedPreview = useCallback((key: string, entry: PreviewCacheEntry) => {
-    if (entry.sizeChars > PREVIEW_LRU_MAX_CHARS) return;
+    if (entry.sizeBytes > PREVIEW_LRU_MAX_BYTES) return;
     const cache = previewCacheRef.current;
     const existing = cache.get(key);
     if (existing) {
       cache.delete(key);
-      previewCharsRef.current -= existing.sizeChars;
+      previewBytesRef.current -= existing.sizeBytes;
     }
     cache.set(key, entry);
-    previewCharsRef.current += entry.sizeChars;
+    previewBytesRef.current += entry.sizeBytes;
     while (
       cache.size > PREVIEW_LRU_MAX_ENTRIES ||
-      previewCharsRef.current > PREVIEW_LRU_MAX_CHARS
+      previewBytesRef.current > PREVIEW_LRU_MAX_BYTES
     ) {
       const oldestKey = cache.keys().next().value;
       if (oldestKey === undefined) break;
       const oldest = cache.get(oldestKey);
       cache.delete(oldestKey);
-      if (oldest) previewCharsRef.current -= oldest.sizeChars;
+      if (oldest) previewBytesRef.current -= oldest.sizeBytes;
     }
   }, []);
 
@@ -286,21 +313,38 @@ export function useAppController(): AppController {
     [nativeAndroid]
   );
 
+  const loadRawBinaryForDoc = useCallback(
+    async (doc: HtmlDocument): Promise<Uint8Array | null> => {
+      if (nativeAndroid && doc.nativeAbsPath) {
+        try {
+          return await htmlIntentBridge.readVaultFileBytes(doc.nativeAbsPath);
+        } catch {
+          // Fall through to IDB backup if native read fails (e.g. after JSON backup restore)
+        }
+      }
+      return vaultDb.getDocumentBinary(doc.id);
+    },
+    [nativeAndroid]
+  );
+
   const openDocument = useCallback(
     async (docId: string) => {
       const doc = docsRef.current.find((d) => d.id === docId);
       if (!doc) return;
 
       const reqId = ++openReqRef.current;
+      const format = getDocumentFormat(doc);
       const securityMode = settingsRef.current.securityMode;
-      const cacheKey = `${doc.id}:${securityMode}`;
+      const cacheKey = format === 'pdf' ? `${doc.id}:pdf` : `${doc.id}:${securityMode}`;
       const cached = getCachedPreview(cacheKey);
       const now = Date.now();
 
       if (cached) {
         setActiveDocId(docId);
+        setActiveDocFormat(format);
         setActiveDocHtml(cached.rawHtml);
         setActiveDocNormalizedHtml(cached.normalizedHtml);
+        setActiveDocBytes(cached.rawBytes);
         setActiveDocLoading(false);
         if (now - doc.lastOpenedAt > LAST_OPENED_DEBOUNCE_MS) {
           scheduleLastOpenedUpdate(docId, now);
@@ -309,30 +353,89 @@ export function useAppController(): AppController {
       }
 
       setActiveDocId(docId);
+      setActiveDocFormat(format);
       setActiveDocLoading(true);
       setActiveDocHtml(null);
       setActiveDocNormalizedHtml(null);
+      setActiveDocBytes(null);
 
       try {
-        const rawHtml = await loadRawHtmlForDoc(doc);
-        if (openReqRef.current !== reqId) return;
+        if (format === 'pdf') {
+          const bytes = await loadRawBinaryForDoc(doc);
+          if (openReqRef.current !== reqId) return;
 
-        if (rawHtml === null) {
-          showNotice('无法读取该文档正文，文件可能已丢失', 'error');
-          setActiveDocLoading(false);
-          return;
+          if (!bytes) {
+            showNotice('无法读取该 PDF 文档，文件可能已丢失', 'error');
+            setActiveDocLoading(false);
+            return;
+          }
+
+          setCachedPreview(cacheKey, {
+            docId: doc.id,
+            format: 'pdf',
+            rawHtml: null,
+            normalizedHtml: null,
+            rawBytes: bytes,
+            sizeBytes: bytes.byteLength,
+          });
+          setActiveDocBytes(bytes);
+        } else if (format === 'doc' || format === 'docx') {
+          const record = await vaultDb.getDocumentRecord(doc.id);
+          if (openReqRef.current !== reqId) return;
+
+          let rawHtml = record?.renderedHtml ?? null;
+          if (!rawHtml) {
+            const bytes = await loadRawBinaryForDoc(doc);
+            if (openReqRef.current !== reqId) return;
+            if (!bytes) {
+              showNotice('无法读取该 Word 文档，文件可能已丢失', 'error');
+              setActiveDocLoading(false);
+              return;
+            }
+            const parsed =
+              format === 'docx'
+                ? await parseDocxBytes(bytes, doc.title)
+                : await parseLegacyDocBytes(bytes, doc.title);
+            if (openReqRef.current !== reqId) return;
+            rawHtml = parsed.html;
+            void vaultDb.updateDocumentRenderedHtml(doc.id, rawHtml).catch(() => {});
+          }
+
+          const normalizedHtml = prepareHtmlForViewing(rawHtml, securityMode);
+          setCachedPreview(cacheKey, {
+            docId: doc.id,
+            format,
+            rawHtml,
+            normalizedHtml,
+            rawBytes: null,
+            sizeBytes: rawHtml.length + normalizedHtml.length,
+          });
+
+          setActiveDocHtml(rawHtml);
+          setActiveDocNormalizedHtml(normalizedHtml);
+        } else {
+          const rawHtml = await loadRawHtmlForDoc(doc);
+          if (openReqRef.current !== reqId) return;
+
+          if (rawHtml === null) {
+            showNotice('无法读取该文档正文，文件可能已丢失', 'error');
+            setActiveDocLoading(false);
+            return;
+          }
+
+          const normalizedHtml = prepareHtmlForViewing(rawHtml, securityMode);
+          setCachedPreview(cacheKey, {
+            docId: doc.id,
+            format: 'html',
+            rawHtml,
+            normalizedHtml,
+            rawBytes: null,
+            sizeBytes: rawHtml.length + normalizedHtml.length,
+          });
+
+          setActiveDocHtml(rawHtml);
+          setActiveDocNormalizedHtml(normalizedHtml);
         }
-
-        const normalizedHtml = prepareHtmlForViewing(rawHtml, securityMode);
-        setCachedPreview(cacheKey, {
-          docId: doc.id,
-          rawHtml,
-          normalizedHtml,
-          sizeChars: rawHtml.length + normalizedHtml.length,
-        });
-
-        setActiveDocHtml(rawHtml);
-        setActiveDocNormalizedHtml(normalizedHtml);
 
         if (now - doc.lastOpenedAt > LAST_OPENED_DEBOUNCE_MS) {
           scheduleLastOpenedUpdate(docId, now);
@@ -349,6 +452,7 @@ export function useAppController(): AppController {
     },
     [
       getCachedPreview,
+      loadRawBinaryForDoc,
       loadRawHtmlForDoc,
       scheduleLastOpenedUpdate,
       setCachedPreview,
@@ -359,13 +463,15 @@ export function useAppController(): AppController {
   const closeDocument = useCallback(() => {
     openReqRef.current += 1;
     setActiveDocId(null);
+    setActiveDocFormat(null);
     setActiveDocHtml(null);
     setActiveDocNormalizedHtml(null);
+    setActiveDocBytes(null);
     setActiveDocLoading(false);
     setPendingClassify(null);
   }, []);
 
-  const ingestIncoming = useCallback(
+  const ingestIncomingInternal = useCallback(
     async (
       payload: IncomingHtmlPayload
     ): Promise<{ docId: string; autoMatched: boolean; match: BindingMatchResult } | null> => {
@@ -377,62 +483,24 @@ export function useAppController(): AppController {
           rawBytes = await htmlIntentBridge.readIncomingBytes(payload.nativeAbsPath);
         }
 
-        const decoded = sniffAndDecodeHtml({
+        const sniffed = sniffDocument({
           rawBytes,
           rawText,
           fileName: payload.displayName,
           mimeType: payload.mimeType,
+          detectedFormat: payload.detectedFormat,
         });
 
-        if (decoded.verdict === 'too-large') {
-          showNotice(decoded.reason || '文件超过体积上限，暂不支持直接预览', 'error');
+        if (sniffed.verdict === 'too-large') {
+          showNotice(sniffed.reason || '文件超过体积上限，暂不支持直接预览', 'error');
           return null;
         }
-        if (decoded.verdict === 'non-html') {
-          showNotice(decoded.reason || '未检测到有效 HTML 内容，已安全忽略', 'warning');
+        if (sniffed.verdict !== 'ok') {
+          showNotice(
+            sniffed.reason || '未检测到支持的文档格式（HTML / PDF / DOC / DOCX），已安全忽略',
+            'warning'
+          );
           return null;
-        }
-
-        const contentHash = await sha256Hex(decoded.html);
-        const norm = normalizeHtmlForSandbox(decoded.html, {
-          securityMode: settingsRef.current.securityMode,
-          titleFallback: stripExt(payload.displayName) || payload.extraTitle,
-        });
-        const fp = resolveFingerprint(payload, decoded.html, norm.title);
-        const match = matchBinding(fp, bindingsRef.current, categoriesRef.current);
-
-        // Exact hash dedup: never create junk duplicate, open existing document directly.
-        const existingDup = docsRef.current.find((d) => d.contentHash === contentHash);
-        if (existingDup) {
-          const catName =
-            categoriesRef.current.find((c) => c.id === existingDup.categoryId)?.name ?? '未分类';
-          showNotice(`该 HTML 已保存于「${catName}」，已直接打开`, 'info');
-          await openDocument(existingDup.id);
-          return { docId: existingDup.id, autoMatched: match.matched, match };
-        }
-
-        const now = Date.now();
-        const docId = makeId('doc');
-        const resolvedTitle = norm.title || fp.conversationTitle || stripExt(payload.displayName) || '未命名 HTML';
-        const resolvedFileName = ensureHtmlFileName(payload.displayName, resolvedTitle);
-        const parentDoc = findParentDocForVersion(
-          docsRef.current,
-          fp.appId,
-          resolvedFileName,
-          fp.conversationKey
-        );
-        const version = parentDoc ? parentDoc.version + 1 : 1;
-
-        // Save-first guarantee (Neon Ruling #1): persist content permanently before any UI decision.
-        let nativeAbsPath: string | undefined;
-        let nativeRelPath: string | undefined;
-        let sizeBytes = decoded.byteLength;
-
-        if (nativeAndroid) {
-          const saved = await htmlIntentBridge.saveVaultFileText(docId, decoded.html);
-          nativeAbsPath = saved.nativeAbsPath;
-          nativeRelPath = saved.nativeRelPath;
-          sizeBytes = saved.byteLength;
         }
 
         const targetCategoryId =
@@ -441,10 +509,256 @@ export function useAppController(): AppController {
             ? payload.targetCategoryId
             : INBOX_CATEGORY_ID;
 
-        const newDoc: HtmlDocument = {
+        if (sniffed.format === 'html') {
+          const decoded = sniffed.htmlResult!;
+          const canPromoteInbox =
+            nativeAndroid &&
+            isInboxPath(payload.nativeAbsPath) &&
+            Boolean(rawBytes) &&
+            decoded.isUnmodifiedUtf8 === true;
+
+          const canReuseHashHint =
+            Boolean(payload.contentHashHint) &&
+            (decoded.isUnmodifiedUtf8 === true ||
+              (!rawBytes &&
+                !decoded.isMhtml &&
+                decoded.encoding === 'utf-8' &&
+                payload.rawText === decoded.html));
+
+          const contentHash = canReuseHashHint
+            ? payload.contentHashHint!
+            : await sha256Hex(decoded.html);
+
+          const norm = normalizeHtmlForSandbox(decoded.html, {
+            securityMode: settingsRef.current.securityMode,
+            titleFallback: stripDocumentExt(payload.displayName) || payload.extraTitle,
+          });
+          const fp = resolveFingerprint(payload, decoded.html, norm.title);
+          const match = matchBinding(fp, bindingsRef.current, categoriesRef.current);
+
+          // Exact hash dedup: never create junk duplicate, open existing document directly.
+          const existingDup = docsRef.current.find((d) => d.contentHash === contentHash);
+          if (existingDup) {
+            const catName =
+              categoriesRef.current.find((c) => c.id === existingDup.categoryId)?.name ?? '未分类';
+            showNotice(`该 HTML 已保存于「${catName}」，已直接打开`, 'info');
+            await openDocument(existingDup.id);
+            return { docId: existingDup.id, autoMatched: match.matched, match };
+          }
+
+          const now = Date.now();
+          const docId = makeId('doc');
+          const resolvedTitle =
+            norm.title ||
+            fp.conversationTitle ||
+            stripDocumentExt(payload.displayName) ||
+            '未命名 HTML';
+          const resolvedFileName = ensureFormatFileName(payload.displayName, resolvedTitle, 'html');
+          const parentDoc = findParentDocForVersion(
+            docsRef.current,
+            fp.appId,
+            resolvedFileName,
+            fp.conversationKey
+          );
+          const version = parentDoc ? parentDoc.version + 1 : 1;
+
+          const draftDoc: HtmlDocument = {
+            id: docId,
+            title: resolvedTitle,
+            fileName: resolvedFileName,
+            format: 'html',
+            mimeType: payload.mimeType || getFormatMeta('html').mimeType,
+            categoryId: targetCategoryId,
+            sourceAppId: fp.appId,
+            sourceAppName: fp.appName,
+            sourceUrl: payload.sourceUrl || payload.sharedUrl,
+            relayAppId: fp.relayAppId,
+            conversationKey: fp.conversationKey,
+            conversationTitle: fp.conversationTitle,
+            sizeBytes: decoded.byteLength,
+            contentHash,
+            encoding: decoded.encoding,
+            isMhtml: decoded.isMhtml,
+            isFragment: decoded.isFragment || norm.isFragment,
+            version,
+            parentDocId: parentDoc?.id,
+            starred: false,
+            excerpt: norm.excerpt,
+            cover: norm.cover,
+            createdAt: now,
+            updatedAt: now,
+            lastOpenedAt: now,
+          };
+
+          const contentRecord: HtmlContentRecord = {
+            docId,
+            // Neon Simplification #2: on Android native vault is the single content source of truth.
+            rawHtml: nativeAndroid ? undefined : decoded.html,
+            searchText: norm.searchText,
+          };
+
+          // Save-first guarantee with concurrent native vault + IDB persistence.
+          let savedNative: {
+            nativeAbsPath: string;
+            nativeRelPath: string;
+            byteLength: number;
+          } | null = null;
+          if (nativeAndroid) {
+            const nativeTask =
+              canPromoteInbox && payload.nativeAbsPath
+                ? htmlIntentBridge
+                    .promoteInboxToVault(payload.nativeAbsPath, docId)
+                    .catch(() => htmlIntentBridge.saveVaultFileText(docId, decoded.html))
+                : htmlIntentBridge.saveVaultFileText(docId, decoded.html);
+            try {
+              const [nativeRes] = await Promise.all([
+                nativeTask,
+                vaultDb.saveDocument(draftDoc, contentRecord),
+              ]);
+              savedNative = nativeRes;
+            } catch (err) {
+              await vaultDb.deleteDocument(docId).catch(() => {});
+              throw err;
+            }
+          } else {
+            await vaultDb.saveDocument(draftDoc, contentRecord);
+          }
+
+          const newDoc: HtmlDocument = savedNative
+            ? {
+                ...draftDoc,
+                nativeAbsPath: savedNative.nativeAbsPath,
+                nativeRelPath: savedNative.nativeRelPath,
+                sizeBytes: savedNative.byteLength || draftDoc.sizeBytes,
+              }
+            : draftDoc;
+
+          if (savedNative) {
+            await vaultDb.updateDocumentMeta(newDoc);
+          }
+
+          contentMapRef.current.set(docId, norm.searchText);
+          docsRef.current = [newDoc, ...docsRef.current];
+          setDocuments((prev) => [newDoc, ...prev]);
+
+          // Seed LRU preview cache keyed by docId + securityMode so metadata edits don't evict it.
+          setCachedPreview(`${docId}:${settingsRef.current.securityMode}`, {
+            docId,
+            format: 'html',
+            rawHtml: decoded.html,
+            normalizedHtml: norm.normalizedHtml,
+            rawBytes: null,
+            sizeBytes: decoded.html.length + norm.normalizedHtml.length,
+          });
+
+          // Render immediately with zero blocking classify/binding popup.
+          openReqRef.current += 1;
+          setActiveDocId(docId);
+          setActiveDocFormat('html');
+          setActiveDocHtml(decoded.html);
+          setActiveDocNormalizedHtml(norm.normalizedHtml);
+          setActiveDocBytes(null);
+          setActiveDocLoading(false);
+          setPendingClassify(null);
+          setLastAutoSaveEvent(null);
+          undoRef.current = null;
+
+          const catName =
+            categoriesRef.current.find((c) => c.id === targetCategoryId)?.name ?? '未分类';
+          showNotice(
+            targetCategoryId === INBOX_CATEGORY_ID ? '已保存并打开' : `已保存至「${catName}」`,
+            'success'
+          );
+
+          return { docId, autoMatched: false, match };
+        }
+
+        // Binary document path: PDF / DOC / DOCX
+        const format = sniffed.format;
+        const docBytes = sniffed.rawBytes!;
+        const formatMeta = getFormatMeta(format);
+        const contentHash = payload.contentHashHint || (await sha256Hex(docBytes));
+
+        // Exact hash dedup before heavy parsing
+        const existingDup = docsRef.current.find((d) => d.contentHash === contentHash);
+        if (existingDup) {
+          if (nativeAndroid && isInboxPath(payload.nativeAbsPath) && payload.nativeAbsPath) {
+            void htmlIntentBridge.deleteVaultFile(payload.nativeAbsPath).catch(() => {});
+          }
+          const catName =
+            categoriesRef.current.find((c) => c.id === existingDup.categoryId)?.name ?? '未分类';
+          showNotice(`该 ${formatMeta.label} 已保存于「${catName}」，已直接打开`, 'info');
+          await openDocument(existingDup.id);
+          const fpDup = resolveFingerprint(payload, '', existingDup.title);
+          const matchDup = matchBinding(fpDup, bindingsRef.current, categoriesRef.current);
+          return { docId: existingDup.id, autoMatched: matchDup.matched, match: matchDup };
+        }
+
+        const titleFallback = stripDocumentExt(payload.displayName) || payload.extraTitle;
+        let parsedTitle: string | undefined;
+        let excerpt = '';
+        let searchText = '';
+        let pageCount: number | undefined;
+        let renderedHtml: string | undefined;
+        let normalizedRenderedHtml: string | null = null;
+
+        if (format === 'pdf') {
+          const pdfMeta = await extractPdfMetadata(docBytes);
+          pageCount = pdfMeta.pageCount || undefined;
+          parsedTitle = pdfMeta.title;
+          excerpt = pdfMeta.excerpt;
+          searchText = pdfMeta.searchText;
+        } else if (format === 'docx') {
+          const parsed = await parseDocxBytes(docBytes, titleFallback);
+          parsedTitle = parsed.title;
+          excerpt = parsed.excerpt;
+          searchText = parsed.searchText;
+          renderedHtml = parsed.html;
+          normalizedRenderedHtml = prepareHtmlForViewing(
+            renderedHtml,
+            settingsRef.current.securityMode
+          );
+        } else {
+          const parsed = await parseLegacyDocBytes(docBytes, titleFallback);
+          parsedTitle = parsed.title;
+          excerpt = parsed.excerpt;
+          searchText = parsed.searchText;
+          renderedHtml = parsed.html;
+          normalizedRenderedHtml = prepareHtmlForViewing(
+            renderedHtml,
+            settingsRef.current.securityMode
+          );
+        }
+
+        const fp = resolveFingerprint(payload, '', parsedTitle || titleFallback || '');
+        const match = matchBinding(fp, bindingsRef.current, categoriesRef.current);
+
+        const now = Date.now();
+        const docId = makeId('doc');
+        const resolvedTitle =
+          titleFallback || parsedTitle || fp.conversationTitle || `未命名 ${formatMeta.label}`;
+        const resolvedFileName = ensureFormatFileName(payload.displayName, resolvedTitle, format);
+        const parentDoc = findParentDocForVersion(
+          docsRef.current,
+          fp.appId,
+          resolvedFileName,
+          fp.conversationKey
+        );
+        const version = parentDoc ? parentDoc.version + 1 : 1;
+
+        const cover = buildBinaryCoverMeta(
+          format,
+          resolvedTitle,
+          excerpt || `${formatMeta.label} 文档${pageCount ? ` · ${pageCount} 页` : ''}`
+        );
+
+        const draftDoc: HtmlDocument = {
           id: docId,
           title: resolvedTitle,
           fileName: resolvedFileName,
+          format,
+          mimeType: payload.mimeType || formatMeta.mimeType,
+          pageCount,
           categoryId: targetCategoryId,
           sourceAppId: fp.appId,
           sourceAppName: fp.appName,
@@ -452,46 +766,98 @@ export function useAppController(): AppController {
           relayAppId: fp.relayAppId,
           conversationKey: fp.conversationKey,
           conversationTitle: fp.conversationTitle,
-          sizeBytes,
+          sizeBytes: docBytes.byteLength,
           contentHash,
-          encoding: decoded.encoding,
-          isMhtml: decoded.isMhtml,
-          isFragment: decoded.isFragment || norm.isFragment,
+          encoding: 'binary',
+          isMhtml: false,
+          isFragment: false,
           version,
           parentDocId: parentDoc?.id,
-          nativeAbsPath,
-          nativeRelPath,
           starred: false,
-          excerpt: norm.excerpt,
-          cover: norm.cover,
+          excerpt,
+          cover,
           createdAt: now,
           updatedAt: now,
           lastOpenedAt: now,
         };
 
-        await vaultDb.saveDocument(newDoc, {
+        const contentRecord: HtmlContentRecord = {
           docId,
-          // Neon Simplification #2: on Android native vault is the single content source of truth.
-          rawHtml: nativeAndroid ? undefined : decoded.html,
-          searchText: norm.searchText,
-        });
+          rawBinary: nativeAndroid ? undefined : toExactArrayBuffer(docBytes),
+          renderedHtml,
+          searchText,
+        };
 
-        contentMapRef.current.set(docId, norm.searchText);
+        const canPromoteInbox = nativeAndroid && isInboxPath(payload.nativeAbsPath);
+        let savedNative: {
+          nativeAbsPath: string;
+          nativeRelPath: string;
+          byteLength: number;
+        } | null = null;
+        if (nativeAndroid) {
+          const nativeTask =
+            canPromoteInbox && payload.nativeAbsPath
+              ? htmlIntentBridge
+                  .promoteInboxToVault(payload.nativeAbsPath, docId)
+                  .catch(() => htmlIntentBridge.saveVaultFileBase64(docId, docBytes))
+              : htmlIntentBridge.saveVaultFileBase64(docId, docBytes);
+          try {
+            const [nativeRes] = await Promise.all([
+              nativeTask,
+              vaultDb.saveDocument(draftDoc, contentRecord),
+            ]);
+            savedNative = nativeRes;
+          } catch (err) {
+            await vaultDb.deleteDocument(docId).catch(() => {});
+            throw err;
+          }
+        } else {
+          await vaultDb.saveDocument(draftDoc, contentRecord);
+        }
+
+        const newDoc: HtmlDocument = savedNative
+          ? {
+              ...draftDoc,
+              nativeAbsPath: savedNative.nativeAbsPath,
+              nativeRelPath: savedNative.nativeRelPath,
+              sizeBytes: savedNative.byteLength || draftDoc.sizeBytes,
+            }
+          : draftDoc;
+
+        if (savedNative) {
+          await vaultDb.updateDocumentMeta(newDoc);
+        }
+
+        contentMapRef.current.set(docId, searchText);
+        docsRef.current = [newDoc, ...docsRef.current];
         setDocuments((prev) => [newDoc, ...prev]);
 
-        // Seed LRU preview cache keyed by docId + securityMode so metadata edits don't evict it.
-        setCachedPreview(`${docId}:${settingsRef.current.securityMode}`, {
-          docId,
-          rawHtml: decoded.html,
-          normalizedHtml: norm.normalizedHtml,
-          sizeChars: decoded.html.length + norm.normalizedHtml.length,
-        });
+        if (format === 'pdf') {
+          setCachedPreview(`${docId}:pdf`, {
+            docId,
+            format: 'pdf',
+            rawHtml: null,
+            normalizedHtml: null,
+            rawBytes: docBytes,
+            sizeBytes: docBytes.byteLength,
+          });
+        } else if (renderedHtml && normalizedRenderedHtml) {
+          setCachedPreview(`${docId}:${settingsRef.current.securityMode}`, {
+            docId,
+            format,
+            rawHtml: renderedHtml,
+            normalizedHtml: normalizedRenderedHtml,
+            rawBytes: null,
+            sizeBytes: renderedHtml.length + normalizedRenderedHtml.length,
+          });
+        }
 
-        // Render immediately with zero blocking classify/binding popup.
         openReqRef.current += 1;
         setActiveDocId(docId);
-        setActiveDocHtml(decoded.html);
-        setActiveDocNormalizedHtml(norm.normalizedHtml);
+        setActiveDocFormat(format);
+        setActiveDocHtml(format === 'pdf' ? null : (renderedHtml ?? null));
+        setActiveDocNormalizedHtml(format === 'pdf' ? null : normalizedRenderedHtml);
+        setActiveDocBytes(format === 'pdf' ? docBytes : null);
         setActiveDocLoading(false);
         setPendingClassify(null);
         setLastAutoSaveEvent(null);
@@ -506,12 +872,33 @@ export function useAppController(): AppController {
 
         return { docId, autoMatched: false, match };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : '接收 HTML 时发生错误';
+        const msg = err instanceof Error ? err.message : '接收文档时发生错误';
         showNotice(msg, 'error');
         return null;
       }
     },
     [nativeAndroid, openDocument, setCachedPreview, showNotice]
+  );
+
+  // Serialize ingestIncoming so concurrent intents / batch file imports always see updated docsRef for dedup & versioning.
+  const ingestIncoming = useCallback(
+    async (
+      payload: IncomingHtmlPayload
+    ): Promise<{ docId: string; autoMatched: boolean; match: BindingMatchResult } | null> => {
+      let release!: () => void;
+      const next = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const prev = ingestLockRef.current;
+      ingestLockRef.current = prev.then(() => next);
+      await prev;
+      try {
+        return await ingestIncomingInternal(payload);
+      } finally {
+        release();
+      }
+    },
+    [ingestIncomingInternal]
   );
 
   const importFromUrl = useCallback(
@@ -529,24 +916,66 @@ export function useAppController(): AppController {
       setImportingUrl(targetUrl);
       try {
         const fetched = await htmlIntentBridge.fetchHtmlFromUrl(targetUrl);
-        if (urlImportReqRef.current !== reqId) return false;
+        if (urlImportReqRef.current !== reqId) {
+          if (nativeAndroid && isInboxPath(fetched.nativeAbsPath) && fetched.nativeAbsPath) {
+            void htmlIntentBridge.deleteVaultFile(fetched.nativeAbsPath).catch(() => {});
+          }
+          return false;
+        }
         const finalUrl = fetched.finalUrl || targetUrl;
         const inferredAppId = options?.sourceAppHint || inferSourceAppIdFromUrl(finalUrl);
         const titleHint = fetched.title?.trim() || options?.titleHint?.trim() || undefined;
-        const res = await ingestIncoming({
-          captureId: makeId('url'),
-          receivedAt: Date.now(),
-          action: 'SEND',
-          rawText: fetched.html,
-          displayName: titleHint ? `${titleHint}.html` : undefined,
-          extraTitle: titleHint,
-          sourceUrl: finalUrl,
-          sharedUrl: targetUrl,
-          explicitAppId: inferredAppId,
-          referrerConfidence: 'high',
-          targetCategoryId: options?.categoryId,
-          skipClassifyPrompt: true,
-        });
+        const fetchedKind: DocumentFormat =
+          fetched.kind === 'pdf' || fetched.kind === 'doc' || fetched.kind === 'docx'
+            ? fetched.kind
+            : 'html';
+
+        const res = await ingestIncoming(
+          fetchedKind === 'html'
+            ? {
+                captureId: makeId('url'),
+                receivedAt: Date.now(),
+                action: 'SEND',
+                rawText: fetched.html || undefined,
+                rawBytes: fetched.rawBytes,
+                nativeAbsPath: fetched.nativeAbsPath,
+                nativeRelPath: fetched.nativeRelPath,
+                byteLength: fetched.byteLength,
+                contentHashHint: fetched.sha256,
+                detectedFormat: 'html',
+                displayName: fetched.fileName || (titleHint ? `${titleHint}.html` : undefined),
+                mimeType: fetched.mimeType,
+                extraTitle: titleHint,
+                sourceUrl: finalUrl,
+                sharedUrl: targetUrl,
+                explicitAppId: inferredAppId,
+                referrerConfidence: 'high',
+                targetCategoryId: options?.categoryId,
+                skipClassifyPrompt: true,
+              }
+            : {
+                captureId: makeId('url'),
+                receivedAt: Date.now(),
+                action: 'SEND',
+                rawBytes: fetched.rawBytes,
+                nativeAbsPath: fetched.nativeAbsPath,
+                nativeRelPath: fetched.nativeRelPath,
+                byteLength: fetched.byteLength,
+                contentHashHint: fetched.sha256,
+                detectedFormat: fetchedKind,
+                displayName:
+                  fetched.fileName ||
+                  (titleHint ? ensureFormatFileName(undefined, titleHint, fetchedKind) : undefined),
+                mimeType: fetched.mimeType || getFormatMeta(fetchedKind).mimeType,
+                extraTitle: titleHint,
+                sourceUrl: finalUrl,
+                sharedUrl: targetUrl,
+                explicitAppId: inferredAppId,
+                referrerConfidence: 'high',
+                targetCategoryId: options?.categoryId,
+                skipClassifyPrompt: true,
+              }
+        );
         return res !== null;
       } catch (err) {
         if (urlImportReqRef.current !== reqId) return false;
@@ -586,7 +1015,7 @@ export function useAppController(): AppController {
               showNotice('未在分享内容中找到有效链接', 'warning');
             }
           } else if (env.sniffVerdict === 'non-html') {
-            showNotice('打开的文件不是有效 HTML，已忽略', 'warning');
+            showNotice('打开的文件暂不支持预览（支持 HTML / PDF / DOC / DOCX），已忽略', 'warning');
           } else if (env.sniffVerdict === 'too-large') {
             showNotice('文件超过大小上限，无法直接保存', 'error');
           } else if (env.sniffVerdict === 'read-error') {
@@ -1072,23 +1501,134 @@ export function useAppController(): AppController {
     async (docId: string) => {
       const doc = docsRef.current.find((d) => d.id === docId);
       if (!doc) return;
-      const html = activeDocId === docId && activeDocHtml ? activeDocHtml : await loadRawHtmlForDoc(doc);
-      if (!html && !doc.nativeAbsPath) {
-        showNotice('无法读取文档内容，导出失败', 'error');
-        return;
-      }
+      const format = getDocumentFormat(doc);
+      const mimeType = doc.mimeType || getFormatMeta(format).mimeType;
+      const fileName = ensureFormatFileName(doc.fileName, doc.title, format);
+
       try {
-        await htmlIntentBridge.shareHtmlFile({
-          nativeAbsPath: doc.nativeAbsPath,
-          title: doc.title,
-          fileName: doc.fileName,
-          html: html ?? undefined,
-        });
+        if (nativeAndroid && doc.nativeAbsPath) {
+          try {
+            await htmlIntentBridge.shareHtmlFile({
+              nativeAbsPath: doc.nativeAbsPath,
+              title: doc.title,
+              fileName,
+              mimeType,
+            });
+            return;
+          } catch {
+            // Fall through to IDB backup if native file is unavailable (e.g. after JSON restore)
+          }
+        }
+
+        if (format === 'html') {
+          const html =
+            activeDocId === docId && activeDocHtml ? activeDocHtml : await loadRawHtmlForDoc(doc);
+          if (!html) {
+            showNotice('无法读取文档内容，导出失败', 'error');
+            return;
+          }
+          await htmlIntentBridge.shareHtmlFile({
+            title: doc.title,
+            fileName,
+            mimeType,
+            html,
+          });
+        } else {
+          const bytes =
+            activeDocId === docId && activeDocBytes
+              ? activeDocBytes
+              : await loadRawBinaryForDoc(doc);
+          if (!bytes) {
+            showNotice('无法读取原文件内容，导出失败', 'error');
+            return;
+          }
+          await htmlIntentBridge.shareHtmlFile({
+            title: doc.title,
+            fileName,
+            mimeType,
+            bytes,
+          });
+        }
       } catch {
         showNotice('导出 / 分享失败', 'error');
       }
     },
-    [activeDocHtml, activeDocId, loadRawHtmlForDoc, showNotice]
+    [
+      activeDocBytes,
+      activeDocHtml,
+      activeDocId,
+      loadRawBinaryForDoc,
+      loadRawHtmlForDoc,
+      nativeAndroid,
+      showNotice,
+    ]
+  );
+
+  const openDocumentWithExternalApp = useCallback(
+    async (docId: string) => {
+      const doc = docsRef.current.find((d) => d.id === docId);
+      if (!doc) return;
+      const format = getDocumentFormat(doc);
+      const mimeType = doc.mimeType || getFormatMeta(format).mimeType;
+      const fileName = ensureFormatFileName(doc.fileName, doc.title, format);
+
+      try {
+        if (nativeAndroid && doc.nativeAbsPath) {
+          try {
+            await htmlIntentBridge.openWithExternalApp({
+              nativeAbsPath: doc.nativeAbsPath,
+              title: doc.title,
+              fileName,
+              mimeType,
+            });
+            return;
+          } catch {
+            // Fall through to IDB backup if native file is unavailable
+          }
+        }
+
+        if (format === 'html') {
+          const html =
+            activeDocId === docId && activeDocHtml ? activeDocHtml : await loadRawHtmlForDoc(doc);
+          if (!html) {
+            showNotice('无法读取文档内容，无法调用其他应用打开', 'error');
+            return;
+          }
+          await htmlIntentBridge.openWithExternalApp({
+            title: doc.title,
+            fileName,
+            mimeType,
+            html,
+          });
+        } else {
+          const bytes =
+            activeDocId === docId && activeDocBytes
+              ? activeDocBytes
+              : await loadRawBinaryForDoc(doc);
+          if (!bytes) {
+            showNotice('无法读取原文件内容，无法调用其他应用打开', 'error');
+            return;
+          }
+          await htmlIntentBridge.openWithExternalApp({
+            title: doc.title,
+            fileName,
+            mimeType,
+            bytes,
+          });
+        }
+      } catch {
+        showNotice('未找到可打开此文件的应用，或调用失败', 'error');
+      }
+    },
+    [
+      activeDocBytes,
+      activeDocHtml,
+      activeDocId,
+      loadRawBinaryForDoc,
+      loadRawHtmlForDoc,
+      nativeAndroid,
+      showNotice,
+    ]
   );
 
   const createCategory = useCallback(
@@ -1372,20 +1912,22 @@ export function useAppController(): AppController {
   const setSecurityMode = useCallback(
     async (securityMode: SecurityMode) => {
       await patchSettings({ securityMode });
-      if (activeDocHtml) {
+      if (activeDocHtml && activeDocFormat !== 'pdf') {
         const normalizedHtml = prepareHtmlForViewing(activeDocHtml, securityMode);
         if (activeDocId) {
           setCachedPreview(`${activeDocId}:${securityMode}`, {
             docId: activeDocId,
+            format: activeDocFormat ?? 'html',
             rawHtml: activeDocHtml,
             normalizedHtml,
-            sizeChars: activeDocHtml.length + normalizedHtml.length,
+            rawBytes: null,
+            sizeBytes: activeDocHtml.length + normalizedHtml.length,
           });
         }
         setActiveDocNormalizedHtml(normalizedHtml);
       }
     },
-    [activeDocHtml, activeDocId, patchSettings, setCachedPreview]
+    [activeDocFormat, activeDocHtml, activeDocId, patchSettings, setCachedPreview]
   );
 
   const setDefaultViewport = useCallback(
@@ -1429,11 +1971,12 @@ export function useAppController(): AppController {
   );
 
   const exportLibraryJson = useCallback(async () => {
-    // Neon P0 #6: On Android IDB omits rawHtml, so resolve full content from native vault during backup.
+    // Neon P0 #6: On Android IDB omits rawHtml/rawBinary, so resolve full content from native vault during backup.
     return vaultDb.exportBackupJson({
       resolveRawHtml: (doc) => loadRawHtmlForDoc(doc),
+      resolveRawBinary: (doc) => loadRawBinaryForDoc(doc),
     });
-  }, [loadRawHtmlForDoc]);
+  }, [loadRawBinaryForDoc, loadRawHtmlForDoc]);
 
   const importLibraryJson = useCallback(
     async (jsonText: string, mode: 'merge' | 'replace') => {
@@ -1498,6 +2041,7 @@ export function useAppController(): AppController {
       batchMoveDocuments,
       batchDeleteDocuments,
       exportDocumentHtml,
+      openDocumentWithExternalApp,
       createCategory,
       updateCategory,
       deleteCategory,
@@ -1541,6 +2085,7 @@ export function useAppController(): AppController {
       batchMoveDocuments,
       batchDeleteDocuments,
       exportDocumentHtml,
+      openDocumentWithExternalApp,
       createCategory,
       updateCategory,
       deleteCategory,
@@ -1574,8 +2119,10 @@ export function useAppController(): AppController {
       bindings,
       settings,
       activeDocId,
+      activeDocFormat,
       activeDocHtml,
       activeDocNormalizedHtml,
+      activeDocBytes,
       activeDocLoading,
       searchQuery,
       selectedCategoryId,

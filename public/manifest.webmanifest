@@ -19,7 +19,10 @@
       "action": "/",
       "accept": {
         "text/html": [".html", ".htm", ".xhtml"],
-        "multipart/related": [".mhtml", ".mht"]
+        "multipart/related": [".mhtml", ".mht"],
+        "application/pdf": [".pdf"],
+        "application/msword": [".doc"],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"]
       }
     }
   ],
@@ -34,7 +37,20 @@
       "files": [
         {
           "name": "html",
-          "accept": ["text/html", ".html", ".htm", "text/plain", "multipart/related", ".mhtml"]
+          "accept": [
+            "text/html",
+            ".html",
+            ".htm",
+            "text/plain",
+            "multipart/related",
+            ".mhtml",
+            "application/pdf",
+            ".pdf",
+            "application/msword",
+            ".doc",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ".docx"
+          ]
         }
       ]
     }
