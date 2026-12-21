@@ -1,7 +1,6 @@
 package com.htmlvault.app
 
 import android.content.ClipData
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
