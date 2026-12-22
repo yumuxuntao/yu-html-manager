@@ -32,6 +32,7 @@ import {
   sniffAndDecodeHtml,
 } from './html';
 import { DEFAULT_SETTINGS, searchDocuments, vaultDb } from './storage';
+import { compareDocuments } from './storage/vaultDb';
 import type {
   AiConversationBinding,
   AppController,
@@ -42,6 +43,7 @@ import type {
   ClassifyAndBindInput,
   ColorMode,
   CreateBindingInput,
+  DocSortMode,
   DocumentFormat,
   HomePrimaryView,
   HtmlContentRecord,
@@ -117,6 +119,16 @@ function isInboxPath(nativeAbsPath?: string): boolean {
   return Boolean(
     nativeAbsPath && (nativeAbsPath.includes('/inbox/') || nativeAbsPath.includes('\\inbox\\'))
   );
+}
+
+function computeTopSortOrder(docs: readonly HtmlDocument[]): number | undefined {
+  let minOrder: number | undefined;
+  for (const doc of docs) {
+    if (typeof doc.sortOrder === 'number' && Number.isFinite(doc.sortOrder)) {
+      minOrder = minOrder === undefined ? doc.sortOrder : Math.min(minOrder, doc.sortOrder);
+    }
+  }
+  return minOrder === undefined ? undefined : minOrder - 1;
 }
 
 function findParentDocForVersion(
@@ -567,6 +579,7 @@ export function useAppController(): AppController {
             fp.conversationKey
           );
           const version = parentDoc ? parentDoc.version + 1 : 1;
+          const nextSortOrder = computeTopSortOrder(docsRef.current);
 
           const draftDoc: HtmlDocument = {
             id: docId,
@@ -589,6 +602,7 @@ export function useAppController(): AppController {
             version,
             parentDocId: parentDoc?.id,
             starred: false,
+            ...(nextSortOrder !== undefined ? { sortOrder: nextSortOrder } : {}),
             excerpt: norm.excerpt,
             cover: norm.cover,
             createdAt: now,
@@ -765,6 +779,7 @@ export function useAppController(): AppController {
           resolvedTitle,
           excerpt || `${formatMeta.label} 文档${pageCount ? ` · ${pageCount} 页` : ''}`
         );
+        const nextSortOrder = computeTopSortOrder(docsRef.current);
 
         const draftDoc: HtmlDocument = {
           id: docId,
@@ -788,6 +803,7 @@ export function useAppController(): AppController {
           version,
           parentDocId: parentDoc?.id,
           starred: false,
+          ...(nextSortOrder !== undefined ? { sortOrder: nextSortOrder } : {}),
           excerpt,
           cover,
           createdAt: now,
@@ -1551,8 +1567,9 @@ export function useAppController(): AppController {
     const doc = docsRef.current.find((d) => d.id === docId);
     if (!doc) return;
     const updated: HtmlDocument = { ...doc, starred: !doc.starred, updatedAt: Date.now() };
-    await vaultDb.updateDocumentMeta(updated);
+    docsRef.current = docsRef.current.map((item) => (item.id === docId ? updated : item));
     setDocuments((prev) => prev.map((item) => (item.id === docId ? updated : item)));
+    await vaultDb.updateDocumentMeta(updated);
   }, []);
 
   const renameDocument = useCallback(async (docId: string, title: string) => {
@@ -1566,9 +1583,10 @@ export function useAppController(): AppController {
       cover: { ...doc.cover, heading: trimmed },
       updatedAt: Date.now(),
     };
-    await vaultDb.updateDocumentMeta(updated);
+    docsRef.current = docsRef.current.map((item) => (item.id === docId ? updated : item));
     invalidatePreviewCacheForDoc(docId);
     setDocuments((prev) => prev.map((item) => (item.id === docId ? updated : item)));
+    await vaultDb.updateDocumentMeta(updated);
   }, [invalidatePreviewCacheForDoc]);
 
   const deleteDocument = useCallback(
@@ -2038,10 +2056,73 @@ export function useAppController(): AppController {
 
   const patchSettings = useCallback(async (patch: Partial<AppSettings>) => {
     const next: AppSettings = { ...settingsRef.current, ...patch };
+    settingsRef.current = next;
     setSettings(next);
     await vaultDb.saveSettings(next);
     return next;
   }, []);
+
+  const reorderDocuments = useCallback(
+    async (orderedDocIds: string[]) => {
+      const currentDocs = docsRef.current;
+      if (currentDocs.length < 2) return;
+
+      const docById = new Map(currentDocs.map((d) => [d.id, d]));
+      const seen = new Set<string>();
+      const validOrderedIds: string[] = [];
+      for (const id of orderedDocIds) {
+        if (docById.has(id) && !seen.has(id)) {
+          seen.add(id);
+          validOrderedIds.push(id);
+        }
+      }
+      if (validOrderedIds.length < 2) return;
+
+      const activeMode: DocSortMode =
+        settingsRef.current.docSortMode === 'manual' ? 'manual' : 'time';
+      const baseline = [...currentDocs].sort((a, b) => compareDocuments(a, b, activeMode));
+
+      const nextOrderById = new Map<string, number>();
+      baseline.forEach((doc, idx) => {
+        nextOrderById.set(doc.id, idx);
+      });
+
+      const slotPool = validOrderedIds
+        .map((id) => nextOrderById.get(id)!)
+        .sort((a, b) => a - b);
+
+      validOrderedIds.forEach((id, i) => {
+        nextOrderById.set(id, slotPool[i]);
+      });
+
+      const updates: Array<{ id: string; sortOrder: number }> = [];
+      const nextDocs = currentDocs
+        .map((doc) => {
+          const nextSortOrder = nextOrderById.get(doc.id)!;
+          if (doc.sortOrder !== nextSortOrder) {
+            updates.push({ id: doc.id, sortOrder: nextSortOrder });
+            return { ...doc, sortOrder: nextSortOrder };
+          }
+          return doc;
+        })
+        .sort((a, b) => compareDocuments(a, b, 'manual'));
+
+      docsRef.current = nextDocs;
+      setDocuments(nextDocs);
+
+      const tasks: Promise<unknown>[] = [];
+      if (updates.length > 0) {
+        tasks.push(vaultDb.batchUpdateDocumentSortOrders(updates));
+      }
+      if (settingsRef.current.docSortMode !== 'manual') {
+        tasks.push(patchSettings({ docSortMode: 'manual' }));
+      }
+      if (tasks.length > 0) {
+        await Promise.all(tasks);
+      }
+    },
+    [patchSettings]
+  );
 
   const setScheme = useCallback(
     async (scheme: ThemeScheme) => {
@@ -2104,6 +2185,20 @@ export function useAppController(): AppController {
     [patchSettings]
   );
 
+  const setDocSortMode = useCallback(
+    async (docSortMode: DocSortMode) => {
+      await patchSettings({ docSortMode });
+    },
+    [patchSettings]
+  );
+
+  const setHideReaderFloatingTool = useCallback(
+    async (hideReaderFloatingTool: boolean) => {
+      await patchSettings({ hideReaderFloatingTool });
+    },
+    [patchSettings]
+  );
+
   const runSimulatorScenario = useCallback(
     async (scenarioId: string): Promise<BindingMatchResult | null> => {
       const scenario = SIMULATOR_SCENARIOS.find((s) => s.id === scenarioId);
@@ -2132,6 +2227,10 @@ export function useAppController(): AppController {
       const loaded = await vaultDb.loadAll();
       clearPreviewCache();
       contentMapRef.current = loaded.contentMap;
+      docsRef.current = loaded.docs;
+      categoriesRef.current = loaded.categories;
+      bindingsRef.current = loaded.bindings;
+      settingsRef.current = loaded.settings;
       setDocuments(loaded.docs);
       setCategories(loaded.categories);
       setBindings(loaded.bindings);
@@ -2150,6 +2249,7 @@ export function useAppController(): AppController {
   }, []);
 
   const deferredSearchQuery = useDeferredValue(searchQuery);
+  const docSortMode: DocSortMode = settings.docSortMode === 'manual' ? 'manual' : 'time';
 
   const filteredDocuments = useMemo(() => {
     const base = documents.filter((doc) => {
@@ -2161,8 +2261,8 @@ export function useAppController(): AppController {
     const searched = searchDocuments(base, contentMapRef.current, deferredSearchQuery);
     return deferredSearchQuery.trim()
       ? searched
-      : [...searched].sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [documents, selectedCategoryId, selectedAppId, onlyStarred, deferredSearchQuery]);
+      : [...searched].sort((a, b) => compareDocuments(a, b, docSortMode));
+  }, [documents, selectedCategoryId, selectedAppId, onlyStarred, deferredSearchQuery, docSortMode]);
 
   const actions = useMemo(
     () => ({
@@ -2185,6 +2285,7 @@ export function useAppController(): AppController {
       importFromClipboard,
       toggleStar,
       renameDocument,
+      reorderDocuments,
       deleteDocument,
       batchMoveDocuments,
       batchDeleteDocuments,
@@ -2205,6 +2306,8 @@ export function useAppController(): AppController {
       setDefaultViewport,
       setFallbackAliasEnabled,
       setHomePrimaryView,
+      setDocSortMode,
+      setHideReaderFloatingTool,
       setSimulatorOpen,
       setBackupModalOpen,
       setGuideModalOpen,
@@ -2229,6 +2332,7 @@ export function useAppController(): AppController {
       importFromClipboard,
       toggleStar,
       renameDocument,
+      reorderDocuments,
       deleteDocument,
       batchMoveDocuments,
       batchDeleteDocuments,
@@ -2249,6 +2353,8 @@ export function useAppController(): AppController {
       setDefaultViewport,
       setFallbackAliasEnabled,
       setHomePrimaryView,
+      setDocSortMode,
+      setHideReaderFloatingTool,
       runSimulatorScenario,
       exportLibraryJson,
       importLibraryJson,

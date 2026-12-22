@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  EyeOff,
   Minus,
   Moon,
   Plus,
@@ -21,13 +22,16 @@ interface SandboxFrameProps {
   title: string;
   viewportMode: ViewportMode;
   className?: string;
+  hideFloatingTools?: boolean;
+  onHideFloatingTools?: () => void;
+  findTriggerNonce?: number;
   onOpenExternalUrl?: (url: string) => void;
   onSwitchCompatibleMode?: () => void;
 }
 
 const SRCDOC_MAX_CHARS = 1_500_000;
 const SOFT_LIMIT_CHARS = 40_000_000;
-const ZOOM_STEPS = [85, 100, 115, 130] as const;
+const ZOOM_STEPS = [75, 85, 100, 115, 130, 150, 200, 250, 300] as const;
 const MAX_SCROLL_MEMORY = 60;
 const scrollMemory = new Map<string, number>();
 
@@ -48,7 +52,18 @@ function rememberScroll(key: string, ratio: number): void {
  * Strictly forbids `allow-same-origin` and `allow-top-navigation`.
  */
 export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
-  ({ docKey, html, title, viewportMode, className = '', onOpenExternalUrl, onSwitchCompatibleMode }) => {
+  ({
+    docKey,
+    html,
+    title,
+    viewportMode,
+    className = '',
+    hideFloatingTools = false,
+    onHideFloatingTools,
+    findTriggerNonce,
+    onOpenExternalUrl,
+    onSwitchCompatibleMode,
+  }) => {
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const findInputRef = useRef<HTMLInputElement | null>(null);
     const [pendingUrl, setPendingUrl] = useState<string | null>(null);
@@ -63,9 +78,14 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
       total: 0,
     });
     const [zoomPct, setZoomPct] = useState<number>(100);
+    const [zoomPillVisible, setZoomPillVisible] = useState(false);
     const [nightFilter, setNightFilter] = useState(false);
     const [blockedCount, setBlockedCount] = useState(0);
     const copyTimerRef = useRef<number | null>(null);
+    const zoomPillTimerRef = useRef<number | null>(null);
+    const zoomPctRef = useRef<number>(100);
+    zoomPctRef.current = zoomPct;
+    const prevFindTriggerRef = useRef<number>(findTriggerNonce ?? 0);
 
     const charLen = html.length;
     const exceedsSoftLimit = charLen > SOFT_LIMIT_CHARS && !forceRenderLarge;
@@ -80,6 +100,30 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
       }
     }, []);
 
+    const scheduleZoomPillHide = useCallback((delayMs = 1400) => {
+      if (zoomPillTimerRef.current !== null) {
+        window.clearTimeout(zoomPillTimerRef.current);
+      }
+      zoomPillTimerRef.current = window.setTimeout(() => {
+        zoomPillTimerRef.current = null;
+        setZoomPillVisible(false);
+      }, delayMs);
+    }, []);
+
+    const applyUiZoom = useCallback(
+      (nextPct: number, showPill = false) => {
+        const clamped = Math.max(50, Math.min(350, Math.round(nextPct)));
+        zoomPctRef.current = clamped;
+        setZoomPct(clamped);
+        postToIframe({ type: 'hv:set-zoom', zoom: clamped / 100 });
+        if (showPill) {
+          setZoomPillVisible(true);
+          scheduleZoomPillHide(1000);
+        }
+      },
+      [postToIframe, scheduleZoomPillHide]
+    );
+
     useEffect(() => {
       setForceRenderLarge(false);
       setLoaded(false);
@@ -87,7 +131,31 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
       setFindStatus({ index: 0, total: 0 });
       setFindQuery('');
       setFindOpen(false);
+      zoomPctRef.current = 100;
+      setZoomPct(100);
+      setZoomPillVisible(false);
+      if (zoomPillTimerRef.current !== null) {
+        window.clearTimeout(zoomPillTimerRef.current);
+        zoomPillTimerRef.current = null;
+      }
     }, [html]);
+
+    useEffect(() => {
+      if (hideFloatingTools) {
+        setToolsOpen(false);
+      }
+    }, [hideFloatingTools]);
+
+    useEffect(() => {
+      if (findTriggerNonce && findTriggerNonce !== prevFindTriggerRef.current) {
+        prevFindTriggerRef.current = findTriggerNonce;
+        setFindOpen(true);
+        requestAnimationFrame(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        });
+      }
+    }, [findTriggerNonce]);
 
     const blobUrl = useMemo(() => {
       if (!useBlobUrl) return null;
@@ -105,7 +173,7 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
       const onKeyDown = (e: KeyboardEvent) => {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
           e.preventDefault();
-          setToolsOpen(true);
+          if (!hideFloatingTools) setToolsOpen(true);
           setFindOpen(true);
           requestAnimationFrame(() => {
             findInputRef.current?.focus();
@@ -115,11 +183,12 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
       };
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
-    }, []);
+    }, [hideFloatingTools]);
 
     useEffect(() => {
       return () => {
         if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        if (zoomPillTimerRef.current !== null) window.clearTimeout(zoomPillTimerRef.current);
       };
     }, []);
 
@@ -132,11 +201,13 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
       }
     }, [loaded, docKey, postToIframe]);
 
-    // Sync zoom & night filter once iframe loads or when toggled
+    // Sync initial zoom once iframe loads (subsequent UI changes post directly via applyUiZoom)
     useEffect(() => {
       if (!loaded) return;
-      postToIframe({ type: 'hv:set-zoom', zoom: zoomPct / 100 });
-    }, [loaded, zoomPct, postToIframe]);
+      if (zoomPctRef.current !== 100) {
+        postToIframe({ type: 'hv:set-zoom', zoom: zoomPctRef.current / 100 });
+      }
+    }, [loaded, postToIframe]);
 
     useEffect(() => {
       if (!loaded) return;
@@ -197,19 +268,46 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
           return;
         }
 
+        if (data.type === 'hv:zoom-changed' && typeof data.zoom === 'number' && Number.isFinite(data.zoom)) {
+          const pct = Math.max(50, Math.min(350, Math.round(data.zoom * 100)));
+          zoomPctRef.current = pct;
+          setZoomPct(pct);
+          setZoomPillVisible(true);
+          if (zoomPillTimerRef.current !== null) {
+            window.clearTimeout(zoomPillTimerRef.current);
+            zoomPillTimerRef.current = null;
+          }
+          if (!data.gesturing) {
+            scheduleZoomPillHide(1400);
+          }
+          return;
+        }
+
         if (data.type === 'hv:scroll' && typeof data.ratio === 'number' && docKey) {
           rememberScroll(docKey, data.ratio);
         }
       };
       window.addEventListener('message', handleMessage);
       return () => window.removeEventListener('message', handleMessage);
-    }, [docKey]);
+    }, [docKey, scheduleZoomPillHide]);
 
     const stepZoom = (delta: number) => {
-      const idx = ZOOM_STEPS.indexOf(zoomPct as (typeof ZOOM_STEPS)[number]);
-      const baseIdx = idx === -1 ? 1 : idx;
-      const nextIdx = Math.max(0, Math.min(ZOOM_STEPS.length - 1, baseIdx + delta));
-      setZoomPct(ZOOM_STEPS[nextIdx]);
+      const current = zoomPctRef.current;
+      let next: number;
+      if (delta > 0) {
+        const found = ZOOM_STEPS.find((s) => s > current);
+        next = found ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
+      } else {
+        let found: number = ZOOM_STEPS[0];
+        for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) {
+          if (ZOOM_STEPS[i] < current) {
+            found = ZOOM_STEPS[i];
+            break;
+          }
+        }
+        next = found;
+      }
+      applyUiZoom(next);
     };
 
     if (exceedsSoftLimit) {
@@ -310,6 +408,26 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
           </div>
         )}
 
+        {/* Minimal pinch zoom indicator pill */}
+        {zoomPillVisible && (
+          <button
+            type="button"
+            disabled={zoomPct === 100}
+            onClick={() => applyUiZoom(100, true)}
+            aria-label={zoomPct !== 100 ? '重置缩放为 100%' : `当前缩放 ${zoomPct}%`}
+            className={`absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium tabular-nums shadow-md backdrop-blur-md transition-all duration-150 ${
+              findOpen ? 'top-16' : 'top-3'
+            } ${zoomPct !== 100 ? 'cursor-pointer active:scale-95' : 'pointer-events-none'}`}
+            style={{
+              background: 'rgba(24, 24, 27, 0.72)',
+              color: '#ffffff',
+            }}
+          >
+            <span>{zoomPct}%</span>
+            {zoomPct !== 100 && <span className="text-[11px] opacity-75">· 重置</span>}
+          </button>
+        )}
+
         <div
           className="h-full w-full overflow-auto"
           style={{ WebkitOverflowScrolling: 'touch' }}
@@ -336,74 +454,96 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
         </div>
 
         {/* Comfortable bottom-right reader tools anchored inside the frame */}
-        <div className="pointer-events-auto absolute bottom-3.5 right-3.5 z-20 flex items-center gap-1.5">
-          {toolsOpen && (
-            <div
-              className="flex items-center gap-1 rounded-full border px-2 py-1 shadow-lg"
+        {!hideFloatingTools && (
+          <div className="pointer-events-auto absolute bottom-3.5 right-3.5 z-20 flex items-center gap-1.5">
+            {toolsOpen && (
+              <div
+                className="flex items-center gap-1 rounded-full border px-2 py-1 shadow-lg"
+                style={{
+                  background: 'var(--hv-surface)',
+                  borderColor: 'var(--hv-border)',
+                  color: 'var(--hv-text)',
+                }}
+              >
+                <button
+                  type="button"
+                  aria-label="页内查找"
+                  onClick={() => setFindOpen((v) => !v)}
+                  className="flex h-10 w-10 items-center justify-center rounded-full opacity-80 hover:opacity-100"
+                >
+                  <Search className="h-[18px] w-[18px]" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="缩小页面"
+                  disabled={zoomPct <= ZOOM_STEPS[0]}
+                  onClick={() => stepZoom(-1)}
+                  className="flex h-10 w-10 items-center justify-center rounded-full opacity-80 hover:opacity-100 disabled:opacity-30"
+                >
+                  <Minus className="h-[18px] w-[18px]" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="重置缩放为 100%"
+                  title="点击重置为 100%"
+                  onClick={() => applyUiZoom(100)}
+                  className="min-w-[42px] text-center text-[13px] font-medium tabular-nums opacity-90 hover:opacity-100"
+                >
+                  {zoomPct}%
+                </button>
+                <button
+                  type="button"
+                  aria-label="放大页面"
+                  disabled={zoomPct >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
+                  onClick={() => stepZoom(1)}
+                  className="flex h-10 w-10 items-center justify-center rounded-full opacity-80 hover:opacity-100 disabled:opacity-30"
+                >
+                  <Plus className="h-[18px] w-[18px]" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="暗夜阅读滤镜"
+                  onClick={() => setNightFilter((v) => !v)}
+                  className="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
+                  style={
+                    nightFilter
+                      ? { background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }
+                      : { opacity: 0.8 }
+                  }
+                >
+                  <Moon className="h-[18px] w-[18px]" />
+                </button>
+                {onHideFloatingTools && (
+                  <button
+                    type="button"
+                    aria-label="隐藏右下角悬浮按钮"
+                    title="隐藏悬浮按钮"
+                    onClick={() => {
+                      setToolsOpen(false);
+                      onHideFloatingTools();
+                    }}
+                    className="flex h-10 w-10 items-center justify-center rounded-full opacity-75 hover:opacity-100"
+                  >
+                    <EyeOff className="h-[18px] w-[18px]" />
+                  </button>
+                )}
+              </div>
+            )}
+            <button
+              type="button"
+              aria-label="阅读辅助工具"
+              onClick={() => setToolsOpen((v) => !v)}
+              className="flex h-11 w-11 items-center justify-center rounded-full border shadow-md transition-opacity opacity-85 hover:opacity-100"
               style={{
                 background: 'var(--hv-surface)',
                 borderColor: 'var(--hv-border)',
                 color: 'var(--hv-text)',
               }}
             >
-              <button
-                type="button"
-                aria-label="页内查找"
-                onClick={() => setFindOpen((v) => !v)}
-                className="flex h-10 w-10 items-center justify-center rounded-full opacity-80 hover:opacity-100"
-              >
-                <Search className="h-[18px] w-[18px]" />
-              </button>
-              <button
-                type="button"
-                aria-label="缩小页面"
-                disabled={zoomPct <= ZOOM_STEPS[0]}
-                onClick={() => stepZoom(-1)}
-                className="flex h-10 w-10 items-center justify-center rounded-full opacity-80 hover:opacity-100 disabled:opacity-30"
-              >
-                <Minus className="h-[18px] w-[18px]" />
-              </button>
-              <span className="min-w-[40px] text-center text-[13px] font-medium tabular-nums">
-                {zoomPct}%
-              </span>
-              <button
-                type="button"
-                aria-label="放大页面"
-                disabled={zoomPct >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
-                onClick={() => stepZoom(1)}
-                className="flex h-10 w-10 items-center justify-center rounded-full opacity-80 hover:opacity-100 disabled:opacity-30"
-              >
-                <Plus className="h-[18px] w-[18px]" />
-              </button>
-              <button
-                type="button"
-                aria-label="暗夜阅读滤镜"
-                onClick={() => setNightFilter((v) => !v)}
-                className="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
-                style={
-                  nightFilter
-                    ? { background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }
-                    : { opacity: 0.8 }
-                }
-              >
-                <Moon className="h-[18px] w-[18px]" />
-              </button>
-            </div>
-          )}
-          <button
-            type="button"
-            aria-label="阅读辅助工具"
-            onClick={() => setToolsOpen((v) => !v)}
-            className="flex h-11 w-11 items-center justify-center rounded-full border shadow-md transition-opacity opacity-85 hover:opacity-100"
-            style={{
-              background: 'var(--hv-surface)',
-              borderColor: 'var(--hv-border)',
-              color: 'var(--hv-text)',
-            }}
-          >
-            {toolsOpen ? <X className="h-5 w-5" /> : <SlidersHorizontal className="h-5 w-5" />}
-          </button>
-        </div>
+              {toolsOpen ? <X className="h-5 w-5" /> : <SlidersHorizontal className="h-5 w-5" />}
+            </button>
+          </div>
+        )}
 
         {blockedCount > 0 && (
           <div

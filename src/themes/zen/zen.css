@@ -30,6 +30,10 @@
   --zp-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
   --zp-viewer-scrim: rgba(0, 0, 0, 0.14);
   --zp-viewer-shadow: -10px 0 28px rgba(0, 0, 0, 0.12);
+  --zp-reorder-lift-bg: #ffffff;
+  --zp-reorder-lift-shadow: 0 12px 32px rgba(17, 17, 19, 0.14), 0 3px 10px rgba(17, 17, 19, 0.08), 0 0 0 1px rgba(17, 17, 19, 0.06);
+  --zp-reorder-slot-bg: rgba(17, 17, 19, 0.045);
+  --zp-reorder-slot-border: rgba(17, 17, 19, 0.055);
 
   /* Align shared components (SandboxFrame / SourceDrawer / Modals) */
   --hv-bg: var(--zp-sidebar);
@@ -71,6 +75,10 @@
   --zp-shadow-float: 0 12px 32px rgba(0, 0, 0, 0.52);
   --zp-viewer-scrim: rgba(0, 0, 0, 0.36);
   --zp-viewer-shadow: -10px 0 28px rgba(0, 0, 0, 0.28);
+  --zp-reorder-lift-bg: #202026;
+  --zp-reorder-lift-shadow: 0 14px 36px rgba(0, 0, 0, 0.56), 0 3px 12px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --zp-reorder-slot-bg: rgba(255, 255, 255, 0.045);
+  --zp-reorder-slot-border: rgba(255, 255, 255, 0.065);
 }
 
 .zp-root {
@@ -431,6 +439,101 @@
   box-shadow: none;
 }
 
+/* MIUI / HyperOS Notes–inspired drag-to-reorder motion & elevation */
+.zp-reorder-list {
+  position: relative;
+}
+
+.zp-reorder-list[data-variant="mobile"] .zp-row {
+  contain-intrinsic-size: auto 72px;
+}
+
+.zp-reorder-list[data-variant="sidebar"] .zp-row {
+  contain-intrinsic-size: auto 50px;
+}
+
+.zp-reorder-list[data-reordering="true"] {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.zp-reorder-list[data-reordering="true"] .zp-row {
+  content-visibility: visible;
+  background-color: var(--zp-bg);
+}
+
+.zp-reorder-list[data-variant="sidebar"][data-reordering="true"] .zp-row {
+  background-color: var(--zp-sidebar);
+}
+
+.zp-reorder-list[data-reordering="true"] .zp-collapse-inner {
+  overflow: visible;
+}
+
+.zp-reorder-list[data-reordering="true"] .zp-press:active {
+  transform: none;
+}
+
+.zp-reorder-card {
+  transition:
+    background-color 160ms ease,
+    box-shadow 220ms var(--zp-ease),
+    border-radius 200ms var(--zp-ease),
+    margin-inline 200ms var(--zp-ease),
+    border-color 160ms ease;
+}
+
+.zp-reorder-card[data-lifted="true"] {
+  background-color: var(--zp-reorder-lift-bg) !important;
+  box-shadow: var(--zp-reorder-lift-shadow);
+  border-radius: 14px !important;
+  border-bottom-color: transparent !important;
+  touch-action: none;
+}
+
+.zp-reorder-list[data-variant="mobile"] .zp-reorder-card[data-lifted="true"] {
+  margin-inline: 7px;
+}
+
+.zp-reorder-list[data-variant="sidebar"] .zp-reorder-card[data-lifted="true"] {
+  border-radius: 10px !important;
+}
+
+.zp-reorder-card[data-settling="true"] {
+  box-shadow: none;
+  margin-inline: 0;
+}
+
+.zp-reorder-placeholder {
+  position: absolute;
+  top: 0;
+  left: 8px;
+  right: 8px;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 14px;
+  background-color: var(--zp-reorder-slot-bg);
+  border: 1px solid var(--zp-reorder-slot-border);
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.zp-reorder-list[data-variant="sidebar"] .zp-reorder-placeholder {
+  left: 0;
+  right: 0;
+  border-radius: 8px;
+}
+
+.zp-drag-handle {
+  touch-action: none;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.zp-drag-handle:active {
+  color: var(--zp-ink-primary) !important;
+  background-color: var(--zp-hover);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .zp-anim-fade,
   .zp-anim-sheet,
@@ -458,7 +561,9 @@
   .zp-press,
   .zp-btn-press,
   .zp-collapse-wrap,
-  .zp-gear-btn svg {
+  .zp-gear-btn svg,
+  .zp-reorder-card,
+  .zp-reorder-placeholder {
     transition-duration: 1ms !important;
   }
   .zp-press:active,

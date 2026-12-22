@@ -5,8 +5,11 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   Monitor,
   MoreHorizontal,
+  Search,
   Smartphone,
   Star,
   Trash2,
@@ -43,11 +46,18 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
   const [moreOpen, setMoreOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameVal, setRenameVal] = useState('');
+  const [findTriggerNonce, setFindTriggerNonce] = useState(0);
   const edgeStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const handleSwitchCompatible = React.useCallback(() => {
     void actions.setSecurityMode('compatible');
   }, [actions]);
+
+  const handleHideFloatingTools = React.useCallback(() => {
+    void actions.setHideReaderFloatingTool(true);
+  }, [actions]);
+
+  const floatingToolsHidden = Boolean(state.settings.hideReaderFloatingTool);
 
   useEffect(() => {
     setViewportMode(state.settings.defaultViewport);
@@ -213,6 +223,9 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
               docKey={doc.id}
               bytes={state.activeDocBytes}
               title={doc.title}
+              hideFloatingTools={floatingToolsHidden}
+              onHideFloatingTools={handleHideFloatingTools}
+              findTriggerNonce={findTriggerNonce}
               onOpenWithExternalApp={() => void actions.openDocumentWithExternalApp(doc.id)}
             />
           )
@@ -233,6 +246,9 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
             html={state.activeDocNormalizedHtml ?? ''}
             title={doc.title}
             viewportMode={isHtml ? viewportMode : 'mobile'}
+            hideFloatingTools={floatingToolsHidden}
+            onHideFloatingTools={handleHideFloatingTools}
+            findTriggerNonce={findTriggerNonce}
             onSwitchCompatibleMode={
               isHtml && state.settings.securityMode === 'strict-offline'
                 ? handleSwitchCompatible
@@ -361,6 +377,39 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
                 </button>
               </form>
             )}
+
+            <div className="mb-3 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setRenaming(false);
+                  setFindTriggerNonce((n) => n + 1);
+                }}
+                className="flex min-h-[50px] items-center justify-center gap-2 rounded-2xl border px-3 text-[14.5px] font-medium"
+                style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
+              >
+                <Search className="h-4 w-4 opacity-75" />
+                页内查找
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setRenaming(false);
+                  void actions.setHideReaderFloatingTool(!floatingToolsHidden);
+                }}
+                className="flex min-h-[50px] items-center justify-center gap-2 rounded-2xl border px-3 text-[14.5px] font-medium"
+                style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
+              >
+                {floatingToolsHidden ? (
+                  <Eye className="h-4 w-4 opacity-75" />
+                ) : (
+                  <EyeOff className="h-4 w-4 opacity-75" />
+                )}
+                {floatingToolsHidden ? '显示右下角工具' : '隐藏右下角工具'}
+              </button>
+            </div>
 
             <button
               type="button"

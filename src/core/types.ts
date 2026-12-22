@@ -3,6 +3,7 @@ export type ColorMode = 'light' | 'dark';
 export type ViewportMode = 'mobile' | 'desktop';
 export type SecurityMode = 'compatible' | 'strict-offline';
 export type HomePrimaryView = 'docs' | 'folders';
+export type DocSortMode = 'time' | 'manual';
 export type DocumentFormat = 'html' | 'pdf' | 'doc' | 'docx';
 export type BindingLevel = 'L1' | 'L2' | 'L3';
 export type SourceKind = 'ai' | 'im' | 'browser' | 'files' | 'custom' | 'manual';
@@ -60,6 +61,7 @@ export interface HtmlDocument {
   nativeRelPath?: string; // Android: docs/<id>/raw.bin
   nativeAbsPath?: string;
   starred: boolean;
+  sortOrder?: number;
   excerpt: string;
   cover: SemanticCoverMeta;
   createdAt: number;
@@ -216,6 +218,8 @@ export interface AppSettings {
   defaultViewport: ViewportMode;
   fallbackAliasEnabled: boolean;
   homePrimaryView: HomePrimaryView;
+  hideReaderFloatingTool?: boolean;
+  docSortMode?: DocSortMode;
 }
 
 export interface SimulatorScenario {
@@ -304,6 +308,7 @@ export interface AppActions {
   importFromClipboard: (categoryId?: string) => Promise<'imported' | 'empty' | 'not-html' | 'denied' | 'fetch-failed'>;
   toggleStar: (docId: string) => Promise<void>;
   renameDocument: (docId: string, title: string) => Promise<void>;
+  reorderDocuments: (orderedDocIds: string[]) => Promise<void>;
   deleteDocument: (docId: string) => Promise<void>;
   batchMoveDocuments: (docIds: string[], categoryId: string) => Promise<void>;
   batchDeleteDocuments: (docIds: string[]) => Promise<void>;
@@ -333,6 +338,8 @@ export interface AppActions {
   setDefaultViewport: (mode: ViewportMode) => Promise<void>;
   setFallbackAliasEnabled: (enabled: boolean) => Promise<void>;
   setHomePrimaryView: (view: HomePrimaryView) => Promise<void>;
+  setDocSortMode: (mode: DocSortMode) => Promise<void>;
+  setHideReaderFloatingTool: (hidden: boolean) => Promise<void>;
   setSimulatorOpen: (open: boolean) => void;
   setBackupModalOpen: (open: boolean) => void;
   setGuideModalOpen: (open: boolean) => void;

@@ -6,12 +6,15 @@ import {
   Code2,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderInput,
   Info,
   Monitor,
   MoreHorizontal,
   Pencil,
   Plus,
+  Search,
   Smartphone,
   Star,
   Trash2,
@@ -97,6 +100,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
   const [isClosing, setIsClosing] = useState(false);
   const [, setIdleRevision] = useState(0);
   const [starPopNonce, setStarPopNonce] = useState(0);
+  const [findTriggerNonce, setFindTriggerNonce] = useState(0);
 
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLElement | null>(null);
@@ -514,6 +518,12 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
     void actions.setSecurityMode('compatible');
   }, [actions]);
 
+  const handleHideFloatingTools = useCallback(() => {
+    void actions.setHideReaderFloatingTool(true);
+  }, [actions]);
+
+  const floatingToolsHidden = Boolean(state.settings.hideReaderFloatingTool);
+
   const versionChain = useMemo(() => {
     if (!doc) return [];
     const byId = new Map(state.documents.map((d) => [d.id, d]));
@@ -866,11 +876,39 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                 type="button"
                 onClick={() => {
                   setMenuOpen(false);
+                  setFindTriggerNonce((n) => n + 1);
+                }}
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
+                style={{ '--stagger-i': 0 } as React.CSSProperties}
+              >
+                <Search className="h-4 w-4" style={{ color: 'var(--zp-ink-secondary)' }} />
+                页内查找
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void actions.setHideReaderFloatingTool(!floatingToolsHidden);
+                }}
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
+                style={{ '--stagger-i': 1 } as React.CSSProperties}
+              >
+                {floatingToolsHidden ? (
+                  <Eye className="h-4 w-4" style={{ color: 'var(--zp-ink-secondary)' }} />
+                ) : (
+                  <EyeOff className="h-4 w-4" style={{ color: 'var(--zp-ink-secondary)' }} />
+                )}
+                {floatingToolsHidden ? '显示右下角工具' : '隐藏右下角工具'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
                   setRenameDraft(doc.title);
                   setRenaming(true);
                 }}
                 className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
-                style={{ '--stagger-i': 0 } as React.CSSProperties}
+                style={{ '--stagger-i': 2 } as React.CSSProperties}
               >
                 <Pencil className="h-4 w-4" style={{ color: 'var(--zp-ink-secondary)' }} />
                 重命名
@@ -883,7 +921,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   await actions.toggleStar(doc.id);
                 }}
                 className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
-                style={{ '--stagger-i': 1 } as React.CSSProperties}
+                style={{ '--stagger-i': 3 } as React.CSSProperties}
               >
                 <span className="relative inline-flex shrink-0 items-center justify-center">
                   <Star
@@ -902,7 +940,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setInfoOpen(true);
                 }}
                 className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
-                style={{ '--stagger-i': 2 } as React.CSSProperties}
+                style={{ '--stagger-i': 4 } as React.CSSProperties}
               >
                 <Info className="h-4 w-4" style={{ color: 'var(--zp-ink-secondary)' }} />
                 文档信息
@@ -915,7 +953,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setConfirmDelete(true);
                 }}
                 className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
-                style={{ color: 'var(--zp-danger)', '--stagger-i': 3 } as React.CSSProperties}
+                style={{ color: 'var(--zp-danger)', '--stagger-i': 5 } as React.CSSProperties}
               >
                 <Trash2 className="h-4 w-4" />
                 删除
@@ -949,6 +987,9 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               docKey={doc.id}
               bytes={displayBytes}
               title={doc.title}
+              hideFloatingTools={floatingToolsHidden}
+              onHideFloatingTools={handleHideFloatingTools}
+              findTriggerNonce={findTriggerNonce}
               onOpenWithExternalApp={() => void actions.openDocumentWithExternalApp(doc.id)}
             />
           )
@@ -965,6 +1006,9 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             html={displayNormalizedHtml}
             title={doc.title}
             viewportMode={isHtml ? viewportMode : 'mobile'}
+            hideFloatingTools={floatingToolsHidden}
+            onHideFloatingTools={handleHideFloatingTools}
+            findTriggerNonce={findTriggerNonce}
             onSwitchCompatibleMode={
               isHtml && state.settings.securityMode === 'strict-offline'
                 ? handleSwitchCompatibleMode
@@ -1122,11 +1166,39 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                 type="button"
                 onClick={() => {
                   setMenuOpen(false);
+                  setFindTriggerNonce((n) => n + 1);
+                }}
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ '--stagger-i': 0 } as React.CSSProperties}
+              >
+                <Search className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                页内查找
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void actions.setHideReaderFloatingTool(!floatingToolsHidden);
+                }}
+                className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                style={{ '--stagger-i': 1 } as React.CSSProperties}
+              >
+                {floatingToolsHidden ? (
+                  <Eye className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                ) : (
+                  <EyeOff className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                )}
+                {floatingToolsHidden ? '显示右下角工具' : '隐藏右下角工具'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
                   setRenameDraft(doc.title);
                   setRenaming(true);
                 }}
                 className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                style={{ '--stagger-i': 0 } as React.CSSProperties}
+                style={{ '--stagger-i': 2 } as React.CSSProperties}
               >
                 <Pencil className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 重命名
@@ -1139,7 +1211,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   await actions.toggleStar(doc.id);
                 }}
                 className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                style={{ '--stagger-i': 1 } as React.CSSProperties}
+                style={{ '--stagger-i': 3 } as React.CSSProperties}
               >
                 <span className="relative inline-flex shrink-0 items-center justify-center">
                   <Star
@@ -1158,7 +1230,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   void actions.openDocumentWithExternalApp(doc.id);
                 }}
                 className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                style={{ '--stagger-i': 2 } as React.CSSProperties}
+                style={{ '--stagger-i': 4 } as React.CSSProperties}
               >
                 <ExternalLink className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 用其他应用打开
@@ -1170,7 +1242,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setInfoOpen(true);
                 }}
                 className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                style={{ '--stagger-i': 3 } as React.CSSProperties}
+                style={{ '--stagger-i': 5 } as React.CSSProperties}
               >
                 <Info className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 文档信息
@@ -1183,7 +1255,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                   setConfirmDelete(true);
                 }}
                 className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                style={{ color: 'var(--zp-danger)', '--stagger-i': 4 } as React.CSSProperties}
+                style={{ color: 'var(--zp-danger)', '--stagger-i': 6 } as React.CSSProperties}
               >
                 <Trash2 className="h-[22px] w-[22px] shrink-0" />
                 删除

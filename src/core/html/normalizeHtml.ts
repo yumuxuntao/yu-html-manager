@@ -186,12 +186,14 @@ const SANDBOX_SHIM_SCRIPT = `<script data-hv-shim>
       }
     }
   }
+  var curZoom=1;
   window.addEventListener('message',function(ev){
     if(ev.source!==window.parent)return;
     var d=ev.data;
     if(!d||typeof d!=='object')return;
     if(d.type==='hv:set-zoom'&&typeof d.zoom==='number'&&isFinite(d.zoom)){
-      var z=Math.max(0.5,Math.min(3,d.zoom));
+      var z=Math.max(0.5,Math.min(3.5,d.zoom));
+      curZoom=z;
       document.documentElement.style.zoom=String(z);
       return;
     }
@@ -247,6 +249,99 @@ const SANDBOX_SHIM_SCRIPT = `<script data-hv-shim>
       });
     }
   });
+  var pinchActive=false,pinchReady=false,pinchMoved=false;
+  var pinchStartDist=0,pinchStartZoom=1,pinchStartMidX=0,pinchStartMidY=0;
+  var pinchAnchorX=0,pinchAnchorY=0,pinchStartScrollX=0,pinchStartScrollY=0;
+  var pinchPendingZoom=1,pinchPendingPanX=0,pinchPendingPanY=0,pinchRaf=null;
+  function pinchDist(a,b){
+    return Math.hypot((b.screenX||0)-(a.screenX||0),(b.screenY||0)-(a.screenY||0));
+  }
+  function initPinch(t0,t1){
+    var d=pinchDist(t0,t1);
+    if(d<10)return false;
+    pinchStartDist=d;
+    pinchStartZoom=curZoom;
+    pinchStartMidX=((t0.screenX||0)+(t1.screenX||0))/2;
+    pinchStartMidY=((t0.screenY||0)+(t1.screenY||0))/2;
+    var vw=window.innerWidth||document.documentElement.clientWidth||360;
+    var vh=window.innerHeight||document.documentElement.clientHeight||640;
+    pinchAnchorX=Math.max(0,Math.min(vw,((t0.clientX||0)+(t1.clientX||0))/2));
+    pinchAnchorY=Math.max(0,Math.min(vh,((t0.clientY||0)+(t1.clientY||0))/2));
+    pinchStartScrollX=window.scrollX||document.documentElement.scrollLeft||0;
+    pinchStartScrollY=window.scrollY||document.documentElement.scrollTop||0;
+    pinchPendingZoom=curZoom;
+    pinchPendingPanX=0;
+    pinchPendingPanY=0;
+    pinchReady=true;
+    return true;
+  }
+  function commitPinchFrame(){
+    pinchRaf=null;
+    if(!pinchActive||!pinchReady)return;
+    var nextZoom=pinchPendingZoom;
+    var scaleRatio=nextZoom/Math.max(0.01,pinchStartZoom);
+    curZoom=nextZoom;
+    document.documentElement.style.zoom=String(nextZoom);
+    var targetX=(pinchStartScrollX+pinchAnchorX)*scaleRatio-(pinchAnchorX+pinchPendingPanX);
+    var targetY=(pinchStartScrollY+pinchAnchorY)*scaleRatio-(pinchAnchorY+pinchPendingPanY);
+    try{window.scrollTo(Math.max(0,Math.round(targetX)),Math.max(0,Math.round(targetY)));}catch(_){}
+    try{window.parent.postMessage({type:'hv:zoom-changed',zoom:nextZoom,gesturing:true},'*');}catch(_){}
+  }
+  function finishPinch(){
+    if(!pinchActive)return;
+    if(pinchRaf!==null){
+      try{cancelAnimationFrame(pinchRaf);}catch(_){}
+      if(pinchReady&&pinchMoved)commitPinchFrame();
+      pinchRaf=null;
+    }
+    var hadMoved=pinchMoved;
+    pinchActive=false;
+    pinchReady=false;
+    pinchMoved=false;
+    if(hadMoved){
+      try{window.parent.postMessage({type:'hv:zoom-changed',zoom:curZoom,gesturing:false},'*');}catch(_){}
+    }
+  }
+  document.addEventListener('touchstart',function(ev){
+    if(ev.touches&&ev.touches.length===2){
+      pinchActive=true;
+      pinchMoved=false;
+      pinchReady=false;
+      initPinch(ev.touches[0],ev.touches[1]);
+    }else if(pinchActive){
+      finishPinch();
+    }
+  },{passive:true});
+  document.addEventListener('touchmove',function(ev){
+    if(!ev.touches||ev.touches.length!==2)return;
+    if(ev.cancelable)ev.preventDefault();
+    if(!pinchActive){
+      pinchActive=true;
+      pinchMoved=false;
+      pinchReady=false;
+    }
+    var t0=ev.touches[0],t1=ev.touches[1];
+    if(!pinchReady&&!initPinch(t0,t1))return;
+    var d=pinchDist(t0,t1);
+    if(d<4)return;
+    var nextZoom=Math.max(0.5,Math.min(3.5,pinchStartZoom*(d/pinchStartDist)));
+    var midX=((t0.screenX||0)+(t1.screenX||0))/2;
+    var midY=((t0.screenY||0)+(t1.screenY||0))/2;
+    if(!pinchMoved&&Math.abs(d-pinchStartDist)<3&&Math.abs(nextZoom-pinchStartZoom)<0.005)return;
+    pinchMoved=true;
+    pinchPendingZoom=nextZoom;
+    pinchPendingPanX=midX-pinchStartMidX;
+    pinchPendingPanY=midY-pinchStartMidY;
+    if(pinchRaf===null){
+      pinchRaf=requestAnimationFrame(commitPinchFrame);
+    }
+  },{passive:false});
+  document.addEventListener('touchend',function(ev){
+    if(pinchActive&&(!ev.touches||ev.touches.length<2))finishPinch();
+  },{passive:true});
+  document.addEventListener('touchcancel',function(){
+    if(pinchActive)finishPinch();
+  },{passive:true});
   var scrollTimer=null;
   window.addEventListener('scroll',function(){
     if(scrollTimer)return;
@@ -407,9 +502,132 @@ function findRealTag(html: string, targetTag: string, startAt = 0, findClosing =
   return null;
 }
 
+const VIEWPORT_NAME_ATTR_RE = /\sname\s*=\s*(?:"viewport"|'viewport'|viewport)(?=[\s/>]|$)/i;
+
 /**
- * Rewrites legacy charset/content-type <meta> tags and detects viewport <meta> strictly on real
- * HTML tags inside <head>, using zero-allocation character-code scanning.
+ * Gently relaxes zoom-locking directives (`user-scalable=no/0`, `maximum-scale<=1`)
+ * on an existing `<meta name="viewport">` tag while preserving all other directives.
+ */
+function relaxViewportMetaTag(rawTag: string): string {
+  const quotedMatch = /(^|\s)(content\s*=\s*)(["'])([\s\S]*?)\3/i.exec(rawTag);
+  const unquotedMatch = quotedMatch ? null : /(^|\s)(content\s*=\s*)([^\s"'<>/]+)/i.exec(rawTag);
+  const match = quotedMatch ?? unquotedMatch;
+  if (!match) return rawTag;
+
+  const leading = match[1];
+  const prefix = match[2];
+  const quote = quotedMatch ? quotedMatch[3] : '"';
+  const originalContent = quotedMatch ? quotedMatch[4] : match[3];
+  const parts = originalContent.split(/[,;]/);
+
+  let changed = false;
+  const kept: string[] = [];
+  for (const rawPart of parts) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    const eq = part.indexOf('=');
+    if (eq !== -1) {
+      const key = part.slice(0, eq).trim().toLowerCase();
+      const val = part.slice(eq + 1).trim().toLowerCase();
+      if (key === 'user-scalable' && (val === 'no' || val === '0' || val === 'false')) {
+        changed = true;
+        continue;
+      }
+      if (key === 'maximum-scale') {
+        const num = Number.parseFloat(val);
+        if (Number.isFinite(num) && num <= 1) {
+          changed = true;
+          continue;
+        }
+      }
+    }
+    kept.push(part);
+  }
+
+  if (!changed) return rawTag;
+  const nextContent = kept.length > 0 ? kept.join(', ') : 'width=device-width, initial-scale=1.0';
+  return (
+    rawTag.slice(0, match.index) +
+    `${leading}${prefix}${quote}${nextContent}${quote}` +
+    rawTag.slice(match.index + match[0].length)
+  );
+}
+
+/**
+ * Detects and relaxes any real `<meta name="viewport">` tags within a leading HTML chunk
+ * (for documents that contain `<html>` without an explicit `<head>`), skipping comments/scripts/styles.
+ */
+function relaxLeadingViewportMeta(chunk: string): { chunk: string; hasViewport: boolean } {
+  const len = chunk.length;
+  let i = 0;
+  let out = '';
+  let hasViewport = false;
+
+  while (i < len) {
+    const lt = chunk.indexOf('<', i);
+    if (lt === -1) {
+      out += chunk.slice(i);
+      break;
+    }
+    out += chunk.slice(i, lt);
+
+    if (startsWithIgnoreCase(chunk, lt, '<!--')) {
+      const endComment = chunk.indexOf('-->', lt + 4);
+      const next = endComment === -1 ? len : endComment + 3;
+      out += chunk.slice(lt, next);
+      i = next;
+      continue;
+    }
+
+    let p = lt + 1;
+    const isClosing = p < len && chunk.charCodeAt(p) === 47;
+    if (isClosing) p++;
+
+    if (p >= len || !isAsciiAlpha(chunk.charCodeAt(p))) {
+      out += '<';
+      i = lt + 1;
+      continue;
+    }
+
+    const nameStart = p;
+    p++;
+    while (p < len && isAsciiTagNameChar(chunk.charCodeAt(p))) p++;
+    const nameEnd = p;
+
+    const gt = scanTagEnd(chunk, nameEnd);
+
+    if (!isClosing) {
+      if (equalsIgnoreCase(chunk, nameStart, nameEnd, 'meta')) {
+        const rawTag = chunk.slice(lt, gt + 1);
+        if (VIEWPORT_NAME_ATTR_RE.test(rawTag)) {
+          hasViewport = true;
+          out += relaxViewportMetaTag(rawTag);
+          i = gt + 1;
+          continue;
+        }
+      } else if (equalsIgnoreCase(chunk, nameStart, nameEnd, 'script')) {
+        const next = findClosingRawTagEnd(chunk, 'script', gt + 1);
+        out += chunk.slice(lt, next);
+        i = next;
+        continue;
+      } else if (equalsIgnoreCase(chunk, nameStart, nameEnd, 'style')) {
+        const next = findClosingRawTagEnd(chunk, 'style', gt + 1);
+        out += chunk.slice(lt, next);
+        i = next;
+        continue;
+      }
+    }
+
+    out += chunk.slice(lt, gt + 1);
+    i = gt + 1;
+  }
+
+  return { chunk: hasViewport ? out : chunk, hasViewport };
+}
+
+/**
+ * Rewrites legacy charset/content-type <meta> tags and relaxes/detects viewport <meta> strictly on
+ * real HTML tags inside <head>, using zero-allocation character-code scanning.
  */
 function processHeadInner(headChunk: string): { headBody: string; hasViewport: boolean } {
   const len = headChunk.length;
@@ -452,8 +670,11 @@ function processHeadInner(headChunk: string): { headBody: string; hasViewport: b
 
     if (!isClosing && equalsIgnoreCase(headChunk, nameStart, nameEnd, 'meta')) {
       const rawTag = headChunk.slice(lt, gt + 1);
-      if (/name\s*=\s*["']?viewport["']?(?:[\s/>]|$)/i.test(rawTag)) {
+      if (VIEWPORT_NAME_ATTR_RE.test(rawTag)) {
         hasViewport = true;
+        out += relaxViewportMetaTag(rawTag);
+        i = gt + 1;
+        continue;
       }
       // Strip residual CSP meta (expired nonces from saved pages break scripts & shims)
       if (/http-equiv\s*=\s*["']?content-security-policy["']?(?:[\s/>]|$)/i.test(rawTag)) {
@@ -599,11 +820,14 @@ ${rawHtml}
   }
 
   if (htmlTag) {
-    const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(rawHtml.slice(0, Math.min(rawHtml.length, 4096)));
-    const synthHead = `\n<head>\n<meta charset="UTF-8" />\n${cspMeta}\n${hasViewport ? '' : `${viewportMeta}\n`}${SANDBOX_SHIM_SCRIPT}\n</head>\n`;
+    const restStart = htmlTag.end;
+    const scanEnd = Math.min(rawHtml.length, restStart + 4096);
+    const leading = relaxLeadingViewportMeta(rawHtml.slice(restStart, scanEnd));
+    const synthHead = `\n<head>\n<meta charset="UTF-8" />\n${cspMeta}\n${leading.hasViewport ? '' : `${viewportMeta}\n`}${SANDBOX_SHIM_SCRIPT}\n</head>\n`;
     return {
       isFragment: false,
-      normalizedHtml: rawHtml.slice(0, htmlTag.end) + synthHead + rawHtml.slice(htmlTag.end),
+      normalizedHtml:
+        rawHtml.slice(0, restStart) + synthHead + leading.chunk + rawHtml.slice(scanEnd),
     };
   }
 

@@ -6,9 +6,12 @@ import {
   Code2,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   Monitor,
   MoreHorizontal,
   Pencil,
+  Search,
   Smartphone,
   Star,
   Trash2,
@@ -37,6 +40,7 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
   const [renaming, setRenaming] = useState(false);
   const [renameText, setRenameText] = useState('');
   const [statusExpanded, setStatusExpanded] = useState(true);
+  const [findTriggerNonce, setFindTriggerNonce] = useState(0);
 
   useEffect(() => {
     setViewportMode(state.settings.defaultViewport);
@@ -56,6 +60,12 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
   const handleSwitchCompatible = React.useCallback(() => {
     void actions.setSecurityMode('compatible');
   }, [actions]);
+
+  const handleHideFloatingTools = React.useCallback(() => {
+    void actions.setHideReaderFloatingTool(true);
+  }, [actions]);
+
+  const floatingToolsHidden = Boolean(state.settings.hideReaderFloatingTool);
 
   if (!doc) return null;
 
@@ -190,6 +200,9 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
               docKey={doc.id}
               bytes={state.activeDocBytes}
               title={doc.title}
+              hideFloatingTools={floatingToolsHidden}
+              onHideFloatingTools={handleHideFloatingTools}
+              findTriggerNonce={findTriggerNonce}
               onOpenWithExternalApp={() => void actions.openDocumentWithExternalApp(doc.id)}
             />
           )
@@ -203,6 +216,9 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
             html={state.activeDocNormalizedHtml}
             title={doc.title}
             viewportMode={isHtml ? viewportMode : 'mobile'}
+            hideFloatingTools={floatingToolsHidden}
+            onHideFloatingTools={handleHideFloatingTools}
+            findTriggerNonce={findTriggerNonce}
             onSwitchCompatibleMode={
               isHtml && state.settings.securityMode === 'strict-offline'
                 ? handleSwitchCompatible
@@ -292,6 +308,32 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
               </div>
             </div>
             <div className="space-y-0.5 py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setFindTriggerNonce((n) => n + 1);
+                }}
+                className="flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium active:opacity-75"
+              >
+                <Search className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--bento-text-muted)' }} />
+                页内查找
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void actions.setHideReaderFloatingTool(!floatingToolsHidden);
+                }}
+                className="flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium active:opacity-75"
+              >
+                {floatingToolsHidden ? (
+                  <Eye className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--bento-text-muted)' }} />
+                ) : (
+                  <EyeOff className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--bento-text-muted)' }} />
+                )}
+                {floatingToolsHidden ? '显示右下角工具' : '隐藏右下角工具'}
+              </button>
               <button
                 type="button"
                 onClick={() => {

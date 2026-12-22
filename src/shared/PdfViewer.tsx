@@ -1,8 +1,9 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  EyeOff,
   FileWarning,
   Loader2,
   Minus,
@@ -21,6 +22,9 @@ export interface PdfViewerProps {
   bytes: Uint8Array;
   title: string;
   className?: string;
+  hideFloatingTools?: boolean;
+  onHideFloatingTools?: () => void;
+  findTriggerNonce?: number;
   onPageCountResolved?: (pageCount: number) => void;
   onOpenWithExternalApp?: () => void;
 }
@@ -56,8 +60,20 @@ interface CachedPageTextItem {
   height: number;
 }
 
-const ZOOM_STEPS = [75, 100, 125, 150, 200] as const;
+const ZOOM_STEPS = [75, 100, 125, 150, 200, 250, 300] as const;
+const MIN_PINCH_ZOOM = 50;
+const MAX_PINCH_ZOOM = 350;
 const EVICT_PAGE_DISTANCE = 8;
+
+interface PinchRestoreTarget {
+  anchorPageNum: number | null;
+  pageFracX: number;
+  pageFracY: number;
+  contentFracX: number;
+  contentFracY: number;
+  lastViewX: number;
+  lastViewY: number;
+}
 const MAX_SCROLL_MEMORY = 60;
 const DEFAULT_PAGE_SIZE: PageNaturalSize = { width: 595, height: 842 };
 
@@ -96,8 +112,19 @@ function describePdfLoadError(err: unknown): { title: string; detail: string } {
 }
 
 export const PdfViewer: React.FC<PdfViewerProps> = memo(
-  ({ docKey, bytes, title, className = '', onPageCountResolved, onOpenWithExternalApp }) => {
+  ({
+    docKey,
+    bytes,
+    title,
+    className = '',
+    hideFloatingTools = false,
+    onHideFloatingTools,
+    findTriggerNonce,
+    onPageCountResolved,
+    onOpenWithExternalApp,
+  }) => {
     const scrollRef = useRef<HTMLDivElement | null>(null);
+    const contentRef = useRef<HTMLDivElement | null>(null);
     const findInputRef = useRef<HTMLInputElement | null>(null);
     const pageInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -126,10 +153,21 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
 
     // Reader toolbar states
     const [zoomPct, setZoomPct] = useState<number>(100);
+    const [zoomPillVisible, setZoomPillVisible] = useState(false);
+    const [pinchCommitNonce, setPinchCommitNonce] = useState(0);
     const [nightFilter, setNightFilter] = useState(false);
-    const [toolsOpen, setToolsOpen] = useState(true);
+    const [toolsOpen, setToolsOpen] = useState(false);
     const [pageJumpOpen, setPageJumpOpen] = useState(false);
     const [pageJumpInput, setPageJumpInput] = useState('1');
+
+    const zoomPctRef = useRef<number>(100);
+    zoomPctRef.current = zoomPct;
+    const zoomPillVisibleRef = useRef<boolean>(false);
+    const liveZoomTextRef = useRef<number | null>(null);
+    const zoomPillLabelRef = useRef<HTMLSpanElement | null>(null);
+    const zoomPillTimerRef = useRef<number | null>(null);
+    const pendingPinchRestoreRef = useRef<PinchRestoreTarget | null>(null);
+    const prevFindTriggerRef = useRef<number>(findTriggerNonce ?? 0);
 
     // In-page cross-page search states
     const [findOpen, setFindOpen] = useState(false);
@@ -204,6 +242,16 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
       setFindQuery('');
       setFindOpen(false);
       setPageJumpOpen(false);
+      zoomPctRef.current = 100;
+      setZoomPct(100);
+      liveZoomTextRef.current = null;
+      zoomPillVisibleRef.current = false;
+      setZoomPillVisible(false);
+      pendingPinchRestoreRef.current = null;
+      if (zoomPillTimerRef.current !== null) {
+        window.clearTimeout(zoomPillTimerRef.current);
+        zoomPillTimerRef.current = null;
+      }
 
       (async () => {
         try {
@@ -262,6 +310,296 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
         }
       };
     }, [bytes, cancelAllRenderTasks]);
+
+    useEffect(() => {
+      if (hideFloatingTools) {
+        setToolsOpen(false);
+      }
+    }, [hideFloatingTools]);
+
+    useEffect(() => {
+      if (findTriggerNonce && findTriggerNonce !== prevFindTriggerRef.current) {
+        prevFindTriggerRef.current = findTriggerNonce;
+        setFindOpen(true);
+        requestAnimationFrame(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        });
+      }
+    }, [findTriggerNonce]);
+
+    useEffect(() => {
+      return () => {
+        if (zoomPillTimerRef.current !== null) {
+          window.clearTimeout(zoomPillTimerRef.current);
+        }
+      };
+    }, []);
+
+    const scheduleZoomPillHide = useCallback((delayMs = 1400) => {
+      if (zoomPillTimerRef.current !== null) {
+        window.clearTimeout(zoomPillTimerRef.current);
+      }
+      zoomPillTimerRef.current = window.setTimeout(() => {
+        zoomPillTimerRef.current = null;
+        zoomPillVisibleRef.current = false;
+        setZoomPillVisible(false);
+      }, delayMs);
+    }, []);
+
+    // Restore scroll anchor & clear GPU preview transform synchronously after zoomPct layout updates
+    useLayoutEffect(() => {
+      const pending = pendingPinchRestoreRef.current;
+      if (!pending) return;
+      pendingPinchRestoreRef.current = null;
+
+      const scrollEl = scrollRef.current;
+      const contentEl = contentRef.current;
+      if (contentEl) {
+        contentEl.style.transform = '';
+        contentEl.style.transformOrigin = '';
+        contentEl.style.willChange = '';
+      }
+      if (!scrollEl) return;
+
+      const scrollRect = scrollEl.getBoundingClientRect();
+      const anchorEl =
+        pending.anchorPageNum !== null ? pageElMapRef.current.get(pending.anchorPageNum) : undefined;
+      if (anchorEl) {
+        const pageRect = anchorEl.getBoundingClientRect();
+        const curFocalViewX = pageRect.left - scrollRect.left + pending.pageFracX * pageRect.width;
+        const curFocalViewY = pageRect.top - scrollRect.top + pending.pageFracY * pageRect.height;
+        scrollEl.scrollLeft = Math.max(0, Math.round(scrollEl.scrollLeft + curFocalViewX - pending.lastViewX));
+        scrollEl.scrollTop = Math.max(0, Math.round(scrollEl.scrollTop + curFocalViewY - pending.lastViewY));
+      } else if (contentEl) {
+        const contentRect = contentEl.getBoundingClientRect();
+        const curFocalViewX = contentRect.left - scrollRect.left + pending.contentFracX * contentRect.width;
+        const curFocalViewY = contentRect.top - scrollRect.top + pending.contentFracY * contentRect.height;
+        scrollEl.scrollLeft = Math.max(0, Math.round(scrollEl.scrollLeft + curFocalViewX - pending.lastViewX));
+        scrollEl.scrollTop = Math.max(0, Math.round(scrollEl.scrollTop + curFocalViewY - pending.lastViewY));
+      }
+    }, [zoomPct, pinchCommitNonce]);
+
+    // Smooth 60fps GPU-composited two-finger pinch-to-zoom (50% ~ 350%) on scroll container
+    useEffect(() => {
+      const scrollEl = scrollRef.current;
+      const contentEl = contentRef.current;
+      if (!scrollEl || !contentEl || hasLoadError || pageCount <= 0) return;
+
+      let active = false;
+      let ready = false;
+      let moved = false;
+      let startDist = 0;
+      let startZoom = 100;
+      let startViewX = 0;
+      let startViewY = 0;
+      let lastViewX = 0;
+      let lastViewY = 0;
+      let originX = 0;
+      let originY = 0;
+      let anchorPageNum: number | null = null;
+      let pageFracX = 0.5;
+      let pageFracY = 0.5;
+      let contentFracX = 0.5;
+      let contentFracY = 0.5;
+      let targetZoom = 100;
+      let panX = 0;
+      let panY = 0;
+      let rafId: number | null = null;
+
+      const calcDist = (t0: Touch, t1: Touch) =>
+        Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+
+      const initGesture = (t0: Touch, t1: Touch): boolean => {
+        const d = calcDist(t0, t1);
+        if (d < 10) return false;
+        // Clear any leftover GPU preview transform before measuring layout rects
+        if (contentEl.style.transform) {
+          contentEl.style.transform = '';
+          contentEl.style.transformOrigin = '';
+          contentEl.style.willChange = '';
+        }
+        pendingPinchRestoreRef.current = null;
+
+        const scrollRect = scrollEl.getBoundingClientRect();
+        const contentRect = contentEl.getBoundingClientRect();
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+
+        startDist = d;
+        startZoom = zoomPctRef.current;
+        targetZoom = startZoom;
+        startViewX = midX - scrollRect.left;
+        startViewY = midY - scrollRect.top;
+        lastViewX = startViewX;
+        lastViewY = startViewY;
+        originX = midX - contentRect.left;
+        originY = midY - contentRect.top;
+        contentFracX = originX / Math.max(1, contentRect.width);
+        contentFracY = originY / Math.max(1, contentRect.height);
+        panX = 0;
+        panY = 0;
+
+        // Find the page under the pinch midpoint for pixel-accurate scroll restoration
+        anchorPageNum = null;
+        let bestDist = Number.POSITIVE_INFINITY;
+        pageElMapRef.current.forEach((node, pNum) => {
+          const r = node.getBoundingClientRect();
+          const distY = midY < r.top ? r.top - midY : midY > r.bottom ? midY - r.bottom : 0;
+          if (distY < bestDist) {
+            bestDist = distY;
+            anchorPageNum = pNum;
+            pageFracX = (midX - r.left) / Math.max(1, r.width);
+            pageFracY = (midY - r.top) / Math.max(1, r.height);
+          }
+        });
+
+        ready = true;
+        return true;
+      };
+
+      const applyTransformFrame = () => {
+        rafId = null;
+        if (!active || !ready) return;
+        const liveScale = targetZoom / Math.max(1, startZoom);
+        const rounded = Math.round(targetZoom);
+        contentEl.style.willChange = 'transform';
+        contentEl.style.transformOrigin = `${originX}px ${originY}px`;
+        contentEl.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${liveScale})`;
+        liveZoomTextRef.current = rounded;
+        if (zoomPillLabelRef.current) {
+          zoomPillLabelRef.current.textContent = `${rounded}%`;
+        }
+        if (!zoomPillVisibleRef.current) {
+          zoomPillVisibleRef.current = true;
+          setZoomPillVisible(true);
+        }
+      };
+
+      const finishGesture = () => {
+        if (!active) return;
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        const didMove = moved;
+        active = false;
+        ready = false;
+        moved = false;
+        liveZoomTextRef.current = null;
+
+        if (!didMove) {
+          contentEl.style.transform = '';
+          contentEl.style.transformOrigin = '';
+          contentEl.style.willChange = '';
+          return;
+        }
+
+        const finalZoom = Math.max(MIN_PINCH_ZOOM, Math.min(MAX_PINCH_ZOOM, Math.round(targetZoom)));
+        zoomPctRef.current = finalZoom;
+        if (zoomPillLabelRef.current) {
+          zoomPillLabelRef.current.textContent = `${finalZoom}%`;
+        }
+        scheduleZoomPillHide(1400);
+
+        if (finalZoom === startZoom) {
+          contentEl.style.transform = '';
+          contentEl.style.transformOrigin = '';
+          contentEl.style.willChange = '';
+          scrollEl.scrollLeft = Math.max(0, Math.round(scrollEl.scrollLeft - panX));
+          scrollEl.scrollTop = Math.max(0, Math.round(scrollEl.scrollTop - panY));
+          return;
+        }
+
+        pendingPinchRestoreRef.current = {
+          anchorPageNum,
+          pageFracX,
+          pageFracY,
+          contentFracX,
+          contentFracY,
+          lastViewX,
+          lastViewY,
+        };
+        setZoomPct(finalZoom);
+        setPinchCommitNonce((n) => n + 1);
+      };
+
+      const onTouchStart = (e: TouchEvent) => {
+        if (e.touches.length === 2) {
+          active = true;
+          ready = false;
+          moved = false;
+          if (zoomPillTimerRef.current !== null) {
+            window.clearTimeout(zoomPillTimerRef.current);
+            zoomPillTimerRef.current = null;
+          }
+          initGesture(e.touches[0], e.touches[1]);
+        } else if (active) {
+          finishGesture();
+        }
+      };
+
+      const onTouchMove = (e: TouchEvent) => {
+        if (e.touches.length !== 2) return;
+        if (e.cancelable) e.preventDefault();
+        if (!active) {
+          active = true;
+          ready = false;
+          moved = false;
+        }
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        if (!ready && !initGesture(t0, t1)) return;
+
+        const d = calcDist(t0, t1);
+        if (d < 4) return;
+        const nextZoom = Math.max(
+          MIN_PINCH_ZOOM,
+          Math.min(MAX_PINCH_ZOOM, startZoom * (d / startDist))
+        );
+        if (!moved && Math.abs(d - startDist) < 3 && Math.abs(nextZoom - startZoom) < 0.5) return;
+
+        const scrollRect = scrollEl.getBoundingClientRect();
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+        moved = true;
+        targetZoom = nextZoom;
+        lastViewX = midX - scrollRect.left;
+        lastViewY = midY - scrollRect.top;
+        panX = lastViewX - startViewX;
+        panY = lastViewY - startViewY;
+
+        if (rafId === null) {
+          rafId = requestAnimationFrame(applyTransformFrame);
+        }
+      };
+
+      const onTouchEnd = (e: TouchEvent) => {
+        if (active && e.touches.length < 2) {
+          finishGesture();
+        }
+      };
+
+      const onTouchCancel = () => {
+        if (active) finishGesture();
+      };
+
+      scrollEl.addEventListener('touchstart', onTouchStart, { passive: true });
+      scrollEl.addEventListener('touchmove', onTouchMove, { passive: false });
+      scrollEl.addEventListener('touchend', onTouchEnd, { passive: true });
+      scrollEl.addEventListener('touchcancel', onTouchCancel, { passive: true });
+
+      return () => {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        contentEl.style.transform = '';
+        contentEl.style.transformOrigin = '';
+        contentEl.style.willChange = '';
+        scrollEl.removeEventListener('touchstart', onTouchStart);
+        scrollEl.removeEventListener('touchmove', onTouchMove);
+        scrollEl.removeEventListener('touchend', onTouchEnd);
+        scrollEl.removeEventListener('touchcancel', onTouchCancel);
+      };
+    }, [hasLoadError, pageCount, scheduleZoomPillHide]);
 
     // Keyboard shortcut Ctrl/Cmd + F for in-PDF search
     useEffect(() => {
@@ -554,10 +892,13 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
 
     const stepZoom = useCallback((delta: number) => {
       setZoomPct((prev) => {
-        const idx = ZOOM_STEPS.indexOf(prev as (typeof ZOOM_STEPS)[number]);
-        const baseIdx = idx === -1 ? 1 : idx;
-        const nextIdx = Math.max(0, Math.min(ZOOM_STEPS.length - 1, baseIdx + delta));
-        return ZOOM_STEPS[nextIdx];
+        if (delta > 0) {
+          return ZOOM_STEPS.find((s) => s > prev) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
+        }
+        for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) {
+          if (ZOOM_STEPS[i] < prev) return ZOOM_STEPS[i];
+        }
+        return ZOOM_STEPS[0];
       });
     }, []);
 
@@ -823,6 +1164,42 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
           </div>
         )}
 
+        {/* Minimal pinch zoom indicator pill */}
+        {zoomPillVisible && (
+          <button
+            type="button"
+            disabled={zoomPct === 100}
+            onClick={() => {
+              liveZoomTextRef.current = null;
+              pendingPinchRestoreRef.current = null;
+              if (contentRef.current) {
+                contentRef.current.style.transform = '';
+                contentRef.current.style.transformOrigin = '';
+                contentRef.current.style.willChange = '';
+              }
+              zoomPctRef.current = 100;
+              setZoomPct(100);
+              if (zoomPillLabelRef.current) {
+                zoomPillLabelRef.current.textContent = '100%';
+              }
+              zoomPillVisibleRef.current = true;
+              setZoomPillVisible(true);
+              scheduleZoomPillHide(1000);
+            }}
+            aria-label={zoomPct !== 100 ? '重置缩放为 100%' : `当前缩放 ${zoomPct}%`}
+            className={`absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium tabular-nums shadow-md backdrop-blur-md transition-all duration-150 ${
+              findOpen ? 'top-16' : 'top-3'
+            } ${zoomPct !== 100 ? 'cursor-pointer active:scale-95' : 'pointer-events-none'}`}
+            style={{
+              background: 'rgba(24, 24, 27, 0.72)',
+              color: '#ffffff',
+            }}
+          >
+            <span ref={zoomPillLabelRef}>{`${liveZoomTextRef.current ?? zoomPct}%`}</span>
+            {zoomPct !== 100 && <span className="text-[11px] opacity-75">· 重置</span>}
+          </button>
+        )}
+
         {/* Loading overlay */}
         {loading && (
           <div
@@ -844,6 +1221,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
           style={{ WebkitOverflowScrolling: 'touch' }}
         >
           <div
+            ref={contentRef}
             className="mx-auto flex flex-col items-center gap-3"
             style={{
               minWidth: 'min-content',
@@ -916,7 +1294,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
         </div>
 
         {/* Bottom floating toolbar (SandboxFrame style) */}
-        {pageCount > 0 && (
+        {!hideFloatingTools && pageCount > 0 && (
           <div
             className="pointer-events-auto absolute right-3.5 z-20 flex max-w-[calc(100%-28px)] items-center gap-1.5"
             style={{ bottom: 'calc(14px + var(--hv-safe-bottom))' }}
@@ -1041,6 +1419,21 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
                 >
                   <Moon className="h-[18px] w-[18px]" />
                 </button>
+
+                {onHideFloatingTools && (
+                  <button
+                    type="button"
+                    aria-label="隐藏右下角悬浮按钮"
+                    title="隐藏悬浮按钮"
+                    onClick={() => {
+                      setToolsOpen(false);
+                      onHideFloatingTools();
+                    }}
+                    className="flex h-10 w-10 items-center justify-center rounded-full opacity-75 hover:opacity-100"
+                  >
+                    <EyeOff className="h-[18px] w-[18px]" />
+                  </button>
+                )}
               </div>
             )}
 

@@ -5,6 +5,7 @@ import type {
   AiConversationBinding,
   AppSettings,
   Category,
+  DocSortMode,
   HtmlContentRecord,
   HtmlDocument,
 } from '../types';
@@ -31,7 +32,26 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultViewport: 'mobile',
   fallbackAliasEnabled: true,
   homePrimaryView: 'docs',
+  hideReaderFloatingTool: false,
+  docSortMode: 'time',
 };
+
+export function compareDocuments(
+  a: HtmlDocument,
+  b: HtmlDocument,
+  mode: DocSortMode = 'time'
+): number {
+  if (mode === 'manual') {
+    const aHasOrder = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);
+    const bHasOrder = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder);
+    if (aHasOrder && bHasOrder) {
+      return a.sortOrder! - b.sortOrder! || b.updatedAt - a.updatedAt;
+    }
+    if (aHasOrder) return -1;
+    if (bHasOrder) return 1;
+  }
+  return b.updatedAt - a.updatedAt;
+}
 
 interface MetaEntry<T = unknown> {
   key: string;
@@ -377,15 +397,17 @@ class VaultDatabase {
       }
     }
 
+    const settings: AppSettings = { ...DEFAULT_SETTINGS, ...(rawSettings ?? {}) };
     const ensuredCategories = ensureInboxCategory(categories).sort((a, b) => a.sortOrder - b.sortOrder);
-    docs.sort((a, b) => b.updatedAt - a.updatedAt);
+    const sortMode: DocSortMode = settings.docSortMode === 'manual' ? 'manual' : 'time';
+    docs.sort((a, b) => compareDocuments(a, b, sortMode));
     bindings.sort((a, b) => b.updatedAt - a.updatedAt);
 
     return {
       docs,
       categories: ensuredCategories,
       bindings,
-      settings: { ...DEFAULT_SETTINGS, ...(rawSettings ?? {}) },
+      settings,
       contentMap,
     };
   }
@@ -514,6 +536,38 @@ class VaultDatabase {
       req.onsuccess = () => {
         const doc = req.result as HtmlDocument | undefined;
         if (doc) store.put({ ...doc, categoryId, updatedAt });
+      };
+    }
+    await idbTxDone(tx);
+  }
+
+  async batchUpdateDocumentSortOrders(
+    updates: Array<{ id: string; sortOrder: number }>
+  ): Promise<void> {
+    if (updates.length === 0) return;
+    await this.init();
+    const orderById = new Map<string, number>();
+    for (const item of updates) {
+      if (item && typeof item.id === 'string' && Number.isFinite(item.sortOrder)) {
+        orderById.set(item.id, item.sortOrder);
+      }
+    }
+    if (orderById.size === 0) return;
+
+    if (this.mem) {
+      for (const [docId, sortOrder] of orderById.entries()) {
+        const doc = this.mem.documents.get(docId);
+        if (doc) this.mem.documents.set(docId, { ...doc, sortOrder });
+      }
+      return;
+    }
+    const tx = this.db!.transaction(STORE_DOCUMENTS, 'readwrite');
+    const store = tx.objectStore(STORE_DOCUMENTS);
+    for (const [docId, sortOrder] of orderById.entries()) {
+      const req = store.get(docId);
+      req.onsuccess = () => {
+        const doc = req.result as HtmlDocument | undefined;
+        if (doc) store.put({ ...doc, sortOrder });
       };
     }
     await idbTxDone(tx);

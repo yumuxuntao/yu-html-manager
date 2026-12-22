@@ -320,6 +320,31 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
                 />
               </div>
 
+              {/* Hide reader floating tool button toggle */}
+              <div
+                className="flex min-h-[56px] items-center justify-between gap-3 border-t px-4 py-3 text-[15px]"
+                style={{ borderColor: 'var(--hv-border)' }}
+              >
+                <div className="min-w-0">
+                  <div>隐藏阅读悬浮按钮</div>
+                  <div className="mt-0.5 text-[12px]" style={{ color: 'var(--hv-text-muted)' }}>
+                    阅读文档时隐藏右下角工具球，可在右上角「⋯」恢复
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="隐藏阅读悬浮按钮"
+                  aria-checked={Boolean(state.settings.hideReaderFloatingTool)}
+                  onClick={() =>
+                    void actions.setHideReaderFloatingTool(!state.settings.hideReaderFloatingTool)
+                  }
+                  className="hv-switch shrink-0"
+                >
+                  <span aria-hidden="true" className="hv-switch-thumb" />
+                </button>
+              </div>
+
               {/* Fallback system open-with alias toggle */}
               <div
                 className="flex min-h-[56px] items-center justify-between gap-3 border-t px-4 py-3 text-[15px]"

@@ -7,11 +7,13 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardPaste,
+  Clock,
   Database,
   Download,
   ExternalLink,
   FileUp,
   FolderInput,
+  GripVertical,
   Moon,
   MoreHorizontal,
   Pencil,
@@ -28,7 +30,7 @@ import { DOCUMENT_FILE_ACCEPT, getDocumentFormat, getFormatMeta } from '../../co
 import { sanitizeCoverImageUrl } from '../../core/html';
 import type { AppController, Category, HtmlDocument } from '../../core/types';
 import { BACK_PRIORITY, useBackHandler } from '../../shared/useBackHandler';
-import { useLongPress } from '../../shared/useLongPress';
+import { useXiaomiReorder } from '../../shared/useXiaomiReorder';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
 import { ZEN_CATEGORY_SWATCHES, formatShortTime, groupDocumentsByTime, renderCategoryIcon } from './helpers';
 
@@ -40,9 +42,205 @@ interface PaperLibraryViewProps {
   enterBatchNonce?: number;
   onExitFolderDetail?: () => void;
   onBatchModeChange?: (active: boolean) => void;
+  onReorderDraggingChange?: (dragging: boolean) => void;
   quickImportCategoryId?: string | null;
   onFinishQuickImport?: () => void;
 }
+
+interface DesktopCategoryDocListProps {
+  items: HtmlDocument[];
+  batchMode: boolean;
+  batchBusy: boolean;
+  canReorder: boolean;
+  activeDocId: string | null;
+  selectedIds: Set<string>;
+  exitingDocIds: Set<string>;
+  exitingDocIdsRef: React.RefObject<Set<string>>;
+  starPopMap: Record<string, number>;
+  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+  onEnterBatchMode: (docId: string) => void;
+  onToggleSelect: (docId: string) => void;
+  onOpenDoc: (docId: string) => void;
+  onActionDoc: (doc: HtmlDocument) => void;
+  onReorder: (orderedIds: string[]) => Promise<void>;
+  renderSelectDot: (checked: boolean, size?: 'sm' | 'md') => React.ReactNode;
+}
+
+const DesktopCategoryDocList: React.FC<DesktopCategoryDocListProps> = ({
+  items,
+  batchMode,
+  batchBusy,
+  canReorder,
+  activeDocId,
+  selectedIds,
+  exitingDocIds,
+  exitingDocIdsRef,
+  starPopMap,
+  scrollContainerRef,
+  onEnterBatchMode,
+  onToggleSelect,
+  onOpenDoc,
+  onActionDoc,
+  onReorder,
+  renderSelectDot,
+}) => {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const itemIds = useMemo(() => items.map((d) => d.id), [items]);
+  const reorder = useXiaomiReorder({
+    itemIds,
+    reorderEnabled: canReorder && !batchBusy && exitingDocIds.size === 0,
+    longPressEnabled: !batchMode && !batchBusy,
+    scrollContainerRef,
+    listContainerRef: listRef,
+    onLongPressTap: onEnterBatchMode,
+    onReorder,
+  });
+
+  return (
+    <div
+      ref={listRef}
+      className="zp-reorder-list"
+      data-variant="sidebar"
+      data-reordering={reorder.isActive ? 'true' : 'false'}
+    >
+      {reorder.isActive && (
+        <div
+          ref={reorder.setPlaceholderRef}
+          aria-hidden="true"
+          className="zp-reorder-placeholder"
+        />
+      )}
+      {items.map((doc) => {
+        const app = getAppDescriptor(doc.sourceAppId);
+        const docFormat = getDocumentFormat(doc);
+        const formatMeta = docFormat !== 'html' ? getFormatMeta(docFormat) : null;
+        const active = !batchMode && activeDocId === doc.id;
+        const checked = selectedIds.has(doc.id);
+        const isExiting = exitingDocIds.has(doc.id);
+        const starNonce = starPopMap[doc.id] ?? 0;
+        const isThisActive = reorder.activeId === doc.id;
+        const isLifted = isThisActive && (reorder.phase === 'armed' || reorder.phase === 'dragging');
+        const isSettling = isThisActive && reorder.phase === 'settling';
+        return (
+          <div
+            key={doc.id}
+            ref={(el) => reorder.setItemRef(doc.id, el)}
+            className="zp-collapse-wrap"
+            data-exiting={isExiting ? 'true' : 'false'}
+          >
+            <div className="zp-collapse-inner">
+              <div
+                data-doc-row-id={doc.id}
+                data-lifted={isLifted ? 'true' : 'false'}
+                data-settling={isSettling ? 'true' : 'false'}
+                className="zp-row zp-press zp-reorder-card group relative my-[1px] flex items-center rounded-[7px]"
+                style={{
+                  backgroundColor:
+                    active || (batchMode && checked)
+                      ? 'var(--zp-surface-active)'
+                      : undefined,
+                }}
+              >
+                <button
+                  type="button"
+                  disabled={isExiting || batchBusy}
+                  aria-pressed={batchMode ? checked : undefined}
+                  {...reorder.getRowBindProps(doc.id)}
+                  onClick={() => {
+                    if (exitingDocIdsRef.current.has(doc.id)) return;
+                    if (reorder.consumeSuppressedClick(doc.id)) return;
+                    if (batchMode) onToggleSelect(doc.id);
+                    else onOpenDoc(doc.id);
+                  }}
+                  className={`flex min-w-0 flex-1 select-none items-center gap-2 py-2 pr-1 text-left ${batchMode ? 'pl-2.5' : 'pl-5'}`}
+                  style={{ WebkitTouchCallout: 'none' }}
+                >
+                  {batchMode && renderSelectDot(checked, 'sm')}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <div
+                        className="truncate text-[13px] font-medium leading-[18px]"
+                        style={{ color: 'var(--zp-ink-primary)' }}
+                      >
+                        {doc.title}
+                      </div>
+                      {doc.starred && (
+                        <Star
+                          key={starNonce}
+                          className={`h-3 w-3 shrink-0 ${starNonce > 0 ? 'zp-star-pop' : ''}`}
+                          style={{ color: '#D97706' }}
+                          fill="currentColor"
+                        />
+                      )}
+                      {formatMeta && (
+                        <span
+                          className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide"
+                          style={{
+                            backgroundColor: formatMeta.badgeBg,
+                            color: formatMeta.badgeColor,
+                          }}
+                        >
+                          {formatMeta.label}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] tabular-nums"
+                      style={{ color: 'var(--zp-ink-secondary)' }}
+                    >
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: app.brandColor }}
+                      />
+                      <span className="truncate">{app.name}</span>
+                      {docFormat === 'pdf' && doc.pageCount ? (
+                        <>
+                          <span>·</span>
+                          <span className="shrink-0">{doc.pageCount} 页</span>
+                        </>
+                      ) : null}
+                      <span>·</span>
+                      <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
+                    </div>
+                  </div>
+                </button>
+                {batchMode && canReorder && (
+                  <div
+                    role="button"
+                    tabIndex={-1}
+                    aria-label={`拖动排序 ${doc.title}`}
+                    {...reorder.getHandleBindProps(doc.id)}
+                    className="zp-drag-handle mr-1 flex h-7 w-7 shrink-0 cursor-grab items-center justify-center rounded active:cursor-grabbing"
+                    style={{ color: 'var(--zp-ink-tertiary)' }}
+                  >
+                    <GripVertical className="h-3.5 w-3.5" />
+                  </div>
+                )}
+                {!batchMode && (
+                  <button
+                    type="button"
+                    disabled={isExiting}
+                    aria-label="文档操作"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!exitingDocIdsRef.current.has(doc.id)) {
+                        onActionDoc(doc);
+                      }
+                    }}
+                    className="zp-ghost zp-btn-press mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100"
+                    style={{ color: 'var(--zp-ink-tertiary)' }}
+                  >
+                    <MoreHorizontal className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
 
 export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   controller,
@@ -52,6 +250,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   enterBatchNonce = 0,
   onExitFolderDetail,
   onBatchModeChange,
+  onReorderDraggingChange,
   quickImportCategoryId = null,
   onFinishQuickImport,
 }) => {
@@ -89,6 +288,8 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
   const [quickImportBusy, setQuickImportBusy] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileListRef = useRef<HTMLDivElement | null>(null);
+  const sidebarScrollRef = useRef<HTMLDivElement | null>(null);
   const lastEnterBatchNonceRef = useRef(enterBatchNonce);
 
   useEffect(() => {
@@ -230,6 +431,19 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     [state.filteredDocuments]
   );
 
+  const hasSearch = state.searchQuery.trim().length > 0;
+  const isManualSort = state.settings.docSortMode === 'manual';
+
+  const mobileFlatDocs = useMemo(
+    () => (isManualSort ? state.filteredDocuments : mobileGroups.flatMap((g) => g.items)),
+    [isManualSort, state.filteredDocuments, mobileGroups]
+  );
+
+  const mobileFlatDocIds = useMemo(
+    () => mobileFlatDocs.map((d) => d.id),
+    [mobileFlatDocs]
+  );
+
   // Publish visible ordered document IDs for desktop ↑/↓ keyboard navigation
   useEffect(() => {
     if (!isSidebar || !onVisibleDocIdsChange) return;
@@ -303,9 +517,38 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     setSelectedIds(new Set([docId]));
   };
 
-  const { getBindProps, consumeSuppressedClick } = useLongPress<string>(enterBatchModeWith, {
-    enabled: !batchMode && !inQuickImport,
+  const canReorderMobile = !isSidebar && !hasSearch && !inQuickImport && !batchBusy && exitingDocIds.size === 0;
+
+  const mobileReorder = useXiaomiReorder({
+    itemIds: mobileFlatDocIds,
+    reorderEnabled: canReorderMobile,
+    longPressEnabled: !isSidebar && !batchMode && !inQuickImport && !batchBusy,
+    listContainerRef: mobileListRef,
+    onLongPressTap: enterBatchModeWith,
+    onReorder: (orderedIds) => actions.reorderDocuments(orderedIds),
+    onDraggingChange: onReorderDraggingChange,
   });
+
+  useBackHandler(mobileReorder.isActive, mobileReorder.cancelDrag, BACK_PRIORITY.SHEET);
+
+  const useFlatMobileList = isManualSort || mobileReorder.isDragging;
+
+  const mobileDisplayEntries = useMemo(() => {
+    if (useFlatMobileList) {
+      return mobileFlatDocs.map((doc) => ({ kind: 'doc' as const, key: doc.id, doc }));
+    }
+    const entries: Array<
+      | { kind: 'header'; key: string; label: string }
+      | { kind: 'doc'; key: string; doc: HtmlDocument }
+    > = [];
+    for (const group of mobileGroups) {
+      entries.push({ kind: 'header', key: `__grp_${group.label}`, label: group.label });
+      for (const doc of group.items) {
+        entries.push({ kind: 'doc', key: doc.id, doc });
+      }
+    }
+    return entries;
+  }, [useFlatMobileList, mobileFlatDocs, mobileGroups]);
 
   const importableDocIds = useMemo(
     () =>
@@ -469,7 +712,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
     if (batchBusy) return;
     const baseOrder = isSidebar
       ? sortedCategories.flatMap((cat) => (docsByCategory.get(cat.id) ?? []).map((d) => d.id))
-      : mobileGroups.flatMap((g) => g.items.map((d) => d.id));
+      : mobileFlatDocs.map((d) => d.id);
     const ordered = baseOrder.filter(
       (id) => selectedIds.has(id) && !exitingDocIdsRef.current.has(id)
     );
@@ -1007,6 +1250,19 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               {batchMode ? `已选 ${selectedIds.size} 篇` : `${state.filteredDocuments.length} 篇`}
             </span>
             <div className="flex items-center gap-2.5">
+              {isManualSort && (
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  title="恢复按时间排序"
+                  onClick={() => void actions.setDocSortMode('time')}
+                  className="zp-btn-press inline-flex items-center gap-1 text-[11.5px] font-medium transition-colors hover:underline disabled:opacity-40"
+                  style={{ color: 'var(--zp-ink-secondary)' }}
+                >
+                  <Clock className="h-3 w-3" />
+                  按时间
+                </button>
+              )}
               {batchMode && (
                 <button
                   type="button"
@@ -1030,7 +1286,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             </div>
           </div>
         )}
-        <div className="flex-1 overflow-y-auto px-2 pb-4 pt-1 no-scrollbar">
+        <div ref={sidebarScrollRef} className="flex-1 overflow-y-auto px-2 pb-4 pt-1 no-scrollbar">
           {state.filteredDocuments.length === 0 && hasFilters ? (
             <div className="px-3 py-10 text-center">
               <p className="text-[13px]" style={{ color: 'var(--zp-ink-secondary)' }}>
@@ -1138,116 +1394,24 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                             暂无文档
                           </div>
                         ) : (
-                          items.map((doc) => {
-                            const app = getAppDescriptor(doc.sourceAppId);
-                            const docFormat = getDocumentFormat(doc);
-                            const formatMeta = docFormat !== 'html' ? getFormatMeta(docFormat) : null;
-                            const active = !batchMode && state.activeDocId === doc.id;
-                            const checked = selectedIds.has(doc.id);
-                            const isExiting = exitingDocIds.has(doc.id);
-                            const starNonce = starPopMap[doc.id] ?? 0;
-                            return (
-                              <div
-                                key={doc.id}
-                                className="zp-collapse-wrap"
-                                data-exiting={isExiting ? 'true' : 'false'}
-                              >
-                                <div className="zp-collapse-inner">
-                                  <div
-                                    data-doc-row-id={doc.id}
-                                    className="zp-row zp-press group relative my-[1px] flex items-center rounded-[7px]"
-                                    style={{
-                                      backgroundColor:
-                                        active || (batchMode && checked)
-                                          ? 'var(--zp-surface-active)'
-                                          : 'transparent',
-                                    }}
-                                  >
-                                    <button
-                                      type="button"
-                                      disabled={isExiting || batchBusy}
-                                      aria-pressed={batchMode ? checked : undefined}
-                                      {...getBindProps(doc.id)}
-                                      onClick={() => {
-                                        if (exitingDocIdsRef.current.has(doc.id)) return;
-                                        if (consumeSuppressedClick()) return;
-                                        if (batchMode) toggleSelectDoc(doc.id);
-                                        else void actions.openDocument(doc.id);
-                                      }}
-                                      className={`flex min-w-0 flex-1 select-none items-center gap-2 py-2 pr-1 text-left ${batchMode ? 'pl-2.5' : 'pl-5'}`}
-                                      style={{ WebkitTouchCallout: 'none' }}
-                                    >
-                                      {batchMode && renderSelectDot(checked, 'sm')}
-                                      <div className="min-w-0 flex-1">
-                                        <div className="flex items-center gap-1.5">
-                                          <div
-                                            className="truncate text-[13px] font-medium leading-[18px]"
-                                            style={{ color: 'var(--zp-ink-primary)' }}
-                                          >
-                                            {doc.title}
-                                          </div>
-                                          {doc.starred && (
-                                            <Star
-                                              key={starNonce}
-                                              className={`h-3 w-3 shrink-0 ${starNonce > 0 ? 'zp-star-pop' : ''}`}
-                                              style={{ color: '#D97706' }}
-                                              fill="currentColor"
-                                            />
-                                          )}
-                                          {formatMeta && (
-                                            <span
-                                              className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide"
-                                              style={{
-                                                backgroundColor: formatMeta.badgeBg,
-                                                color: formatMeta.badgeColor,
-                                              }}
-                                            >
-                                              {formatMeta.label}
-                                            </span>
-                                          )}
-                                        </div>
-                                        <div
-                                          className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] tabular-nums"
-                                          style={{ color: 'var(--zp-ink-secondary)' }}
-                                        >
-                                          <span
-                                            className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                            style={{ backgroundColor: app.brandColor }}
-                                          />
-                                          <span className="truncate">{app.name}</span>
-                                          {docFormat === 'pdf' && doc.pageCount ? (
-                                            <>
-                                              <span>·</span>
-                                              <span className="shrink-0">{doc.pageCount} 页</span>
-                                            </>
-                                          ) : null}
-                                          <span>·</span>
-                                          <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
-                                        </div>
-                                      </div>
-                                    </button>
-                                    {!batchMode && (
-                                      <button
-                                        type="button"
-                                        disabled={isExiting}
-                                        aria-label="文档操作"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          if (!exitingDocIdsRef.current.has(doc.id)) {
-                                            setActionDoc(doc);
-                                          }
-                                        }}
-                                        className="zp-ghost zp-btn-press mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100"
-                                        style={{ color: 'var(--zp-ink-tertiary)' }}
-                                      >
-                                        <MoreHorizontal className="h-3.5 w-3.5" />
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })
+                          <DesktopCategoryDocList
+                            items={items}
+                            batchMode={batchMode}
+                            batchBusy={batchBusy}
+                            canReorder={!hasSearch}
+                            activeDocId={state.activeDocId}
+                            selectedIds={selectedIds}
+                            exitingDocIds={exitingDocIds}
+                            exitingDocIdsRef={exitingDocIdsRef}
+                            starPopMap={starPopMap}
+                            scrollContainerRef={sidebarScrollRef}
+                            onEnterBatchMode={enterBatchModeWith}
+                            onToggleSelect={toggleSelectDoc}
+                            onOpenDoc={(docId) => void actions.openDocument(docId)}
+                            onActionDoc={setActionDoc}
+                            onReorder={(orderedIds) => actions.reorderDocuments(orderedIds)}
+                            renderSelectDot={renderSelectDot}
+                          />
                         )}
                       </div>
                     )}
@@ -1465,6 +1629,18 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1">
+                {isManualSort && (
+                  <button
+                    type="button"
+                    aria-label="恢复按时间排序"
+                    title="恢复按时间排序"
+                    onClick={() => void actions.setDocSortMode('time')}
+                    className="zp-ghost zp-btn-press flex h-10 w-10 items-center justify-center rounded-xl"
+                    style={{ color: 'var(--zp-ink-secondary)' }}
+                  >
+                    <Clock className="h-[19px] w-[19px]" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleQuickClipboardImport()}
@@ -1609,7 +1785,7 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               : 'calc(24px + var(--hv-safe-bottom))',
         }}
       >
-        {mobileGroups.length === 0 ? (
+        {mobileFlatDocs.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
             <p className="text-[17px] font-semibold" style={{ color: 'var(--zp-ink-primary)' }}>
               {state.searchQuery.trim()
@@ -1692,181 +1868,214 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
             </div>
           </div>
         ) : (
-          <div>
-            {mobileGroups.map((group) => (
-              <section key={group.label}>
+          <div
+            ref={mobileListRef}
+            className="zp-reorder-list"
+            data-variant="mobile"
+            data-reordering={mobileReorder.isActive ? 'true' : 'false'}
+          >
+            {mobileReorder.isActive && (
+              <div
+                ref={mobileReorder.setPlaceholderRef}
+                aria-hidden="true"
+                className="zp-reorder-placeholder"
+              />
+            )}
+            {mobileDisplayEntries.map((entry) => {
+              if (entry.kind === 'header') {
+                return (
+                  <div
+                    key={entry.key}
+                    className="border-b px-4 py-2 text-[13px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--zp-sidebar)',
+                      borderColor: 'var(--zp-border)',
+                      color: 'var(--zp-ink-secondary)',
+                    }}
+                  >
+                    {entry.label}
+                  </div>
+                );
+              }
+              const doc = entry.doc;
+              const app = getAppDescriptor(doc.sourceAppId);
+              const docFormat = getDocumentFormat(doc);
+              const formatMeta = docFormat !== 'html' ? getFormatMeta(docFormat) : null;
+              const cat = categoryMap.get(doc.categoryId);
+              const alreadyInTarget =
+                inQuickImport && quickImportCategoryId !== null && doc.categoryId === quickImportCategoryId;
+              const checked = inQuickImport
+                ? quickImportSelectedIds.has(doc.id)
+                : selectedIds.has(doc.id);
+              const isSelectRow = batchMode || inQuickImport;
+              const isExiting = exitingDocIds.has(doc.id);
+              const starNonce = starPopMap[doc.id] ?? 0;
+              const isThisActive = mobileReorder.activeId === doc.id;
+              const isLifted =
+                isThisActive && (mobileReorder.phase === 'armed' || mobileReorder.phase === 'dragging');
+              const isSettling = isThisActive && mobileReorder.phase === 'settling';
+              return (
                 <div
-                  className="border-b px-4 py-2 text-[13px] font-medium"
-                  style={{
-                    backgroundColor: 'var(--zp-sidebar)',
-                    borderColor: 'var(--zp-border)',
-                    color: 'var(--zp-ink-secondary)',
-                  }}
+                  key={doc.id}
+                  ref={(el) => mobileReorder.setItemRef(doc.id, el)}
+                  className="zp-collapse-wrap"
+                  data-exiting={isExiting ? 'true' : 'false'}
                 >
-                  {group.label}
-                </div>
-                <div>
-                  {group.items.map((doc) => {
-                    const app = getAppDescriptor(doc.sourceAppId);
-                    const docFormat = getDocumentFormat(doc);
-                    const formatMeta = docFormat !== 'html' ? getFormatMeta(docFormat) : null;
-                    const cat = categoryMap.get(doc.categoryId);
-                    const alreadyInTarget =
-                      inQuickImport && quickImportCategoryId !== null && doc.categoryId === quickImportCategoryId;
-                    const checked = inQuickImport
-                      ? quickImportSelectedIds.has(doc.id)
-                      : selectedIds.has(doc.id);
-                    const isSelectRow = batchMode || inQuickImport;
-                    const isExiting = exitingDocIds.has(doc.id);
-                    const starNonce = starPopMap[doc.id] ?? 0;
-                    return (
-                      <div
-                        key={doc.id}
-                        className="zp-collapse-wrap"
-                        data-exiting={isExiting ? 'true' : 'false'}
+                  <div className="zp-collapse-inner">
+                    <div
+                      data-doc-row-id={doc.id}
+                      data-lifted={isLifted ? 'true' : 'false'}
+                      data-settling={isSettling ? 'true' : 'false'}
+                      className={`zp-row zp-press zp-reorder-card flex min-h-[72px] items-center border-b ${
+                        alreadyInTarget ? 'opacity-55' : ''
+                      }`}
+                      style={{
+                        borderColor: 'var(--zp-border)',
+                        backgroundColor:
+                          isSelectRow && checked ? 'var(--zp-surface-subtle)' : undefined,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        disabled={alreadyInTarget || quickImportBusy || batchBusy || isExiting}
+                        aria-pressed={isSelectRow && !alreadyInTarget ? checked : undefined}
+                        {...(inQuickImport ? {} : mobileReorder.getRowBindProps(doc.id))}
+                        onClick={() => {
+                          if (exitingDocIdsRef.current.has(doc.id)) return;
+                          if (inQuickImport) {
+                            if (!alreadyInTarget) toggleQuickImportDoc(doc.id);
+                            return;
+                          }
+                          if (mobileReorder.consumeSuppressedClick(doc.id)) return;
+                          if (batchMode) toggleSelectDoc(doc.id);
+                          else void actions.openDocument(doc.id);
+                        }}
+                        className="flex min-w-0 flex-1 select-none items-center gap-3.5 py-3.5 pl-4 pr-3 text-left disabled:cursor-default"
+                        style={{ WebkitTouchCallout: 'none' }}
                       >
-                        <div className="zp-collapse-inner">
-                          <div
-                            className={`zp-row zp-press flex min-h-[72px] items-center border-b ${
-                              alreadyInTarget ? 'opacity-55' : ''
-                            }`}
-                            style={{
-                              borderColor: 'var(--zp-border)',
-                              backgroundColor:
-                                isSelectRow && checked ? 'var(--zp-surface-subtle)' : undefined,
-                            }}
-                          >
-                            <button
-                              type="button"
-                              disabled={alreadyInTarget || quickImportBusy || batchBusy || isExiting}
-                              aria-pressed={isSelectRow && !alreadyInTarget ? checked : undefined}
-                              {...(inQuickImport ? {} : getBindProps(doc.id))}
-                              onClick={() => {
-                                if (exitingDocIdsRef.current.has(doc.id)) return;
-                                if (inQuickImport) {
-                                  if (!alreadyInTarget) toggleQuickImportDoc(doc.id);
-                                  return;
-                                }
-                                if (consumeSuppressedClick()) return;
-                                if (batchMode) toggleSelectDoc(doc.id);
-                                else void actions.openDocument(doc.id);
-                              }}
-                              className="flex min-w-0 flex-1 select-none items-center gap-3.5 py-3.5 pl-4 pr-3 text-left disabled:cursor-default"
-                              style={{ WebkitTouchCallout: 'none' }}
+                        {isSelectRow && renderSelectDot(alreadyInTarget || checked, 'md')}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <div
+                              className="truncate text-[16px] font-medium leading-[22px]"
+                              style={{ color: 'var(--zp-ink-primary)' }}
                             >
-                              {isSelectRow && renderSelectDot(alreadyInTarget || checked, 'md')}
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  <div
-                                    className="truncate text-[16px] font-medium leading-[22px]"
-                                    style={{ color: 'var(--zp-ink-primary)' }}
-                                  >
-                                    {doc.title}
-                                  </div>
-                                  {isSelectRow && doc.starred && (
-                                    <Star
-                                      key={starNonce}
-                                      className={`h-3.5 w-3.5 shrink-0 ${starNonce > 0 ? 'zp-star-pop' : ''}`}
-                                      style={{ color: '#D97706' }}
-                                      fill="currentColor"
-                                    />
-                                  )}
-                                  {formatMeta && (
-                                    <span
-                                      className="shrink-0 rounded-[5px] px-1.5 py-[1.5px] text-[10.5px] font-semibold tracking-wide"
-                                      style={{
-                                        backgroundColor: formatMeta.badgeBg,
-                                        color: formatMeta.badgeColor,
-                                      }}
-                                    >
-                                      {formatMeta.label}
-                                    </span>
-                                  )}
-                                </div>
-                                <div
-                                  className="mt-1.5 flex items-center gap-1.5 truncate text-[13px] tabular-nums"
-                                  style={{ color: 'var(--zp-ink-secondary)' }}
-                                >
-                                  <span
-                                    className="h-2 w-2 shrink-0 rounded-full"
-                                    style={{ backgroundColor: app.brandColor }}
-                                  />
-                                  <span className="truncate">{app.name}</span>
-                                  {docFormat === 'pdf' && doc.pageCount ? (
-                                    <>
-                                      <span>·</span>
-                                      <span className="shrink-0">{doc.pageCount} 页</span>
-                                    </>
-                                  ) : null}
-                                  {cat && !cat.isSystem && (
-                                    <>
-                                      <span>·</span>
-                                      <span className="truncate">{cat.name}</span>
-                                    </>
-                                  )}
-                                  <span>·</span>
-                                  <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
-                                </div>
-                              </div>
-                              {alreadyInTarget && (
-                                <span
-                                  className="shrink-0 rounded-full px-2.5 py-1 text-[11.5px] font-medium"
-                                  style={{
-                                    backgroundColor: 'var(--zp-surface-subtle)',
-                                    color: 'var(--zp-ink-secondary)',
-                                  }}
-                                >
-                                  已在此文件夹
-                                </span>
-                              )}
-                            </button>
-                            {!isSelectRow && (
-                              <div className="mr-1.5 flex shrink-0 items-center">
-                                {doc.starred && (
-                                  <button
-                                    type="button"
-                                    disabled={isExiting}
-                                    aria-label="取消收藏"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (exitingDocIdsRef.current.has(doc.id)) return;
-                                      triggerStarPop(doc.id);
-                                      void actions.toggleStar(doc.id);
-                                    }}
-                                    className="zp-btn-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-                                    style={{ color: '#D97706' }}
-                                  >
-                                    <Star
-                                      key={starNonce}
-                                      className={`h-[17px] w-[17px] ${starNonce > 0 ? 'zp-star-pop' : ''}`}
-                                      fill="currentColor"
-                                    />
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={isExiting}
-                                  aria-label="文档菜单"
-                                  onClick={() => {
-                                    if (!exitingDocIdsRef.current.has(doc.id)) {
-                                      setActionDoc(doc);
-                                    }
-                                  }}
-                                  className="zp-btn-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
-                                  style={{ color: 'var(--zp-ink-tertiary)' }}
-                                >
-                                  <MoreHorizontal className="h-5 w-5" />
-                                </button>
-                              </div>
+                              {doc.title}
+                            </div>
+                            {isSelectRow && doc.starred && (
+                              <Star
+                                key={starNonce}
+                                className={`h-3.5 w-3.5 shrink-0 ${starNonce > 0 ? 'zp-star-pop' : ''}`}
+                                style={{ color: '#D97706' }}
+                                fill="currentColor"
+                              />
+                            )}
+                            {formatMeta && (
+                              <span
+                                className="shrink-0 rounded-[5px] px-1.5 py-[1.5px] text-[10.5px] font-semibold tracking-wide"
+                                style={{
+                                  backgroundColor: formatMeta.badgeBg,
+                                  color: formatMeta.badgeColor,
+                                }}
+                              >
+                                {formatMeta.label}
+                              </span>
                             )}
                           </div>
+                          <div
+                            className="mt-1.5 flex items-center gap-1.5 truncate text-[13px] tabular-nums"
+                            style={{ color: 'var(--zp-ink-secondary)' }}
+                          >
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: app.brandColor }}
+                            />
+                            <span className="truncate">{app.name}</span>
+                            {docFormat === 'pdf' && doc.pageCount ? (
+                              <>
+                                <span>·</span>
+                                <span className="shrink-0">{doc.pageCount} 页</span>
+                              </>
+                            ) : null}
+                            {cat && !cat.isSystem && (
+                              <>
+                                <span>·</span>
+                                <span className="truncate">{cat.name}</span>
+                              </>
+                            )}
+                            <span>·</span>
+                            <span className="shrink-0">{formatShortTime(doc.updatedAt)}</span>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                        {alreadyInTarget && (
+                          <span
+                            className="shrink-0 rounded-full px-2.5 py-1 text-[11.5px] font-medium"
+                            style={{
+                              backgroundColor: 'var(--zp-surface-subtle)',
+                              color: 'var(--zp-ink-secondary)',
+                            }}
+                          >
+                            已在此文件夹
+                          </span>
+                        )}
+                      </button>
+                      {batchMode && !inQuickImport && canReorderMobile && (
+                        <div
+                          role="button"
+                          tabIndex={-1}
+                          aria-label={`拖动排序 ${doc.title}`}
+                          data-no-swipe="true"
+                          {...mobileReorder.getHandleBindProps(doc.id)}
+                          className="zp-drag-handle mr-1.5 flex h-11 w-11 shrink-0 cursor-grab items-center justify-center rounded-xl active:cursor-grabbing"
+                          style={{ color: 'var(--zp-ink-tertiary)' }}
+                        >
+                          <GripVertical className="h-[19px] w-[19px]" />
+                        </div>
+                      )}
+                      {!isSelectRow && (
+                        <div className="mr-1.5 flex shrink-0 items-center">
+                          {doc.starred && (
+                            <button
+                              type="button"
+                              disabled={isExiting}
+                              aria-label="取消收藏"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (exitingDocIdsRef.current.has(doc.id)) return;
+                                triggerStarPop(doc.id);
+                                void actions.toggleStar(doc.id);
+                              }}
+                              className="zp-btn-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                              style={{ color: '#D97706' }}
+                            >
+                              <Star
+                                key={starNonce}
+                                className={`h-[17px] w-[17px] ${starNonce > 0 ? 'zp-star-pop' : ''}`}
+                                fill="currentColor"
+                              />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isExiting}
+                            aria-label="文档菜单"
+                            onClick={() => {
+                              if (!exitingDocIdsRef.current.has(doc.id)) {
+                                setActionDoc(doc);
+                              }
+                            }}
+                            className="zp-btn-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
+                            style={{ color: 'var(--zp-ink-tertiary)' }}
+                          >
+                            <MoreHorizontal className="h-5 w-5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </section>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -1973,71 +2182,92 @@ export const PaperLibraryView: React.FC<PaperLibraryViewProps> = ({
               更多
             </div>
             <div className="space-y-0.5 py-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  if (batchMode) exitBatchMode();
-                  else setBatchMode(true);
-                }}
-                className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                style={{ '--stagger-i': 0 } as React.CSSProperties}
-              >
-                <CheckSquare className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
-                {batchMode ? '退出批量整理' : '批量整理'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light');
-                }}
-                className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                style={{ '--stagger-i': 1 } as React.CSSProperties}
-              >
-                {state.settings.colorMode === 'light' ? (
-                  <Moon className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
-                ) : (
-                  <Sun className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
-                )}
-                {state.settings.colorMode === 'light' ? '深色模式' : '浅色模式'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  fileInputRef.current?.click();
-                }}
-                className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                style={{ '--stagger-i': 2 } as React.CSSProperties}
-              >
-                <FileUp className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
-                导入本地文件
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  actions.setBackupModalOpen(true);
-                }}
-                className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                style={{ '--stagger-i': 3 } as React.CSSProperties}
-              >
-                <Database className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
-                备份与恢复
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  actions.setGuideModalOpen(true);
-                }}
-                className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
-                style={{ '--stagger-i': 4 } as React.CSSProperties}
-              >
-                <Settings className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
-                界面与设置
-              </button>
+              {(() => {
+                const offset = isManualSort ? 1 : 0;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        if (batchMode) exitBatchMode();
+                        else setBatchMode(true);
+                      }}
+                      className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                      style={{ '--stagger-i': 0 } as React.CSSProperties}
+                    >
+                      <CheckSquare className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                      {batchMode ? '退出批量整理' : '批量整理'}
+                    </button>
+                    {isManualSort && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          void actions.setDocSortMode('time');
+                        }}
+                        className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                        style={{ '--stagger-i': 1 } as React.CSSProperties}
+                      >
+                        <Clock className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                        恢复按时间排序
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        void actions.setColorMode(state.settings.colorMode === 'light' ? 'dark' : 'light');
+                      }}
+                      className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                      style={{ '--stagger-i': 1 + offset } as React.CSSProperties}
+                    >
+                      {state.settings.colorMode === 'light' ? (
+                        <Moon className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                      ) : (
+                        <Sun className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                      )}
+                      {state.settings.colorMode === 'light' ? '深色模式' : '浅色模式'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        fileInputRef.current?.click();
+                      }}
+                      className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                      style={{ '--stagger-i': 2 + offset } as React.CSSProperties}
+                    >
+                      <FileUp className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                      导入本地文件
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        actions.setBackupModalOpen(true);
+                      }}
+                      className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                      style={{ '--stagger-i': 3 + offset } as React.CSSProperties}
+                    >
+                      <Database className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                      备份与恢复
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        actions.setGuideModalOpen(true);
+                      }}
+                      className="zp-ghost zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                      style={{ '--stagger-i': 4 + offset } as React.CSSProperties}
+                    >
+                      <Settings className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                      界面与设置
+                    </button>
+                  </>
+                );
+              })()}
             </div>
             <button
               type="button"

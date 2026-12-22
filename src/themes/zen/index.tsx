@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CheckSquare,
   ClipboardPaste,
+  Clock,
   Database,
   FileUp,
   FolderPlus,
@@ -50,6 +51,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
   const primaryView: HomePrimaryView = state.settings.homePrimaryView ?? 'docs';
   const [activeMobileView, setActiveMobileView] = useState<HomePrimaryView>(primaryView);
   const [libraryBatchMode, setLibraryBatchMode] = useState(false);
+  const [libraryReordering, setLibraryReordering] = useState(false);
   const [folderBatchMode, setFolderBatchMode] = useState(false);
   const [quickImportCategoryId, setQuickImportCategoryId] = useState<string | null>(null);
   const [pageAnim, setPageAnim] = useState<{ dir: PageFlipDir; nonce: number } | null>(null);
@@ -385,6 +387,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
     !hasCategoryDetail &&
     !quickImportCategoryId &&
     !libraryBatchMode &&
+    !libraryReordering &&
     !folderBatchMode &&
     !homeMoreOpen &&
     !viewerBusy &&
@@ -755,6 +758,7 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                     enterBatchNonce={enterBatchNonce}
                     onExitFolderDetail={handleExitFolderDetail}
                     onBatchModeChange={setLibraryBatchMode}
+                    onReorderDraggingChange={setLibraryReordering}
                     quickImportCategoryId={quickImportCategoryId}
                     onFinishQuickImport={handleFinishQuickImport}
                   />
@@ -808,7 +812,8 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                 <div className="space-y-0.5 py-1">
                   {(() => {
                     const showBatch = activeMobileView === 'docs' && state.documents.length > 0;
-                    const offset = showBatch ? 1 : 0;
+                    const showResetSort = state.settings.docSortMode === 'manual';
+                    const offset = (showBatch ? 1 : 0) + (showResetSort ? 1 : 0);
                     return (
                       <>
                         {showBatch && (
@@ -823,6 +828,20 @@ export const ZenThemeShell: React.FC<SchemeViewProps> = ({ controller }) => {
                           >
                             <CheckSquare className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                             批量整理
+                          </button>
+                        )}
+                        {showResetSort && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHomeMoreOpen(false);
+                              void actions.setDocSortMode('time');
+                            }}
+                            className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                            style={{ '--stagger-i': showBatch ? 1 : 0 } as React.CSSProperties}
+                          >
+                            <Clock className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                            恢复按时间排序
                           </button>
                         )}
                         <button
