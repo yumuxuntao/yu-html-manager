@@ -101,9 +101,13 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
   const [, setIdleRevision] = useState(0);
   const [starPopNonce, setStarPopNonce] = useState(0);
   const [findTriggerNonce, setFindTriggerNonce] = useState(0);
+  const [isZoomed, setIsZoomed] = useState(false);
 
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLElement | null>(null);
+  const isZoomedRef = useRef(false);
+  isZoomedRef.current = isZoomed;
+  const lastActiveDocIdRef = useRef<string | null>(null);
   const phaseRef = useRef<ViewerPhase>('idle');
   const lastActiveSnapshotRef = useRef<ViewerDocSnapshot | null>(null);
   const enterRafRef = useRef<number | null>(null);
@@ -137,8 +141,10 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
     dragRef.current = null;
     phaseRef.current = 'idle';
     lastActiveSnapshotRef.current = null;
+    lastActiveDocIdRef.current = null;
     setClosingSnapshot(null);
     setIsClosing(false);
+    setIsZoomed(false);
     setIdleRevision((r) => r + 1);
     clearViewerInlineMotion();
     onMobileMotionRef.current?.({ type: 'idle' });
@@ -299,6 +305,13 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
         dragRef.current = null;
         setClosingSnapshot(null);
         setIsClosing(false);
+        const reopenedSameDoc = activeSnapshot.doc.id === lastActiveDocIdRef.current;
+        if (reopenedSameDoc) {
+          const domZoomed = Boolean(viewerRef.current?.querySelector('[data-hv-zoomed="true"]'));
+          setIsZoomed(domZoomed);
+        } else {
+          setIsZoomed(false);
+        }
 
         if (prefersReducedMotion()) {
           phaseRef.current = 'open';
@@ -393,7 +406,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
     if (!el) return;
 
     const onTouchStart = (e: TouchEvent) => {
-      if (phaseRef.current === 'closing' || anySubOverlayOpenRef.current) return;
+      if (phaseRef.current === 'closing' || anySubOverlayOpenRef.current || isZoomedRef.current) return;
       if (prefersReducedMotion()) return;
       if (e.touches.length !== 1) return;
       const touch = e.touches[0];
@@ -439,6 +452,11 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
     const onTouchMove = (e: TouchEvent) => {
       const drag = dragRef.current;
       if (!drag || drag.cancelled) return;
+      if (isZoomedRef.current) {
+        dragRef.current = null;
+        if (drag.locked) snapOpen();
+        return;
+      }
       if (e.touches.length !== 1) {
         dragRef.current = null;
         if (drag.locked) snapOpen();
@@ -522,6 +540,10 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
     void actions.setHideReaderFloatingTool(true);
   }, [actions]);
 
+  const handleZoomedChange = useCallback((zoomed: boolean) => {
+    setIsZoomed(zoomed);
+  }, []);
+
   const floatingToolsHidden = Boolean(state.settings.hideReaderFloatingTool);
 
   const versionChain = useMemo(() => {
@@ -563,6 +585,10 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
   useEffect(() => {
     setViewportMode(state.settings.defaultViewport);
     if (state.activeDocId) {
+      if (lastActiveDocIdRef.current !== state.activeDocId) {
+        setIsZoomed(false);
+      }
+      lastActiveDocIdRef.current = state.activeDocId;
       resetTransientOverlays();
     }
   }, [state.activeDocId, state.settings.defaultViewport, resetTransientOverlays]);
@@ -966,8 +992,8 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
 
       {/* Live document preview */}
       <div className="relative min-h-0 flex-1">
-        {/* Narrow 16px edge capture strip sits above iframe but below SandboxFrame z-20 controls */}
-        {!embedded && docFormat !== 'pdf' && !anySubOverlayOpen && !isClosing && (
+        {/* Narrow 16px edge capture strip sits above iframe but below SandboxFrame z-20 controls; suspended while zoomed */}
+        {!embedded && docFormat !== 'pdf' && !anySubOverlayOpen && !isClosing && !isZoomed && (
           <div
             className="absolute inset-y-0 left-0 z-[15] w-4"
             style={{ touchAction: 'pan-y' }}
@@ -991,6 +1017,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               onHideFloatingTools={handleHideFloatingTools}
               findTriggerNonce={findTriggerNonce}
               onOpenWithExternalApp={() => void actions.openDocumentWithExternalApp(doc.id)}
+              onZoomedChange={handleZoomedChange}
             />
           )
         ) : (!isClosing && state.activeDocLoading) || !displayNormalizedHtml ? (
@@ -1009,6 +1036,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             hideFloatingTools={floatingToolsHidden}
             onHideFloatingTools={handleHideFloatingTools}
             findTriggerNonce={findTriggerNonce}
+            onZoomedChange={handleZoomedChange}
             onSwitchCompatibleMode={
               isHtml && state.settings.securityMode === 'strict-offline'
                 ? handleSwitchCompatibleMode

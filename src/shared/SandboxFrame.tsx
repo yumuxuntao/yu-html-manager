@@ -27,11 +27,14 @@ interface SandboxFrameProps {
   findTriggerNonce?: number;
   onOpenExternalUrl?: (url: string) => void;
   onSwitchCompatibleMode?: () => void;
+  onZoomedChange?: (zoomed: boolean) => void;
 }
 
 const SRCDOC_MAX_CHARS = 1_500_000;
 const SOFT_LIMIT_CHARS = 40_000_000;
-const ZOOM_STEPS = [75, 85, 100, 115, 130, 150, 200, 250, 300] as const;
+const ZOOM_STEPS = [100, 125, 150, 200, 250, 300, 400] as const;
+const MIN_ZOOM_PCT = 100;
+const MAX_ZOOM_PCT = 500;
 const MAX_SCROLL_MEMORY = 60;
 const scrollMemory = new Map<string, number>();
 
@@ -63,6 +66,7 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
     findTriggerNonce,
     onOpenExternalUrl,
     onSwitchCompatibleMode,
+    onZoomedChange,
   }) => {
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const findInputRef = useRef<HTMLInputElement | null>(null);
@@ -78,14 +82,17 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
       total: 0,
     });
     const [zoomPct, setZoomPct] = useState<number>(100);
-    const [zoomPillVisible, setZoomPillVisible] = useState(false);
     const [nightFilter, setNightFilter] = useState(false);
     const [blockedCount, setBlockedCount] = useState(0);
     const copyTimerRef = useRef<number | null>(null);
-    const zoomPillTimerRef = useRef<number | null>(null);
     const zoomPctRef = useRef<number>(100);
     zoomPctRef.current = zoomPct;
+    const onZoomedChangeRef = useRef(onZoomedChange);
+    onZoomedChangeRef.current = onZoomedChange;
+    const lastReportedZoomedRef = useRef<boolean>(false);
     const prevFindTriggerRef = useRef<number>(findTriggerNonce ?? 0);
+
+    const isZoomed = zoomPct > MIN_ZOOM_PCT;
 
     const charLen = html.length;
     const exceedsSoftLimit = charLen > SOFT_LIMIT_CHARS && !forceRenderLarge;
@@ -100,29 +107,31 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
       }
     }, []);
 
-    const scheduleZoomPillHide = useCallback((delayMs = 1400) => {
-      if (zoomPillTimerRef.current !== null) {
-        window.clearTimeout(zoomPillTimerRef.current);
-      }
-      zoomPillTimerRef.current = window.setTimeout(() => {
-        zoomPillTimerRef.current = null;
-        setZoomPillVisible(false);
-      }, delayMs);
-    }, []);
-
     const applyUiZoom = useCallback(
-      (nextPct: number, showPill = false) => {
-        const clamped = Math.max(50, Math.min(350, Math.round(nextPct)));
+      (nextPct: number) => {
+        const clamped = Math.max(MIN_ZOOM_PCT, Math.min(MAX_ZOOM_PCT, Math.round(nextPct)));
         zoomPctRef.current = clamped;
         setZoomPct(clamped);
         postToIframe({ type: 'hv:set-zoom', zoom: clamped / 100 });
-        if (showPill) {
-          setZoomPillVisible(true);
-          scheduleZoomPillHide(1000);
-        }
       },
-      [postToIframe, scheduleZoomPillHide]
+      [postToIframe]
     );
+
+    useEffect(() => {
+      if (lastReportedZoomedRef.current !== isZoomed) {
+        lastReportedZoomedRef.current = isZoomed;
+        onZoomedChangeRef.current?.(isZoomed);
+      }
+    }, [isZoomed]);
+
+    useEffect(() => {
+      return () => {
+        if (lastReportedZoomedRef.current) {
+          lastReportedZoomedRef.current = false;
+          onZoomedChangeRef.current?.(false);
+        }
+      };
+    }, []);
 
     useEffect(() => {
       setForceRenderLarge(false);
@@ -133,11 +142,6 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
       setFindOpen(false);
       zoomPctRef.current = 100;
       setZoomPct(100);
-      setZoomPillVisible(false);
-      if (zoomPillTimerRef.current !== null) {
-        window.clearTimeout(zoomPillTimerRef.current);
-        zoomPillTimerRef.current = null;
-      }
     }, [html]);
 
     useEffect(() => {
@@ -188,7 +192,6 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
     useEffect(() => {
       return () => {
         if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-        if (zoomPillTimerRef.current !== null) window.clearTimeout(zoomPillTimerRef.current);
       };
     }, []);
 
@@ -269,17 +272,9 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
         }
 
         if (data.type === 'hv:zoom-changed' && typeof data.zoom === 'number' && Number.isFinite(data.zoom)) {
-          const pct = Math.max(50, Math.min(350, Math.round(data.zoom * 100)));
+          const pct = Math.max(MIN_ZOOM_PCT, Math.min(MAX_ZOOM_PCT, Math.round(data.zoom * 100)));
           zoomPctRef.current = pct;
           setZoomPct(pct);
-          setZoomPillVisible(true);
-          if (zoomPillTimerRef.current !== null) {
-            window.clearTimeout(zoomPillTimerRef.current);
-            zoomPillTimerRef.current = null;
-          }
-          if (!data.gesturing) {
-            scheduleZoomPillHide(1400);
-          }
           return;
         }
 
@@ -289,7 +284,7 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
       };
       window.addEventListener('message', handleMessage);
       return () => window.removeEventListener('message', handleMessage);
-    }, [docKey, scheduleZoomPillHide]);
+    }, [docKey]);
 
     const stepZoom = (delta: number) => {
       const current = zoomPctRef.current;
@@ -336,6 +331,7 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
 
     return (
       <div
+        data-hv-zoomed={isZoomed ? 'true' : 'false'}
         className={`relative h-full w-full overflow-hidden ${className}`}
         style={{ background: '#ffffff' }}
       >
@@ -406,26 +402,6 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
               <X className="h-4 w-4" />
             </button>
           </div>
-        )}
-
-        {/* Minimal pinch zoom indicator pill */}
-        {zoomPillVisible && (
-          <button
-            type="button"
-            disabled={zoomPct === 100}
-            onClick={() => applyUiZoom(100, true)}
-            aria-label={zoomPct !== 100 ? '重置缩放为 100%' : `当前缩放 ${zoomPct}%`}
-            className={`absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium tabular-nums shadow-md backdrop-blur-md transition-all duration-150 ${
-              findOpen ? 'top-16' : 'top-3'
-            } ${zoomPct !== 100 ? 'cursor-pointer active:scale-95' : 'pointer-events-none'}`}
-            style={{
-              background: 'rgba(24, 24, 27, 0.72)',
-              color: '#ffffff',
-            }}
-          >
-            <span>{zoomPct}%</span>
-            {zoomPct !== 100 && <span className="text-[11px] opacity-75">· 重置</span>}
-          </button>
         )}
 
         <div

@@ -17,6 +17,7 @@ import {
   extractPdfMetadata,
   getDocumentFormat,
   getFormatMeta,
+  isRenderedDocHtmlCurrent,
   parseDocxBytes,
   parseLegacyDocBytes,
   sniffDocument,
@@ -402,21 +403,30 @@ export function useAppController(): AppController {
           if (openReqRef.current !== reqId) return;
 
           let rawHtml = record?.renderedHtml ?? null;
-          if (!rawHtml) {
+          if (!rawHtml || !isRenderedDocHtmlCurrent(rawHtml)) {
             const bytes = await loadRawBinaryForDoc(doc);
             if (openReqRef.current !== reqId) return;
-            if (!bytes) {
+            if (bytes) {
+              try {
+                const parsed =
+                  format === 'docx'
+                    ? await parseDocxBytes(bytes, doc.title)
+                    : await parseLegacyDocBytes(bytes, doc.title);
+                if (openReqRef.current !== reqId) return;
+                rawHtml = parsed.html;
+                void vaultDb.updateDocumentRenderedHtml(doc.id, rawHtml).catch(() => {});
+              } catch {
+                if (!rawHtml) {
+                  showNotice('打开文档失败，请稍后重试', 'error');
+                  setActiveDocLoading(false);
+                  return;
+                }
+              }
+            } else if (!rawHtml) {
               showNotice('无法读取该 Word 文档，文件可能已丢失', 'error');
               setActiveDocLoading(false);
               return;
             }
-            const parsed =
-              format === 'docx'
-                ? await parseDocxBytes(bytes, doc.title)
-                : await parseLegacyDocBytes(bytes, doc.title);
-            if (openReqRef.current !== reqId) return;
-            rawHtml = parsed.html;
-            void vaultDb.updateDocumentRenderedHtml(doc.id, rawHtml).catch(() => {});
           }
 
           const normalizedHtml = prepareHtmlForViewing(rawHtml, securityMode);

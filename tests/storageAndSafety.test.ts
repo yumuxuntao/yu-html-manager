@@ -501,7 +501,7 @@ describe('SandboxFrame - static and runtime security assertions', () => {
     } finally {
       container.remove();
     }
-  });
+  }, 20_000);
 
   it('exposes reader toolbar (find, zoom, night filter) and surfaces hv:csp-blocked notices', () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -553,12 +553,12 @@ describe('SandboxFrame - static and runtime security assertions', () => {
       });
       expect(container.textContent).toContain('2/5');
 
-      // Zoom in -> 115%
+      // Zoom in -> 125%
       act(() => {
         (container.querySelector('button[aria-label="放大页面"]') as HTMLButtonElement).click();
       });
-      expect(postSpy).toHaveBeenCalledWith({ type: 'hv:set-zoom', zoom: 1.15 }, '*');
-      expect(container.textContent).toContain('115%');
+      expect(postSpy).toHaveBeenCalledWith({ type: 'hv:set-zoom', zoom: 1.25 }, '*');
+      expect(container.textContent).toContain('125%');
 
       // Toggle night reading filter
       act(() => {

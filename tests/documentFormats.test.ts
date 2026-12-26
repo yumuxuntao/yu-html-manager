@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DOC_RENDERER_VERSION,
   base64ToBytes,
   bytesToBase64,
   ensureFormatFileName,
   getDocumentFormat,
   inferFormatFromNameOrMime,
+  isRenderedDocHtmlCurrent,
   parseDocxBytes,
   parseLegacyDocBytes,
   sniffDocument,
   stripDocumentExt,
+  wrapDocumentBodyHtml,
 } from '@/core/doc';
+import { vaultDb } from '@/core/storage';
 
 const enc = new TextEncoder();
 
@@ -418,5 +422,397 @@ describe('parseDocxBytes & DOCX sniffing resilience', () => {
     expect(fallback.html).toContain('其他应用');
 
     await expect(parseDocxBytes(enc.encode('not-a-zip-file'), '坏文件')).rejects.toThrow();
+  });
+});
+
+async function buildRichSyntheticDocx(parts: {
+  documentBodyXml: string;
+  stylesXml?: string;
+  relsXml?: string;
+  numberingXml?: string;
+  extraEntries?: Array<{ name: string; data: Uint8Array; deflate?: boolean }>;
+}): Promise<Uint8Array> {
+  const entries: Array<{ name: string; data: Uint8Array; deflate?: boolean }> = [
+    {
+      name: '[Content_Types].xml',
+      data: enc.encode(
+        '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="svg" ContentType="image/svg+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
+      ),
+    },
+    {
+      name: '_rels/.rels',
+      data: enc.encode(
+        '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
+      ),
+    },
+    {
+      name: 'word/document.xml',
+      deflate: true,
+      data: enc.encode(
+        `<?xml version="1.0" encoding="UTF-8"?>` +
+          `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ` +
+          `xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" ` +
+          `xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ` +
+          `xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ` +
+          `xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ` +
+          `xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">` +
+          `<w:body>${parts.documentBodyXml}</w:body></w:document>`
+      ),
+    },
+  ];
+
+  if (parts.stylesXml) {
+    entries.push({ name: 'word/styles.xml', deflate: true, data: enc.encode(parts.stylesXml) });
+  }
+  if (parts.relsXml) {
+    entries.push({
+      name: 'word/_rels/document.xml.rels',
+      deflate: true,
+      data: enc.encode(parts.relsXml),
+    });
+  }
+  if (parts.numberingXml) {
+    entries.push({
+      name: 'word/numbering.xml',
+      deflate: true,
+      data: enc.encode(parts.numberingXml),
+    });
+  }
+  if (parts.extraEntries) {
+    entries.push(...parts.extraEntries);
+  }
+  return buildSyntheticZip(entries);
+}
+
+// Valid 1x1 transparent PNG
+const TINY_PNG_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+  0x42, 0x60, 0x82,
+]);
+
+describe('upgraded DOCX rendering (Chinese headings, OMML math, tables, textboxes, images, cache version)', () => {
+  it('maps Chinese Word/WPS heading styles (标题 1 / 标题 2) accurately with and without styles.xml', async () => {
+    // 1) With styles.xml (mammoth styleMap path)
+    const stylesXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:style w:type="paragraph" w:styleId="a3"><w:name w:val="标题 1"/></w:style>' +
+      '<w:style w:type="paragraph" w:styleId="a4"><w:name w:val="标题 2"/></w:style>' +
+      '</w:styles>';
+    const docxWithStyles = await buildRichSyntheticDocx({
+      stylesXml,
+      documentBodyXml:
+        '<w:p><w:pPr><w:pStyle w:val="a3"/></w:pPr><w:r><w:t>第一章 量子力学基础</w:t></w:r></w:p>' +
+        '<w:p><w:pPr><w:pStyle w:val="a4"/></w:pPr><w:r><w:t>1.1 波函数</w:t></w:r></w:p>' +
+        '<w:p><w:r><w:t>正文内容段落。</w:t></w:r></w:p>',
+    });
+
+    const parsed1 = await parseDocxBytes(docxWithStyles);
+    expect(parsed1.html).toContain('<h1>第一章 量子力学基础</h1>');
+    expect(parsed1.html).toContain('<h2>1.1 波函数</h2>');
+    expect(parsed1.title).toBe('第一章 量子力学基础');
+    expect(isRenderedDocHtmlCurrent(parsed1.html)).toBe(true);
+
+    // 2) Without styles.xml (direct OOXML fallback path)
+    const docxWithoutStyles = await buildRichSyntheticDocx({
+      documentBodyXml:
+        '<w:p><w:pPr><w:pStyle w:val="标题 1"/></w:pPr><w:r><w:t>实验报告总结</w:t></w:r></w:p>' +
+        '<w:p><w:r><w:t>无 styles.xml 仍可识别标题。</w:t></w:r></w:p>',
+    });
+    const parsed2 = await parseDocxBytes(docxWithoutStyles);
+    expect(parsed2.html).toContain('<h1>实验报告总结</h1>');
+    expect(parsed2.title).toBe('实验报告总结');
+  });
+
+  it('renders OMML math equations (fraction, sup/sub, radical, nary, delimiter, matrix, accent) without dropping content', async () => {
+    const mathBody =
+      '<w:p><w:r><w:t>爱因斯坦质能与力学公式：</w:t></w:r>' +
+      '<m:oMath>' +
+      '<m:r><m:t>E=</m:t></m:r>' +
+      '<m:sSup><m:e><m:r><m:t>mc</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>' +
+      '</m:oMath></w:p>' +
+      '<w:p><m:oMathPara><m:oMath>' +
+      '<m:acc><m:accPr><m:chr m:val="&#x20D7;"/></m:accPr><m:e><m:r><m:t>F</m:t></m:r></m:e></m:acc>' +
+      '<m:r><m:t>=</m:t></m:r>' +
+      '<m:f><m:num><m:rad><m:e><m:sSub><m:e><m:r><m:t>a</m:t></m:r></m:e><m:sub><m:r><m:t>0</m:t></m:r></m:sub></m:sSub></m:e></m:rad></m:num>' +
+      '<m:den><m:sSup><m:e><m:r><m:t>r</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:den></m:f>' +
+      '<m:r><m:t>+</m:t></m:r>' +
+      '<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr><m:sub><m:r><m:t>i=1</m:t></m:r></m:sub><m:sup><m:r><m:t>n</m:t></m:r></m:sup><m:e><m:r><m:t>x</m:t></m:r></m:e></m:nary>' +
+      '<m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/></m:dPr><m:e><m:m><m:mr><m:e><m:r><m:t>1</m:t></m:r></m:e><m:e><m:r><m:t>0</m:t></m:r></m:e></m:mr></m:m></m:e></m:d>' +
+      '<m:r><m:rPr><m:nor/></m:rPr><m:t>&lt;img onerror=alert(1)&gt;</m:t></m:r>' +
+      '</m:oMath></m:oMathPara></w:p>';
+
+    const docx = await buildRichSyntheticDocx({ documentBodyXml: mathBody });
+    const parsed = await parseDocxBytes(docx, '物理公式');
+
+    expect(parsed.html).toContain('hv-math-inline');
+    expect(parsed.html).toContain('hv-math-block');
+    expect(parsed.html).toContain('hv-frac');
+    expect(parsed.html).toContain('hv-frac-num');
+    expect(parsed.html).toContain('hv-frac-den');
+    expect(parsed.html).toContain('hv-rad');
+    expect(parsed.html).toContain('√');
+    expect(parsed.html).toContain('<sup>2</sup>');
+    expect(parsed.html).toContain('<sub>0</sub>');
+    expect(parsed.html).toContain('hv-nary');
+    expect(parsed.html).toContain('∑');
+    expect(parsed.html).toContain('hv-acc');
+    expect(parsed.html).toContain('→');
+    expect(parsed.html).toContain('hv-matrix');
+    // Strict HTML escaping inside math text
+    expect(parsed.html).toContain('&lt;img onerror=alert(1)&gt;');
+    expect(parsed.html).not.toContain('<img onerror=alert(1)>');
+  });
+
+  it('renders complex tables with gridSpan, vMerge, header rows, and cell shading accurately', async () => {
+    const tableBody =
+      '<w:tbl>' +
+      '<w:tr><w:trPr><w:tblHeader/></w:trPr>' +
+      '<w:tc><w:tcPr><w:gridSpan w:val="2"/><w:shd w:val="clear" w:fill="1E3A8A"/></w:tcPr><w:p><w:r><w:t>合并表头</w:t></w:r></w:p></w:tc>' +
+      '<w:tc><w:tcPr><w:shd w:val="clear" w:fill="E2E8F0"/></w:tcPr><w:p><w:r><w:t>备注</w:t></w:r></w:p></w:tc>' +
+      '</w:tr>' +
+      '<w:tr>' +
+      '<w:tc><w:tcPr><w:vMerge w:val="restart"/><w:shd w:val="clear" w:fill="FEF3C7"/></w:tcPr><w:p><w:r><w:t>纵向合并单元格</w:t></w:r></w:p></w:tc>' +
+      '<w:tc><w:p><w:r><w:t>行1列2</w:t></w:r></w:p></w:tc>' +
+      '<w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>' +
+      '</w:tr>' +
+      '<w:tr>' +
+      '<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>' +
+      '<w:tc><w:p><w:r><w:t>行2列2</w:t></w:r></w:p></w:tc>' +
+      '<w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>' +
+      '</w:tr>' +
+      '</w:tbl>';
+
+    const docx = await buildRichSyntheticDocx({ documentBodyXml: tableBody });
+    const parsed = await parseDocxBytes(docx, '表格测试');
+
+    expect(parsed.html).toContain('hv-table-wrap');
+    expect(parsed.html).toContain('<thead>');
+    expect(parsed.html).toContain('<th colspan="2"');
+    expect(parsed.html).toContain('background-color:#1e3a8a');
+    expect(parsed.html).toContain('background-color:#e2e8f0');
+    expect(parsed.html).toContain('<td rowspan="2" style="background-color:#fef3c7">');
+    expect(parsed.html).toContain('纵向合并单元格');
+    expect(parsed.html).toContain('行2列2');
+    // Second body row should only emit 2 <td> cells because col 0 is vertically merged
+    const tbodyMatch = /<tbody>([\s\S]*?)<\/tbody>/.exec(parsed.html);
+    expect(tbodyMatch).toBeTruthy();
+    const trMatches = tbodyMatch![1].match(/<tr>[\s\S]*?<\/tr>/g) ?? [];
+    expect(trMatches).toHaveLength(2);
+    expect(trMatches[1].match(/<td\b/g)).toHaveLength(2);
+  });
+
+  it('preserves textbox content without duplicating AlternateContent Choice/Fallback', async () => {
+    const textboxBody =
+      '<w:p><w:r><w:t>正文引导段落</w:t></w:r>' +
+      '<mc:AlternateContent>' +
+      '<mc:Choice Requires="wps"><w:drawing><w:txbxContent><w:p><w:r><w:t>重要提示文本框内容</w:t></w:r></w:p></w:txbxContent></w:drawing></mc:Choice>' +
+      '<mc:Fallback><w:pict><w:txbxContent><w:p><w:r><w:t>重要提示文本框内容</w:t></w:r></w:p></w:txbxContent></w:pict></mc:Fallback>' +
+      '</mc:AlternateContent></w:p>';
+
+    const docx = await buildRichSyntheticDocx({ documentBodyXml: textboxBody });
+    const parsed = await parseDocxBytes(docx, '文本框测试');
+
+    expect(parsed.html).toContain('hv-textbox');
+    expect(parsed.html).toContain('重要提示文本框内容');
+    // Must appear exactly once in body HTML (not duplicated across Choice + Fallback)
+    const occurrences = parsed.html.split('重要提示文本框内容').length - 1;
+    expect(occurrences).toBe(1);
+  });
+
+  it('renders embedded PNG images safely while blocking untrusted SVG images and javascript: links', async () => {
+    const relsXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>' +
+      '<Relationship Id="rIdSvg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/evil.svg"/>' +
+      '<Relationship Id="rIdSafeLink" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/docs" TargetMode="External"/>' +
+      '<Relationship Id="rIdBadLink" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="javascript:alert(1)" TargetMode="External"/>' +
+      '</Relationships>';
+
+    const bodyXml =
+      '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>' +
+      '<w:r><w:drawing><wp:docPr id="1" name="图1" descr="实验波形"/><a:blip r:embed="rIdImg1"/></w:drawing></w:r>' +
+      '<w:r><w:drawing><a:blip r:embed="rIdSvg"/></w:drawing></w:r>' +
+      '</w:p>' +
+      '<w:p>' +
+      '<w:hyperlink r:id="rIdSafeLink"><w:r><w:t>安全链接</w:t></w:r></w:hyperlink>' +
+      '<w:hyperlink r:id="rIdBadLink"><w:r><w:t>危险链接</w:t></w:r></w:hyperlink>' +
+      '</w:p>';
+
+    const docx = await buildRichSyntheticDocx({
+      relsXml,
+      documentBodyXml: bodyXml,
+      extraEntries: [
+        { name: 'word/media/image1.png', data: TINY_PNG_BYTES },
+        {
+          name: 'word/media/evil.svg',
+          data: enc.encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+        },
+      ],
+    });
+
+    const parsed = await parseDocxBytes(docx, '图文安全测试');
+    expect(parsed.html).toContain('hv-align-center');
+    expect(parsed.html).toContain('data:image/png;base64,');
+    expect(parsed.html).toContain('alt="实验波形"');
+    expect(parsed.html).not.toContain('image/svg+xml');
+    expect(parsed.html).not.toContain('<script>alert(1)</script>');
+    expect(parsed.html).toContain('href="https://example.com/docs"');
+    expect(parsed.html).not.toContain('javascript:alert(1)');
+    expect(parsed.html).toContain('危险链接');
+  });
+
+  it('detects stale renderedHtml via isRenderedDocHtmlCurrent and refreshes IndexedDB cache from raw binary', async () => {
+    expect(DOC_RENDERER_VERSION).toBe(2);
+
+    const legacyV1Html =
+      '<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8" /><title>旧缓存</title></head>' +
+      '<body data-hv-format="docx"><article class="hv-doc-paper"><p>旧版坏渲染</p></article></body></html>';
+    const olderVersionHtml =
+      '<!doctype html><html><head><meta name="hv-doc-ver" content="1" /></head>' +
+      '<body data-hv-format="docx" data-hv-doc-ver="1"><article class="hv-doc-paper"><p>v1</p></article></body></html>';
+    const freshHtml = wrapDocumentBodyHtml('新版文档', '<p>正文</p>', 'DOCX');
+
+    expect(isRenderedDocHtmlCurrent(null)).toBe(false);
+    expect(isRenderedDocHtmlCurrent('')).toBe(false);
+    expect(isRenderedDocHtmlCurrent(legacyV1Html)).toBe(false);
+    expect(isRenderedDocHtmlCurrent(olderVersionHtml)).toBe(false);
+    expect(isRenderedDocHtmlCurrent(freshHtml)).toBe(true);
+    expect(freshHtml).toContain(`data-hv-doc-ver="${DOC_RENDERER_VERSION}"`);
+    expect(freshHtml).toContain(`<meta name="hv-doc-ver" content="${DOC_RENDERER_VERSION}" />`);
+
+    // Simulate stale IndexedDB cache record for an already-imported DOCX with OMML formula
+    const mathDocx = await buildRichSyntheticDocx({
+      documentBodyXml:
+        '<w:p><m:oMathPara><m:oMath><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></m:oMathPara></w:p>',
+    });
+    const docId = `doc_stale_cache_${Date.now()}`;
+    const now = Date.now();
+    await vaultDb.saveDocument(
+      {
+        id: docId,
+        title: '旧缓存公式文档',
+        fileName: 'formula.docx',
+        format: 'docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        categoryId: 'inbox',
+        sourceAppId: 'unknown',
+        sourceAppName: '未知来源',
+        sizeBytes: mathDocx.byteLength,
+        contentHash: `hash_${docId}`,
+        encoding: 'binary',
+        isMhtml: false,
+        isFragment: false,
+        version: 1,
+        starred: false,
+        excerpt: '旧缓存',
+        cover: { accentColor: '#1D4ED8', bgTone: 'light', heading: '旧缓存公式文档', summary: '', features: [], layoutHint: 'article' },
+        createdAt: now,
+        updatedAt: now,
+        lastOpenedAt: now,
+      },
+      {
+        docId,
+        rawBinary: new Uint8Array(mathDocx).buffer,
+        renderedHtml: legacyV1Html,
+        searchText: '旧缓存',
+      }
+    );
+
+    const storedBefore = await vaultDb.getDocumentRecord(docId);
+    expect(isRenderedDocHtmlCurrent(storedBefore?.renderedHtml)).toBe(false);
+
+    // Same re-render + refresh contract used by openDocument in useAppController
+    if (!isRenderedDocHtmlCurrent(storedBefore?.renderedHtml)) {
+      const bytes = await vaultDb.getDocumentBinary(docId);
+      expect(bytes).toBeTruthy();
+      const reparsed = await parseDocxBytes(bytes!, '旧缓存公式文档');
+      await vaultDb.updateDocumentRenderedHtml(docId, reparsed.html);
+    }
+
+    const storedAfter = await vaultDb.getDocumentRecord(docId);
+    expect(isRenderedDocHtmlCurrent(storedAfter?.renderedHtml)).toBe(true);
+    expect(storedAfter?.renderedHtml).toContain('hv-frac');
+    expect(storedAfter?.renderedHtml).not.toContain('旧版坏渲染');
+
+    await vaultDb.deleteDocument(docId);
+  });
+
+  it('recognizes hv-doc-ver inside large (>4KB) Word-HTML <head> and aligns RTF/WPS MIME inference', () => {
+    const hugeStyle = `body{font-family:SimSun}/*${'x'.repeat(6 * 1024)}*/`;
+    const largeHeadHtml =
+      `<!doctype html><html><head><meta charset="UTF-8" /><style>${hugeStyle}</style>` +
+      `<meta name="hv-doc-ver" content="${DOC_RENDERER_VERSION}" /></head><body><p>Word HTML</p></body></html>`;
+    expect(isRenderedDocHtmlCurrent(largeHeadHtml)).toBe(true);
+
+    expect(inferFormatFromNameOrMime('legacy.rtf')).toBe('doc');
+    expect(inferFormatFromNameOrMime(undefined, 'application/rtf')).toBe('doc');
+    expect(inferFormatFromNameOrMime(undefined, 'text/rtf')).toBe('doc');
+    expect(inferFormatFromNameOrMime(undefined, 'application/wps-office.doc')).toBe('doc');
+    expect(inferFormatFromNameOrMime(undefined, 'application/wps-office.docx')).toBe('docx');
+  });
+
+  it('decodes %20 and normalizes /word/../media image paths, separates distinct numId lists, and guards vMerge edge cases', async () => {
+    const relsXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rIdSpace" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/chart%201.png"/>' +
+      '<Relationship Id="rIdDotDot" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/word/../word/media/chart%201.png"/>' +
+      '</Relationships>';
+
+    const numberingXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:abstractNum w:abstractNumId="10">' +
+      '<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl>' +
+      '<w:lvl w:ilvl="1"><w:numFmt w:val="lowerLetter"/></w:lvl>' +
+      '</w:abstractNum>' +
+      '<w:num w:numId="1"><w:abstractNumId w:val="10"/></w:num>' +
+      '<w:num w:numId="2"><w:abstractNumId w:val="10"/></w:num>' +
+      '</w:numbering>';
+
+    const bodyXml =
+      // Two independent ordered lists (numId=1 and numId=2) + direct ilvl=1 jump
+      '<w:p><w:pPr><w:jc w:val="left"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>列表一第1项</w:t></w:r></w:p>' +
+      '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>列表二第1项</w:t></w:r></w:p>' +
+      '<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>列表二子项a</w:t></w:r></w:p>' +
+      // Encoded image paths
+      '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>' +
+      '<w:r><w:drawing><a:blip r:embed="rIdSpace"/></w:drawing></w:r>' +
+      '<w:r><w:drawing><a:blip r:embed="rIdDotDot"/></w:drawing></w:r></w:p>' +
+      // Table: vMerge does NOT cross thead->tbody, and all-skipped continuation row does NOT inflate rowspan
+      '<w:tbl>' +
+      '<w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>表头格</w:t></w:r></w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>表体首行</w:t></w:r></w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>合并起点</w:t></w:r></w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>' +
+      '</w:tbl>';
+
+    const docx = await buildRichSyntheticDocx({
+      relsXml,
+      numberingXml,
+      documentBodyXml: bodyXml,
+      extraEntries: [{ name: 'word/media/chart 1.png', data: TINY_PNG_BYTES }],
+    });
+
+    const parsed = await parseDocxBytes(docx, '边缘用例测试');
+    // Both images resolved cleanly via %20 decoding and /word/../ normalization
+    const imgMatches = parsed.html.match(/data:image\/png;base64,/g) ?? [];
+    expect(imgMatches).toHaveLength(2);
+
+    // Distinct numIds produce two separate <ol> elements (plus nested lower-alpha <ol>)
+    expect(parsed.html).toContain('</ol>\n<ol>');
+    expect(parsed.html).toContain('list-style-type:lower-alpha');
+
+    // Header cell does not get rowspan="2" across thead->tbody, and body row 1 isn't swallowed
+    expect(parsed.html).toContain('<thead><tr><th><p>表头格</p></th></tr></thead>');
+    expect(parsed.html).toContain('表体首行');
+    // All-skipped continuation row after "合并起点" must NOT inflate rowspan to 2
+    expect(parsed.html).toContain('<td><p>合并起点</p></td>');
+    expect(parsed.html).not.toContain('rowspan="2"');
   });
 });

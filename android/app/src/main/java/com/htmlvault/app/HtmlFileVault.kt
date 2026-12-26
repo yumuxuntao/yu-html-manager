@@ -947,7 +947,8 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         val isGenericIntent = cleanIntent == null ||
             cleanIntent == "*/*" ||
             cleanIntent == "application/octet-stream" ||
-            cleanIntent == "application/zip"
+            cleanIntent == "application/zip" ||
+            cleanIntent == "application/x-zip-compressed"
         if (!isGenericIntent) return cleanIntent
 
         val fromResolver = safeGetMimeType(resolver, uri)
@@ -968,7 +969,7 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                 var hasWordEntry = false
                 val entries = zip.entries()
                 while (entries.hasMoreElements()) {
-                    val entryName = entries.nextElement().name.lowercase()
+                    val entryName = entries.nextElement().name.replace('\\', '/').lowercase()
                     if (entryName == "xl/workbook.xml" || entryName == "ppt/presentation.xml") {
                         return false
                     }
@@ -1098,9 +1099,17 @@ class HtmlFileVault private constructor(private val appContext: Context) {
             "application/vnd.android.package-archive",
             "application/x-msdownload",
             "application/vnd.ms-excel",
+            "application/x-excel",
+            "application/msexcel",
             "application/vnd.ms-powerpoint",
+            "application/mspowerpoint",
+            "application/x-mspowerpoint",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/wps-office.xls",
+            "application/wps-office.xlsx",
+            "application/wps-office.ppt",
+            "application/wps-office.pptx"
         )
 
         private val BLOCKED_EXTENSIONS = listOf(
@@ -1110,19 +1119,56 @@ class HtmlFileVault private constructor(private val appContext: Context) {
             ".xls", ".xlsx", ".ppt", ".pptx"
         )
 
-        private const val MIME_DOC = "application/msword"
-        private const val MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        private const val MIME_DOCX_MACRO = "application/vnd.ms-word.document.macroenabled.12"
+        private val DOC_MIMES = setOf(
+            "application/msword",
+            "application/x-msword",
+            "application/vnd.ms-word",
+            "application/wps-office.doc",
+            "application/wps-office.dot",
+            "application/kswps",
+            "application/x-wps",
+            "application/rtf",
+            "text/rtf",
+            "application/x-rtf",
+            "text/richtext"
+        )
+
+        private val DOCX_MIMES = setOf(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.ms-word.document.macroenabled.12",
+            "application/wps-office.docx",
+            "application/wps-office.dotx",
+            "application/vnd.wps-office.docx"
+        )
+
+        private val SPREADSHEET_OR_SLIDE_OLE_MIMES = setOf(
+            "application/vnd.ms-excel",
+            "application/x-excel",
+            "application/msexcel",
+            "application/vnd.ms-powerpoint",
+            "application/mspowerpoint",
+            "application/x-mspowerpoint",
+            "application/wps-office.xls",
+            "application/wps-office.ppt"
+        )
+
+        private val BLOCKED_ZIP_MIMES = setOf(
+            "application/vnd.android.package-archive",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/wps-office.xlsx",
+            "application/wps-office.pptx"
+        )
 
         private val MAGIC_PDF = "%PDF-".toByteArray(Charsets.US_ASCII)
         private val MAGIC_OLE2 = byteArrayOf(
             0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(),
             0xA1.toByte(), 0xB1.toByte(), 0x1A, 0xE1.toByte()
         )
-        private val MAGIC_DOCX_WORD_DIR = "word/".toByteArray(Charsets.US_ASCII)
         private val MAGIC_OOXML_CONTENT_TYPES = "[Content_Types].xml".toByteArray(Charsets.US_ASCII)
         private val MAGIC_OOXML_RELS = "_rels/".toByteArray(Charsets.US_ASCII)
         private val MAGIC_OOXML_DOCPROPS = "docProps/".toByteArray(Charsets.US_ASCII)
+        private val MAGIC_OOXML_CUSTOM_XML = "customXml/".toByteArray(Charsets.US_ASCII)
         private val MAGIC_RTF = "{\\rtf".toByteArray(Charsets.US_ASCII)
         private val MAGIC_PNG = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
         private val MAGIC_JPEG = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
@@ -1130,6 +1176,7 @@ class HtmlFileVault private constructor(private val appContext: Context) {
         private val MAGIC_ZIP = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
         private val MAGIC_GZIP = byteArrayOf(0x1F, 0x8B.toByte())
         private val MAGIC_RAR = byteArrayOf(0x52, 0x61, 0x72, 0x21)
+        private val MAGIC_7Z = byteArrayOf(0x37, 0x7A, 0xBC.toByte(), 0xAF.toByte(), 0x27, 0x1C)
         private val MAGIC_SQLITE = "SQLite format 3".toByteArray(Charsets.US_ASCII)
         private val MAGIC_ELF = byteArrayOf(0x7F, 0x45, 0x4C, 0x46)
 
@@ -1155,41 +1202,54 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                 return "pdf"
             }
 
-            // 2. OLE2 Compound Document (.doc) — reject Excel/PowerPoint
+            // 2. OLE2 Compound Document (.doc) — reject explicit Excel/PowerPoint hints;
+            //    full directory sector verification (WordDocument vs Workbook/PowerPoint Document)
+            //    runs in TypeScript sniffDocument() because large .doc files keep directories near EOF.
             if (startsWith(head, MAGIC_OLE2)) {
                 val isSpreadsheetOrSlide = normName.endsWith(".xls") ||
                     normName.endsWith(".ppt") ||
                     normName.endsWith(".xlt") ||
                     normName.endsWith(".pps") ||
-                    normMime == "application/vnd.ms-excel" ||
-                    normMime == "application/vnd.ms-powerpoint"
-                return if (isSpreadsheetOrSlide) null else "doc"
+                    normMime in SPREADSHEET_OR_SLIDE_OLE_MIMES
+                if (isSpreadsheetOrSlide) {
+                    return null
+                }
+                return "doc"
             }
 
             // 3. ZIP container — accept DOCX only, reject generic ZIP/APK/XLSX/PPTX.
-            //    When word/ is pushed past the first 8KB (e.g. by docProps/thumbnail.*),
-            //    defer verification to full ZIP central-directory inspection after copy.
+            //    When word/ is pushed past the first 8KB (e.g. by docProps/thumbnail.* or swapped
+            //    .docx-as-.doc / WPS entry order), defer verification to full ZIP central-directory
+            //    inspection via ZipFile after copy.
             if (startsWith(head, MAGIC_ZIP)) {
                 val isBlockedZip = normName.endsWith(".apk") ||
                     normName.endsWith(".zip") ||
                     normName.endsWith(".xlsx") ||
                     normName.endsWith(".pptx") ||
                     normName.endsWith(".jar") ||
-                    normMime == "application/vnd.android.package-archive" ||
-                    normMime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
-                    normMime == "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-                if (isBlockedZip) return null
-                val isDocx = containsBytes(head, MAGIC_DOCX_WORD_DIR, head.size) ||
-                    normName.endsWith(".docx") ||
+                    normMime in BLOCKED_ZIP_MIMES
+                if (isBlockedZip) {
+                    return null
+                }
+                if (hasZipLocalHeaderWordEntry(head)) {
+                    return "docx"
+                }
+                val hasDocxHint = normName.endsWith(".docx") ||
                     normName.endsWith(".docm") ||
-                    normMime == MIME_DOCX ||
-                    normMime == MIME_DOCX_MACRO
-                if (isDocx) return "docx"
-                if (!allowZipPending) return null
+                    normMime in DOCX_MIMES
+                val hasDocHint = normName.endsWith(".doc") ||
+                    normMime in DOC_MIMES
+                if (!allowZipPending) {
+                    return if (hasDocxHint) "docx" else null
+                }
                 val looksLikeOoxml = containsBytes(head, MAGIC_OOXML_CONTENT_TYPES, head.size) ||
                     containsBytes(head, MAGIC_OOXML_RELS, head.size) ||
-                    containsBytes(head, MAGIC_OOXML_DOCPROPS, head.size)
-                return if (looksLikeOoxml) FORMAT_ZIP_PENDING else null
+                    containsBytes(head, MAGIC_OOXML_DOCPROPS, head.size) ||
+                    containsBytes(head, MAGIC_OOXML_CUSTOM_XML, head.size)
+                if (hasDocxHint || hasDocHint || looksLikeOoxml) {
+                    return FORMAT_ZIP_PENDING
+                }
+                return null
             }
 
             // 4. RTF document
@@ -1203,12 +1263,14 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                     (head.size >= 2 && head[0] == 0xFE.toByte() && head[1] == 0xFF.toByte()) ||
                     (head.size >= 4 && head[0] == 0x00.toByte() && head[1] == 0x00.toByte() &&
                         head[2] == 0xFE.toByte() && head[3] == 0xFF.toByte())
+            val isUtf16Text = hasUtf16Or32Bom || looksLikeUtf16NoBom(head)
 
             if (startsWith(head, MAGIC_PNG) ||
                 startsWith(head, MAGIC_JPEG) ||
                 startsWith(head, MAGIC_GIF) ||
                 startsWith(head, MAGIC_GZIP) ||
                 startsWith(head, MAGIC_RAR) ||
+                startsWith(head, MAGIC_7Z) ||
                 startsWith(head, MAGIC_SQLITE) ||
                 startsWith(head, MAGIC_ELF) ||
                 isWebp(head)
@@ -1216,16 +1278,95 @@ class HtmlFileVault private constructor(private val appContext: Context) {
                 return null
             }
 
-            if (!hasUtf16Or32Bom && head.any { it == 0x00.toByte() }) {
+            if (!isUtf16Text && head.any { it == 0x00.toByte() }) {
                 return null
             }
 
-            // 6. Disguised text/HTML-saved .doc file
-            if (normName.endsWith(".doc") || normMime == MIME_DOC) {
+            // 6. Disguised text/HTML/MHTML/WordXML-saved .doc file (including WPS/legacy Word MIMEs)
+            if (normName.endsWith(".doc") || normName.endsWith(".rtf") || normMime in DOC_MIMES) {
                 return "doc"
             }
 
             return "html"
+        }
+
+        private fun hasZipLocalHeaderWordEntry(data: ByteArray): Boolean {
+            var pos = 0
+            while (pos + 30 <= data.size) {
+                if (data[pos] != 0x50.toByte() ||
+                    data[pos + 1] != 0x4B.toByte() ||
+                    data[pos + 2] != 0x03.toByte() ||
+                    data[pos + 3] != 0x04.toByte()
+                ) {
+                    break
+                }
+                val gpFlag = readU16Le(data, pos + 6)
+                val compSize = readU32Le(data, pos + 18)
+                val nameLen = readU16Le(data, pos + 26)
+                val extraLen = readU16Le(data, pos + 28)
+                val nameStart = pos + 30
+                val nameEnd = nameStart + nameLen
+                if (nameEnd > data.size) {
+                    break
+                }
+                if (isAsciiWordPrefix(data, nameStart, nameLen)) {
+                    return true
+                }
+                if ((gpFlag and 0x0008) != 0 && compSize == 0L) {
+                    break
+                }
+                val nextPos = nameEnd.toLong() + extraLen.toLong() + compSize
+                if (nextPos <= pos.toLong() || nextPos > data.size.toLong()) {
+                    break
+                }
+                pos = nextPos.toInt()
+            }
+            return false
+        }
+
+        private fun readU16Le(data: ByteArray, offset: Int): Int {
+            return (data[offset].toInt() and 0xFF) or
+                ((data[offset + 1].toInt() and 0xFF) shl 8)
+        }
+
+        private fun readU32Le(data: ByteArray, offset: Int): Long {
+            return (data[offset].toLong() and 0xFFL) or
+                ((data[offset + 1].toLong() and 0xFFL) shl 8) or
+                ((data[offset + 2].toLong() and 0xFFL) shl 16) or
+                ((data[offset + 3].toLong() and 0xFFL) shl 24)
+        }
+
+        private fun isAsciiWordPrefix(data: ByteArray, start: Int, nameLen: Int): Boolean {
+            if (nameLen < 5 || start + 5 > data.size) return false
+            val b0 = data[start].toInt() and 0xFF
+            val b1 = data[start + 1].toInt() and 0xFF
+            val b2 = data[start + 2].toInt() and 0xFF
+            val b3 = data[start + 3].toInt() and 0xFF
+            val b4 = data[start + 4].toInt() and 0xFF
+            val c0 = if (b0 in 65..90) b0 + 32 else b0
+            val c1 = if (b1 in 65..90) b1 + 32 else b1
+            val c2 = if (b2 in 65..90) b2 + 32 else b2
+            val c3 = if (b3 in 65..90) b3 + 32 else b3
+            return c0 == 'w'.code && c1 == 'o'.code && c2 == 'r'.code && c3 == 'd'.code &&
+                (b4 == '/'.code || b4 == '\\'.code)
+        }
+
+        private fun looksLikeUtf16NoBom(data: ByteArray): Boolean {
+            if (data.size < 16) return false
+            val sampleLen = minOf(data.size, 512) and 1.inv()
+            val half = sampleLen / 2
+            if (half <= 0) return false
+            var evenNuls = 0
+            var oddNuls = 0
+            var i = 0
+            while (i < sampleLen) {
+                if (data[i] == 0x00.toByte()) evenNuls++
+                if (data[i + 1] == 0x00.toByte()) oddNuls++
+                i += 2
+            }
+            val evenRatio = evenNuls.toDouble() / half
+            val oddRatio = oddNuls.toDouble() / half
+            return (oddRatio > 0.35 && evenRatio < 0.05) || (evenRatio > 0.35 && oddRatio < 0.05)
         }
 
         private fun startsWith(data: ByteArray, prefix: ByteArray): Boolean {
