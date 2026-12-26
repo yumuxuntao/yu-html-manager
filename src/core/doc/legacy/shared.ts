@@ -139,18 +139,41 @@ export function lidToEncoding(lid: number): string | null {
   return null;
 }
 
+const CP1252_80_9F: readonly number[] = [
+  0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+  0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008d, 0x017d, 0x008f,
+  0x0090, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+  0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x009d, 0x017e, 0x0178,
+];
+
+function decodeWindows1252(bytes: Uint8Array): string {
+  const len = bytes.length;
+  const CHUNK = 8192;
+  let out = '';
+  for (let i = 0; i < len; i += CHUNK) {
+    const end = Math.min(i + CHUNK, len);
+    const codes = new Array<number>(end - i);
+    for (let j = i; j < end; j++) {
+      const b = bytes[j];
+      codes[j - i] = b >= 0x80 && b <= 0x9f ? CP1252_80_9F[b - 0x80] : b;
+    }
+    out += String.fromCharCode.apply(null, codes);
+  }
+  return out;
+}
+
 export function safeDecode(bytes: Uint8Array, encoding: string): string {
+  const norm = encoding.trim().toLowerCase();
+  if (norm === 'windows-1252' || norm === 'cp1252' || norm === 'latin1' || norm === 'iso-8859-1') {
+    return decodeWindows1252(bytes);
+  }
   try {
     return new TextDecoder(encoding, { fatal: false }).decode(bytes);
   } catch {
     try {
       return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
     } catch {
-      let out = '';
-      for (let i = 0; i < bytes.length; i++) {
-        out += String.fromCharCode(bytes[i]);
-      }
-      return out;
+      return decodeWindows1252(bytes);
     }
   }
 }
