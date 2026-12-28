@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   Monitor,
   MoreHorizontal,
   Pencil,
@@ -15,11 +16,12 @@ import {
   Smartphone,
   Star,
   Trash2,
+  Type,
   X,
 } from 'lucide-react';
 import { getAppDescriptor } from '../../core/binding/aiRegistry';
 import { getDocumentFormat, getFormatMeta } from '../../core/doc';
-import type { AppController, ViewportMode } from '../../core/types';
+import type { AppController, DocRenderMode, ViewportMode } from '../../core/types';
 import { BACK_PRIORITY, PdfViewer, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
 import { AiBadge } from './components/AiBadge';
 import { CategoryPicker } from './components/CategoryPicker';
@@ -73,6 +75,9 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
   const app = getAppDescriptor(doc.sourceAppId);
   const docFormat = getDocumentFormat(doc);
   const isHtml = docFormat === 'html';
+  const isWordDoc = docFormat === 'doc' || docFormat === 'docx';
+  const docRenderMode: DocRenderMode =
+    state.settings.docRenderMode === 'mobile' ? 'mobile' : 'native';
   const formatMeta = getFormatMeta(docFormat);
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
@@ -117,7 +122,9 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
             <span className="truncate text-[13px] font-medium leading-tight">{doc.title}</span>
             {!isHtml && (
               <span
-                className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide"
+                className={`shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide ${
+                  isWordDoc ? 'hidden sm:inline-flex' : ''
+                }`}
                 style={{ backgroundColor: formatMeta.badgeBg, color: formatMeta.badgeColor }}
               >
                 {formatMeta.label}
@@ -177,6 +184,51 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
           </button>
         )}
 
+        {isWordDoc && (
+          <div
+            role="radiogroup"
+            aria-label="文档排版模式"
+            className="inline-flex h-[28px] shrink-0 items-center rounded-lg border p-0.5"
+            style={{
+              borderColor: 'var(--bento-border)',
+              backgroundColor: 'var(--bento-surface-2)',
+            }}
+          >
+            {(
+              [
+                ['native', '原版'],
+                ['mobile', '大字'],
+              ] as const
+            ).map(([mode, label]) => {
+              const active = docRenderMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => {
+                    if (!active) void actions.setDocRenderMode(mode);
+                  }}
+                  className="inline-flex h-full items-center justify-center rounded-[6px] px-2 text-[12px] font-medium leading-none transition-colors"
+                  style={
+                    active
+                      ? {
+                          backgroundColor: 'var(--hv-seg-pill-bg)',
+                          color: 'var(--bento-text)',
+                          border: '1px solid var(--hv-seg-pill-border)',
+                          boxShadow: 'var(--hv-seg-pill-shadow)',
+                        }
+                      : { color: 'var(--bento-text-muted)', border: '1px solid transparent' }
+                  }
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <button
           type="button"
           aria-label="更多操作"
@@ -216,6 +268,7 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
             html={state.activeDocNormalizedHtml}
             title={doc.title}
             viewportMode={isHtml ? viewportMode : 'mobile'}
+            docRenderMode={isWordDoc ? docRenderMode : undefined}
             hideFloatingTools={floatingToolsHidden}
             onHideFloatingTools={handleHideFloatingTools}
             findTriggerNonce={findTriggerNonce}
@@ -319,6 +372,23 @@ export const SpeedViewer: React.FC<SpeedViewerProps> = ({ controller }) => {
                 <Search className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--bento-text-muted)' }} />
                 页内查找
               </button>
+              {isWordDoc && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void actions.setDocRenderMode(docRenderMode === 'native' ? 'mobile' : 'native');
+                  }}
+                  className="flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium active:opacity-75"
+                >
+                  {docRenderMode === 'native' ? (
+                    <Type className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--bento-text-muted)' }} />
+                  ) : (
+                    <FileText className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--bento-text-muted)' }} />
+                  )}
+                  {docRenderMode === 'native' ? '切换为大字版' : '切换为原版排版'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

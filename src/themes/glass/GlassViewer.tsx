@@ -7,17 +7,19 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   Monitor,
   MoreHorizontal,
   Search,
   Smartphone,
   Star,
   Trash2,
+  Type,
   X,
 } from 'lucide-react';
 import { getAppDescriptor } from '../../core/binding/aiRegistry';
 import { getDocumentFormat, getFormatMeta } from '../../core/doc';
-import type { AppController } from '../../core/types';
+import type { AppController, DocRenderMode } from '../../core/types';
 import { BACK_PRIORITY, PdfViewer, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
 import { formatBytes, formatRelTime } from './format';
 
@@ -78,6 +80,9 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
   const category = state.categories.find((c) => c.id === doc.categoryId);
   const docFormat = getDocumentFormat(doc);
   const isHtml = docFormat === 'html';
+  const isWordDoc = docFormat === 'doc' || docFormat === 'docx';
+  const docRenderMode: DocRenderMode =
+    state.settings.docRenderMode === 'mobile' ? 'mobile' : 'native';
   const formatMeta = getFormatMeta(docFormat);
 
   const handleEdgeStart = (e: React.TouchEvent) => {
@@ -126,7 +131,9 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
             <div className="truncate text-[13px] font-medium">{doc.title}</div>
             {!isHtml && (
               <span
-                className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide"
+                className={`shrink-0 rounded px-1.5 py-[1px] text-[10px] font-semibold tracking-wide ${
+                  isWordDoc ? 'hidden sm:inline-flex' : ''
+                }`}
                 style={{ backgroundColor: formatMeta.badgeBg, color: formatMeta.badgeColor }}
               >
                 {formatMeta.label}
@@ -185,6 +192,48 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
             <ExternalLink className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">其他应用</span>
           </button>
+        )}
+
+        {isWordDoc && (
+          <div
+            role="radiogroup"
+            aria-label="文档排版模式"
+            className="inline-flex h-[30px] shrink-0 items-center rounded-lg border p-0.5"
+            style={{ borderColor: 'var(--sg-border)', background: 'var(--sg-bg-subtle)' }}
+          >
+            {(
+              [
+                ['native', '原版'],
+                ['mobile', '大字'],
+              ] as const
+            ).map(([mode, label]) => {
+              const active = docRenderMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => {
+                    if (!active) void actions.setDocRenderMode(mode);
+                  }}
+                  className="inline-flex h-full items-center justify-center rounded-[6px] px-2 text-[12px] font-medium leading-none transition-colors"
+                  style={
+                    active
+                      ? {
+                          background: 'var(--hv-seg-pill-bg)',
+                          color: 'var(--sg-text)',
+                          border: '1px solid var(--hv-seg-pill-border)',
+                          boxShadow: 'var(--hv-seg-pill-shadow)',
+                        }
+                      : { color: 'var(--sg-text-secondary)', border: '1px solid transparent' }
+                  }
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         )}
 
         <button
@@ -246,6 +295,7 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
             html={state.activeDocNormalizedHtml ?? ''}
             title={doc.title}
             viewportMode={isHtml ? viewportMode : 'mobile'}
+            docRenderMode={isWordDoc ? docRenderMode : undefined}
             hideFloatingTools={floatingToolsHidden}
             onHideFloatingTools={handleHideFloatingTools}
             findTriggerNonce={findTriggerNonce}
@@ -410,6 +460,28 @@ export const GlassViewer: React.FC<GlassViewerProps> = ({
                 {floatingToolsHidden ? '显示右下角工具' : '隐藏右下角工具'}
               </button>
             </div>
+
+            {isWordDoc && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setRenaming(false);
+                  void actions.setDocRenderMode(docRenderMode === 'native' ? 'mobile' : 'native');
+                }}
+                className="mb-3 flex min-h-[54px] w-full items-center justify-between rounded-2xl border px-4 text-[16px] font-medium"
+                style={{ background: 'var(--sg-bg-subtle)', borderColor: 'var(--sg-border)' }}
+              >
+                <span className="flex items-center gap-2.5">
+                  {docRenderMode === 'native' ? (
+                    <Type className="h-4 w-4 opacity-75" />
+                  ) : (
+                    <FileText className="h-4 w-4 opacity-75" />
+                  )}
+                  {docRenderMode === 'native' ? '切换为大字版' : '切换为原版排版'}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"

@@ -4,6 +4,7 @@ export type ViewportMode = 'mobile' | 'desktop';
 export type SecurityMode = 'compatible' | 'strict-offline';
 export type HomePrimaryView = 'docs' | 'folders';
 export type DocSortMode = 'time' | 'manual';
+export type DocRenderMode = 'native' | 'mobile';
 export type DocumentFormat = 'html' | 'pdf' | 'doc' | 'docx';
 export type BindingLevel = 'L1' | 'L2' | 'L3';
 export type SourceKind = 'ai' | 'im' | 'browser' | 'files' | 'custom' | 'manual';
@@ -220,6 +221,7 @@ export interface AppSettings {
   homePrimaryView: HomePrimaryView;
   hideReaderFloatingTool?: boolean;
   docSortMode?: DocSortMode;
+  docRenderMode?: DocRenderMode;
 }
 
 export interface SimulatorScenario {
@@ -339,6 +341,7 @@ export interface AppActions {
   setFallbackAliasEnabled: (enabled: boolean) => Promise<void>;
   setHomePrimaryView: (view: HomePrimaryView) => Promise<void>;
   setDocSortMode: (mode: DocSortMode) => Promise<void>;
+  setDocRenderMode: (mode: DocRenderMode) => Promise<void>;
   setHideReaderFloatingTool: (hidden: boolean) => Promise<void>;
   setSimulatorOpen: (open: boolean) => void;
   setBackupModalOpen: (open: boolean) => void;

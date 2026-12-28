@@ -12,6 +12,7 @@ import {
   upsertActiveSessionBinding,
 } from './binding';
 import {
+  applyDocRenderModeToHtml,
   buildBinaryCoverMeta,
   ensureFormatFileName,
   extractPdfMetadata,
@@ -44,6 +45,7 @@ import type {
   ClassifyAndBindInput,
   ColorMode,
   CreateBindingInput,
+  DocRenderMode,
   DocSortMode,
   DocumentFormat,
   HomePrimaryView,
@@ -95,6 +97,10 @@ const SHARE_CACHE_NAME = 'hv-share-target-v1';
 const PREVIEW_LRU_MAX_ENTRIES = 10;
 const PREVIEW_LRU_MAX_BYTES = 24 * 1024 * 1024;
 const LAST_OPENED_DEBOUNCE_MS = 30_000;
+
+function resolveDocRenderMode(mode?: DocRenderMode): DocRenderMode {
+  return mode === 'mobile' ? 'mobile' : 'native';
+}
 
 function makeId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -359,10 +365,17 @@ export function useAppController(): AppController {
       const now = Date.now();
 
       if (cached) {
+        const initialNormalizedHtml =
+          (format === 'doc' || format === 'docx') && cached.normalizedHtml
+            ? applyDocRenderModeToHtml(
+                cached.normalizedHtml,
+                resolveDocRenderMode(settingsRef.current.docRenderMode)
+              )
+            : cached.normalizedHtml;
         setActiveDocId(docId);
         setActiveDocFormat(format);
         setActiveDocHtml(cached.rawHtml);
-        setActiveDocNormalizedHtml(cached.normalizedHtml);
+        setActiveDocNormalizedHtml(initialNormalizedHtml);
         setActiveDocBytes(cached.rawBytes);
         setActiveDocLoading(false);
         if (now - doc.lastOpenedAt > LAST_OPENED_DEBOUNCE_MS) {
@@ -429,7 +442,10 @@ export function useAppController(): AppController {
             }
           }
 
-          const normalizedHtml = prepareHtmlForViewing(rawHtml, securityMode);
+          const normalizedHtml = applyDocRenderModeToHtml(
+            prepareHtmlForViewing(rawHtml, securityMode),
+            resolveDocRenderMode(settingsRef.current.docRenderMode)
+          );
           setCachedPreview(cacheKey, {
             docId: doc.id,
             format,
@@ -747,9 +763,9 @@ export function useAppController(): AppController {
           searchText = parsed.searchText;
           renderedHtml = parsed.html;
           docMetadataText = parsed.metadataText;
-          normalizedRenderedHtml = prepareHtmlForViewing(
-            renderedHtml,
-            settingsRef.current.securityMode
+          normalizedRenderedHtml = applyDocRenderModeToHtml(
+            prepareHtmlForViewing(renderedHtml, settingsRef.current.securityMode),
+            resolveDocRenderMode(settingsRef.current.docRenderMode)
           );
         } else {
           const parsed = await parseLegacyDocBytes(docBytes, titleFallback);
@@ -758,9 +774,9 @@ export function useAppController(): AppController {
           searchText = parsed.searchText;
           renderedHtml = parsed.html;
           docMetadataText = parsed.metadataText;
-          normalizedRenderedHtml = prepareHtmlForViewing(
-            renderedHtml,
-            settingsRef.current.securityMode
+          normalizedRenderedHtml = applyDocRenderModeToHtml(
+            prepareHtmlForViewing(renderedHtml, settingsRef.current.securityMode),
+            resolveDocRenderMode(settingsRef.current.docRenderMode)
           );
         }
 
@@ -2152,7 +2168,14 @@ export function useAppController(): AppController {
     async (securityMode: SecurityMode) => {
       await patchSettings({ securityMode });
       if (activeDocHtml && activeDocFormat !== 'pdf') {
-        const normalizedHtml = prepareHtmlForViewing(activeDocHtml, securityMode);
+        const prepared = prepareHtmlForViewing(activeDocHtml, securityMode);
+        const normalizedHtml =
+          activeDocFormat === 'doc' || activeDocFormat === 'docx'
+            ? applyDocRenderModeToHtml(
+                prepared,
+                resolveDocRenderMode(settingsRef.current.docRenderMode)
+              )
+            : prepared;
         if (activeDocId) {
           setCachedPreview(`${activeDocId}:${securityMode}`, {
             docId: activeDocId,
@@ -2198,6 +2221,15 @@ export function useAppController(): AppController {
   const setDocSortMode = useCallback(
     async (docSortMode: DocSortMode) => {
       await patchSettings({ docSortMode });
+    },
+    [patchSettings]
+  );
+
+  const setDocRenderMode = useCallback(
+    async (docRenderMode: DocRenderMode) => {
+      // Do NOT rewrite activeDocNormalizedHtml here: SandboxFrame handles live
+      // mode switching via postMessage('hv:set-doc-mode') without reloading the iframe.
+      await patchSettings({ docRenderMode });
     },
     [patchSettings]
   );
@@ -2317,6 +2349,7 @@ export function useAppController(): AppController {
       setFallbackAliasEnabled,
       setHomePrimaryView,
       setDocSortMode,
+      setDocRenderMode,
       setHideReaderFloatingTool,
       setSimulatorOpen,
       setBackupModalOpen,
@@ -2364,6 +2397,7 @@ export function useAppController(): AppController {
       setFallbackAliasEnabled,
       setHomePrimaryView,
       setDocSortMode,
+      setDocRenderMode,
       setHideReaderFloatingTool,
       runSimulatorScenario,
       exportLibraryJson,

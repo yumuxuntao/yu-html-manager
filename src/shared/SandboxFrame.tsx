@@ -13,7 +13,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import type { ViewportMode } from '../core/types';
+import type { DocRenderMode, ViewportMode } from '../core/types';
 import { htmlIntentBridge } from '../native/htmlIntentBridge';
 
 interface SandboxFrameProps {
@@ -21,6 +21,7 @@ interface SandboxFrameProps {
   html: string;
   title: string;
   viewportMode: ViewportMode;
+  docRenderMode?: DocRenderMode;
   className?: string;
   hideFloatingTools?: boolean;
   onHideFloatingTools?: () => void;
@@ -60,6 +61,7 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
     html,
     title,
     viewportMode,
+    docRenderMode,
     className = '',
     hideFloatingTools = false,
     onHideFloatingTools,
@@ -91,6 +93,11 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
     onZoomedChangeRef.current = onZoomedChange;
     const lastReportedZoomedRef = useRef<boolean>(false);
     const prevFindTriggerRef = useRef<number>(findTriggerNonce ?? 0);
+    const docRenderModeRef = useRef<DocRenderMode | undefined>(docRenderMode);
+    docRenderModeRef.current = docRenderMode;
+    const prevDocRenderModeRef = useRef<DocRenderMode | undefined>(docRenderMode);
+    const findQueryRef = useRef<string>(findQuery);
+    findQueryRef.current = findQuery;
 
     const isZoomed = zoomPct > MIN_ZOOM_PCT;
 
@@ -211,6 +218,33 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
         postToIframe({ type: 'hv:set-zoom', zoom: zoomPctRef.current / 100 });
       }
     }, [loaded, postToIframe]);
+
+    useEffect(() => {
+      if (!loaded) {
+        prevDocRenderModeRef.current = docRenderModeRef.current;
+        return;
+      }
+      const mode = docRenderModeRef.current;
+      if (!mode) {
+        prevDocRenderModeRef.current = undefined;
+        return;
+      }
+      const modeChanged =
+        prevDocRenderModeRef.current !== undefined && prevDocRenderModeRef.current !== mode;
+      prevDocRenderModeRef.current = mode;
+      if (modeChanged) {
+        zoomPctRef.current = 100;
+        setZoomPct(100);
+      }
+      postToIframe({ type: 'hv:set-doc-mode', mode });
+      if (modeChanged) {
+        if (findQueryRef.current.trim()) {
+          postToIframe({ type: 'hv:find', query: findQueryRef.current, step: 0 });
+        } else {
+          setFindStatus({ index: 0, total: 0 });
+        }
+      }
+    }, [loaded, docRenderMode, postToIframe]);
 
     useEffect(() => {
       if (!loaded) return;

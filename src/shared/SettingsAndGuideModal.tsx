@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
+  FileText,
   HelpCircle,
   Monitor,
   Moon,
@@ -14,6 +15,7 @@ import {
 import type {
   AppController,
   ColorMode,
+  DocRenderMode,
   SecurityMode,
   ThemeScheme,
   ViewportMode,
@@ -42,6 +44,11 @@ const VIEWPORT_OPTIONS: Array<{ id: ViewportMode; label: string; Icon: typeof Sm
 const SECURITY_OPTIONS: Array<{ id: SecurityMode; label: string }> = [
   { id: 'compatible', label: '标准兼容' },
   { id: 'strict-offline', label: '严格离线' },
+];
+
+const DOC_RENDER_MODE_OPTIONS: Array<{ id: DocRenderMode; label: string }> = [
+  { id: 'native', label: '原版' },
+  { id: 'mobile', label: '大字' },
 ];
 
 const SchemeThumbnail: React.FC<{ id: ThemeScheme; active: boolean }> = ({ id, active }) => {
@@ -298,6 +305,24 @@ export const SettingsAndGuideModal: React.FC<SettingsAndGuideModalProps> = ({ co
                   value={state.settings.defaultViewport}
                   options={VIEWPORT_OPTIONS}
                   onChange={(vp) => void actions.setDefaultViewport(vp)}
+                  className="w-[144px] shrink-0"
+                />
+              </div>
+
+              {/* Word document render mode */}
+              <div
+                className="flex min-h-[56px] items-center justify-between gap-3 border-t px-4 py-2.5 text-[15px]"
+                style={{ borderColor: 'var(--hv-border)' }}
+              >
+                <span className="flex shrink-0 items-center gap-2.5">
+                  <FileText className="h-[18px] w-[18px] opacity-65" />
+                  Word 排版
+                </span>
+                <SegmentedControl
+                  ariaLabel="Word 排版"
+                  value={state.settings.docRenderMode === 'mobile' ? 'mobile' : 'native'}
+                  options={DOC_RENDER_MODE_OPTIONS}
+                  onChange={(m) => void actions.setDocRenderMode(m)}
                   className="w-[144px] shrink-0"
                 />
               </div>

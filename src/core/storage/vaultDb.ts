@@ -34,6 +34,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   homePrimaryView: 'docs',
   hideReaderFloatingTool: false,
   docSortMode: 'time',
+  docRenderMode: 'native',
 };
 
 export function compareDocuments(

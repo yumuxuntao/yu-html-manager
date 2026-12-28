@@ -393,7 +393,8 @@ describe('parseDocxBytes & DOCX sniffing resilience', () => {
 
     const parsed = await parseDocxBytes(quirkyDocx, 'WPS 兼容文档');
     expect(parsed.searchText).toContain('兼容模式正文');
-    expect(parsed.html).toContain('兼容模式提取正文');
+    // OOXML-first routing parses valid word/document.xml directly without needing fallback note
+    expect(parsed.html).toContain('兼容模式正文');
     expect(parsed.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(parsed.html).not.toContain('<script>alert(1)</script>');
   });
@@ -667,7 +668,7 @@ describe('upgraded DOCX rendering (Chinese headings, OMML math, tables, textboxe
   });
 
   it('detects stale renderedHtml via isRenderedDocHtmlCurrent and refreshes IndexedDB cache from raw binary', async () => {
-    expect(DOC_RENDERER_VERSION).toBe(2);
+    expect(DOC_RENDERER_VERSION).toBeGreaterThanOrEqual(3);
 
     const legacyV1Html =
       '<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8" /><title>旧缓存</title></head>' +
@@ -809,10 +810,345 @@ describe('upgraded DOCX rendering (Chinese headings, OMML math, tables, textboxe
     expect(parsed.html).toContain('list-style-type:lower-alpha');
 
     // Header cell does not get rowspan="2" across thead->tbody, and body row 1 isn't swallowed
-    expect(parsed.html).toContain('<thead><tr><th><p>表头格</p></th></tr></thead>');
+    expect(parsed.html).toContain('<thead><tr><th class="hv-cell-short"><p>表头格</p></th></tr></thead>');
     expect(parsed.html).toContain('表体首行');
     // All-skipped continuation row after "合并起点" must NOT inflate rowspan to 2
-    expect(parsed.html).toContain('<td><p>合并起点</p></td>');
+    expect(parsed.html).toContain('<td class="hv-cell-short"><p>合并起点</p></td>');
     expect(parsed.html).not.toContain('rowspan="2"');
+  });
+
+  it('resolves theme1.xml colors with themeTint/themeShade, inherits docDefaults + basedOn styles, and renders pBdr bottom rules + merged callout boxes', async () => {
+    const themeXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+      '<a:themeElements><a:clrScheme name="Custom">' +
+      '<a:dk1><a:sysClr val="windowText" lastClr="111827"/></a:dk1>' +
+      '<a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>' +
+      '<a:accent1><a:srgbClr val="1D4ED8"/></a:accent1>' +
+      '<a:accent2><a:srgbClr val="0F172A"/></a:accent2>' +
+      '</a:clrScheme></a:themeElements></a:theme>';
+
+    const stylesXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:docDefaults>' +
+      '<w:rPrDefault><w:rPr><w:rFonts w:eastAsia="Microsoft YaHei"/><w:sz w:val="22"/></w:rPr></w:rPrDefault>' +
+      '<w:pPrDefault><w:pPr><w:spacing w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault>' +
+      '</w:docDefaults>' +
+      '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
+      '<w:style w:type="paragraph" w:styleId="CalloutBase">' +
+      '<w:pPr>' +
+      '<w:pBdr><w:left w:val="single" w:sz="24" w:space="8" w:themeColor="accent1"/></w:pBdr>' +
+      '<w:shd w:val="clear" w:themeFill="accent1" w:themeFillTint="1A"/>' +
+      '<w:ind w:left="240" w:firstLine="360"/>' +
+      '</w:pPr></w:style>' +
+      '<w:style w:type="paragraph" w:styleId="CalloutChild">' +
+      '<w:basedOn w:val="CalloutBase"/>' +
+      '<w:rPr><w:color w:themeColor="accent1" w:themeShade="80"/></w:rPr>' +
+      '</w:style>' +
+      '</w:styles>';
+
+    const bodyXml =
+      '<w:p><w:pPr><w:pStyle w:val="Heading1"/>' +
+      '<w:pBdr><w:bottom w:val="single" w:sz="18" w:space="4" w:themeColor="accent2"/></w:pBdr>' +
+      '<w:rPr><w:sz w:val="40"/></w:rPr></w:pPr>' +
+      '<w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>题库总纲</w:t></w:r></w:p>' +
+      // Two consecutive paragraphs sharing inherited CalloutChild box -> merged into 1 <div class="hv-para-box">
+      '<w:p><w:pPr><w:pStyle w:val="CalloutChild"/></w:pPr><w:r><w:t>提示第一行</w:t></w:r></w:p>' +
+      '<w:p><w:pPr><w:pStyle w:val="CalloutChild"/></w:pPr><w:r><w:t>提示第二行</w:t></w:r></w:p>' +
+      // Dark shading contrast guard
+      '<w:p><w:pPr><w:shd w:val="clear" w:fill="0F172A"/></w:pPr><w:r><w:t>深色横幅</w:t></w:r></w:p>';
+
+    const docx = await buildRichSyntheticDocx({
+      stylesXml,
+      documentBodyXml: bodyXml,
+      extraEntries: [{ name: 'word/theme/theme1.xml', deflate: true, data: enc.encode(themeXml) }],
+    });
+
+    const parsed = await parseDocxBytes(docx, '主题与边框测试');
+    // docDefaults extracted to CSS vars
+    expect(parsed.html).toContain('--hv-doc-fs-pt:11');
+    expect(parsed.html).toContain('--hv-doc-lh:1.25');
+    expect(parsed.html).toContain('Microsoft YaHei');
+    // Title bottom navy border rule (accent2 = #0f172a) + unitless --hv-fs-pt:20
+    expect(parsed.html).toContain('hv-has-bdr-b');
+    expect(parsed.html).toContain('border-bottom:3px solid #0f172a');
+    expect(parsed.html).toContain('--hv-fs-pt:20');
+    // Theme tint on accent1 (#1d4ed8 with tint 1A ~= 0.102 -> #e8edfb) and shade 80 (~= 0.502 -> #0f276c)
+    expect(parsed.html).toContain('border-left:4px solid #1d4ed8');
+    expect(parsed.html).toContain('background-color:#e8edfb');
+    expect(parsed.html).toContain('color:#0f276c');
+    // Merged consecutive callout container wrapping both lines inside one <div class="hv-para-box">
+    expect(parsed.html).toMatch(/<div class="hv-para-box"[^>]*>[\s\S]*提示第一行[\s\S]*提示第二行[\s\S]*<\/div>/);
+    // Paragraph indent CSS vars
+    expect(parsed.html).toContain('--hv-ind-l:16px');
+    expect(parsed.html).toContain('--hv-ind-fl:24px');
+    // Dark shading gets automatic white text contrast guard
+    expect(parsed.html).toMatch(/background-color:#0f172a;color:#ffffff/);
+  });
+
+  it('renders TOC right-aligned tab rows (with dot leaders & hyperlinks), implicit TOC tabs, and non-TOC tab gaps', async () => {
+    const bodyXml =
+      // Explicit right tab stop with dot leader inside hyperlink (real Word TOC structure)
+      '<w:p><w:pPr><w:pStyle w:val="TOC1"/>' +
+      '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9026"/></w:tabs></w:pPr>' +
+      '<w:hyperlink w:anchor="_Toc101">' +
+      '<w:r><w:t>第一章 总论与导读</w:t></w:r>' +
+      '<w:r><w:tab/></w:r>' +
+      '<w:r><w:t>11</w:t></w:r>' +
+      '</w:hyperlink></w:p>' +
+      // Implicit single tab ending in short page number (python-docx style)
+      '<w:p><w:r><w:t>精简说明与总览统计</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>4</w:t></w:r></w:p>' +
+      // Non-TOC tab gap
+      '<w:p><w:r><w:t>选项A</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>这是较长的正文内容说明</w:t></w:r></w:p>';
+
+    const docx = await buildRichSyntheticDocx({ documentBodyXml: bodyXml });
+    const parsed = await parseDocxBytes(docx, '目录制表符测试');
+
+    expect(parsed.html).toContain('hv-tab-row');
+    expect(parsed.html).toContain('hv-leader-dot');
+    expect(parsed.html).toContain('hv-leader-none');
+    expect(parsed.html).toContain('<a href="#_Toc101" rel="noopener noreferrer">第一章 总论与导读</a>');
+    expect(parsed.html).toContain('<a href="#_Toc101" rel="noopener noreferrer">11</a>');
+    expect(parsed.html).toContain('<span class="hv-tab-left">精简说明与总览统计</span>');
+    expect(parsed.html).toContain('<span class="hv-tab-right">4</span>');
+    expect(parsed.html).toContain('<span class="hv-tab-gap"></span>');
+  });
+
+  it('renders tables with tblGrid colgroups, explicit horizontal-only borders, tblStylePr, cell margins, and hv-cell-short', async () => {
+    const stylesXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:style w:type="table" w:styleId="AcademicTable">' +
+      '<w:tblPr>' +
+      '<w:tblBorders>' +
+      '<w:top w:val="single" w:sz="12" w:color="1E293B"/>' +
+      '<w:bottom w:val="single" w:sz="12" w:color="1E293B"/>' +
+      '<w:insideH w:val="single" w:sz="4" w:color="CBD5E1"/>' +
+      '<w:left w:val="none"/><w:right w:val="none"/><w:insideV w:val="none"/>' +
+      '</w:tblBorders>' +
+      '<w:tblCellMar><w:top w:w="90" w:type="dxa"/><w:bottom w:w="90" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tblCellMar>' +
+      '</w:tblPr>' +
+      '<w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:color w:val="FFFFFF"/></w:rPr><w:tcPr><w:shd w:val="clear" w:fill="1E3A8A"/></w:tcPr></w:tblStylePr>' +
+      '<w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:fill="F8FAFC"/></w:tcPr></w:tblStylePr>' +
+      '</w:style></w:styles>';
+
+    const tableXml =
+      '<w:tbl>' +
+      '<w:tblPr><w:tblStyle w:val="AcademicTable"/><w:tblLook w:val="04A0" w:firstRow="1" w:noHBand="0"/></w:tblPr>' +
+      '<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="6000"/><w:gridCol w:w="2000"/></w:tblGrid>' +
+      '<w:tr><w:trPr><w:tblHeader/></w:trPr>' +
+      '<w:tc><w:p><w:r><w:t>章节</w:t></w:r></w:p></w:tc>' +
+      '<w:tc><w:p><w:r><w:t>内容提要与重点分布</w:t></w:r></w:p></w:tc>' +
+      '<w:tc><w:p><w:r><w:t>合计</w:t></w:r></w:p></w:tc>' +
+      '</w:tr>' +
+      '<w:tr>' +
+      '<w:tc><w:p><w:r><w:t>第六章</w:t></w:r></w:p></w:tc>' +
+      '<w:tc><w:tcPr><w:tcBorders><w:bottom w:val="double" w:sz="6" w:color="2563EB"/></w:tcBorders></w:tcPr><w:p><w:r><w:t>电磁学核心概念与综合计算题型</w:t></w:r></w:p></w:tc>' +
+      '<w:tc><w:p><w:r><w:t>42</w:t></w:r></w:p></w:tc>' +
+      '</w:tr>' +
+      '<w:tr>' +
+      '<w:tc><w:p><w:r><w:t>第十一章</w:t></w:r></w:p></w:tc>' +
+      '<w:tc><w:p><w:r><w:t>光学干涉衍射</w:t></w:r></w:p></w:tc>' +
+      '<w:tc><w:p><w:r><w:t>18</w:t></w:r></w:p></w:tc>' +
+      '</w:tr>' +
+      '</w:tbl>';
+
+    const docx = await buildRichSyntheticDocx({ stylesXml, documentBodyXml: tableXml });
+    const parsed = await parseDocxBytes(docx, '三线表测试');
+
+    expect(parsed.html).toContain('hv-tbl-explicit-borders');
+    expect(parsed.html).toContain('<colgroup><col style="width:20%" /><col style="width:60%" /><col style="width:20%" /></colgroup>');
+    expect(parsed.html).toContain('border-left:none');
+    expect(parsed.html).toContain('border-right:none');
+    expect(parsed.html).toContain('border-top:2px solid #1e293b');
+    expect(parsed.html).toContain('border-bottom:3px double #2563eb');
+    expect(parsed.html).toContain('background-color:#1e3a8a;color:#ffffff');
+    expect(parsed.html).toContain('background-color:#f8fafc');
+    expect(parsed.html).toContain('padding:6px 8px 6px 8px');
+    expect(parsed.html).toContain('<td class="hv-cell-short"');
+    expect(parsed.html).toContain('第六章');
+    expect(parsed.html).toContain('第十一章');
+  });
+
+  it('extracts sectPr pageSetup, headers/footers with own image rels and PAGE/NUMPAGES fields, complex HYPERLINK fields, wp:extent sizing, and page breaks', async () => {
+    const relsXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rIdHd1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>' +
+      '<Relationship Id="rIdFt1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>' +
+      '<Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/body.png"/>' +
+      '</Relationships>';
+
+    const headerXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">' +
+      '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="228600" cy="228600"/><a:blip r:embed="rIdLogo"/></wp:inline></w:drawing></w:r>' +
+      '<w:r><w:t>绝密题库页眉</w:t></w:r></w:p></w:hdr>';
+
+    const headerRelsXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/>' +
+      '</Relationships>';
+
+    const footerXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:p><w:r><w:t>第 </w:t></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+      '<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' +
+      '<w:r><w:t>1</w:t></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="end"/></w:r>' +
+      '<w:r><w:t> 页 / 共 </w:t></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+      '<w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' +
+      '<w:r><w:t>9</w:t></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="end"/></w:r>' +
+      '<w:r><w:t> 页</w:t></w:r></w:p></w:ftr>';
+
+    const bodyXml =
+      '<w:p>' +
+      '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+      '<w:r><w:instrText> HYPERLINK "https://example.org/bank" </w:instrText></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' +
+      '<w:r><w:t>安全复杂域链接</w:t></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="end"/></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+      '<w:r><w:instrText> HYPERLINK "javascript:alert(9)" </w:instrText></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' +
+      '<w:r><w:t>危险域文字</w:t></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="end"/></w:r>' +
+      '<w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="476250"/><a:blip r:embed="rIdImg"/></wp:inline></w:drawing></w:r>' +
+      '</w:p>' +
+      '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>第二页开头</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:lastRenderedPageBreak/><w:t>渲染分页段落</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>' +
+      '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>分节前段落</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:t>分节后段落</w:t></w:r></w:p>' +
+      '<w:sectPr>' +
+      '<w:headerReference w:type="default" r:id="rIdHd1"/>' +
+      '<w:footerReference w:type="default" r:id="rIdFt1"/>' +
+      '<w:pgSz w:w="11906" w:h="16838"/>' +
+      '<w:pgMar w:top="1440" w:right="1080" w:bottom="1440" w:left="1080" w:header="720" w:footer="720"/>' +
+      '<w:titlePg/>' +
+      '</w:sectPr>';
+
+    const docx = await buildRichSyntheticDocx({
+      relsXml,
+      documentBodyXml: bodyXml,
+      extraEntries: [
+        { name: 'word/header1.xml', deflate: true, data: enc.encode(headerXml) },
+        { name: 'word/_rels/header1.xml.rels', deflate: true, data: enc.encode(headerRelsXml) },
+        { name: 'word/footer1.xml', deflate: true, data: enc.encode(footerXml) },
+        { name: 'word/media/logo.png', data: TINY_PNG_BYTES },
+        { name: 'word/media/body.png', data: TINY_PNG_BYTES },
+      ],
+    });
+
+    const parsed = await parseDocxBytes(docx, '分页页眉页脚测试');
+    // Page setup CSS vars (A4: 11906/15=794, 16838/15=1123, left/right 1080/15=72)
+    expect(parsed.html).toContain('--hv-page-w:794px');
+    expect(parsed.html).toContain('--hv-page-h:1123px');
+    expect(parsed.html).toContain('--hv-mar-l:72px');
+    expect(parsed.html).toContain('--hv-mar-r:72px');
+    // Header & footer templates with header's own logo (228600/9525=24px) & PAGE/NUMPAGES spans
+    expect(parsed.html).toContain('data-slot="header-default"');
+    expect(parsed.html).toContain('绝密题库页眉');
+    expect(parsed.html).toContain('style="width:24px;max-width:100%;height:auto"');
+    expect(parsed.html).toContain('data-slot="footer-default"');
+    expect(parsed.html).toContain('<span class="hv-field-page">1</span>');
+    expect(parsed.html).toContain('<span class="hv-field-numpages">9</span>');
+    // Complex fields: instrText hidden, safe HYPERLINK rendered as <a>, javascript: stripped
+    expect(parsed.html).not.toContain('HYPERLINK "');
+    expect(parsed.html).toContain('<a href="https://example.org/bank" rel="noopener noreferrer">安全复杂域链接</a>');
+    expect(parsed.html).not.toContain('javascript:alert(9)');
+    expect(parsed.html).toContain('危险域文字');
+    // Body image extent (952500/9525=100px)
+    expect(parsed.html).toContain('style="width:100px;max-width:100%;height:auto"');
+    // Page break kinds
+    expect(parsed.html).toContain('<div class="hv-page-break" data-kind="explicit"></div>');
+    expect(parsed.html).toContain('<div class="hv-page-break" data-kind="rendered"></div>');
+    expect(parsed.html).toContain('<div class="hv-page-break" data-kind="section"></div>');
+  });
+
+  it('handles review regression fixes: pPr/rPr non-leak, docDefaults.pPr, pct15 & clear shd/tabs, multi-tab TOC, empty callout separation, divider rule, and wholeTable/insideH/colgroup guard', async () => {
+    const stylesXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:docDefaults>' +
+      '<w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault>' +
+      '<w:pPrDefault><w:pPr><w:spacing w:before="120" w:after="160" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault>' +
+      '</w:docDefaults>' +
+      // Normal style WITHOUT default="1"
+      '<w:style w:type="paragraph" w:styleId="Normal">' +
+      '<w:name w:val="Normal"/>' +
+      '<w:pPr><w:shd w:val="clear" w:fill="E0F2FE"/><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9000"/></w:tabs></w:pPr>' +
+      '</w:style>' +
+      '<w:style w:type="table" w:styleId="WholeTbl">' +
+      '<w:tblStylePr w:type="wholeTable">' +
+      '<w:tcPr><w:tcBorders><w:insideH w:val="single" w:sz="6" w:color="94A3B8"/><w:insideV w:val="none"/><w:left w:val="none"/><w:right w:val="none"/></w:tcBorders></w:tcPr>' +
+      '</w:tblStylePr>' +
+      '<w:tblStylePr w:type="nwCell"><w:tcPr><w:shd w:val="clear" w:fill="FEF08A"/></w:tcPr></w:tblStylePr>' +
+      '</w:style>' +
+      '</w:styles>';
+
+    const bodyXml =
+      // Paragraph mark rPr (bold/red/18pt) must NOT leak onto sibling plain <w:r>
+      '<w:p><w:pPr><w:shd w:val="clear" w:fill="auto"/>' +
+      '<w:rPr><w:b/><w:color w:val="FF0000"/><w:sz w:val="36"/></w:rPr></w:pPr>' +
+      '<w:r><w:t>普通正文不应变红加粗</w:t></w:r></w:p>' +
+      // pct15 shading pattern (15% black on white -> #d9d9d9) + cleared inherited tab stop
+      '<w:p><w:pPr><w:shd w:val="pct15" w:color="000000" w:fill="FFFFFF"/>' +
+      '<w:tabs><w:tab w:val="clear" w:pos="9000"/></w:tabs></w:pPr>' +
+      '<w:r><w:t>左项</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>说明文字非页码</w:t></w:r></w:p>' +
+      // Multi-tab TOC row (1.\tTitle\t12)
+      '<w:p><w:pPr><w:shd w:val="clear" w:fill="auto"/></w:pPr>' +
+      '<w:r><w:t>1.</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>第一章 概述</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>12</w:t></w:r></w:p>' +
+      // Two separate callouts divided by an empty plain paragraph (<w:p/>) + explicit clear
+      '<w:p><w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:color="2563EB"/></w:pBdr><w:shd w:val="clear" w:fill="EFF6FF"/></w:pPr><w:r><w:t>框一内容</w:t></w:r></w:p>' +
+      '<w:p><w:pPr><w:shd w:val="clear" w:fill="auto"/></w:pPr></w:p>' +
+      '<w:p><w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:color="2563EB"/></w:pBdr><w:shd w:val="clear" w:fill="EFF6FF"/></w:pPr><w:r><w:t>框二内容</w:t></w:r></w:p>' +
+      // Empty divider rule paragraph with pBdr bottom
+      '<w:p><w:pPr><w:shd w:val="clear" w:fill="auto"/><w:pBdr><w:bottom w:val="single" w:sz="12" w:color="334155"/></w:pBdr></w:pPr></w:p>' +
+      // Table with wholeTable insideH border, nwCell shading, and mismatched tblGrid (3 cols in grid vs 2 cols in rows)
+      '<w:tbl>' +
+      '<w:tblPr><w:tblStyle w:val="WholeTbl"/><w:tblLook w:firstRow="1" w:firstColumn="1"/></w:tblPr>' +
+      '<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="3000"/><w:gridCol w:w="4000"/></w:tblGrid>' +
+      '<w:tr><w:tc><w:p><w:r><w:t>左上角</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>右上角</w:t></w:r></w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:p><w:r><w:t>左下角</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>右下角</w:t></w:r></w:p></w:tc></w:tr>' +
+      '</w:tbl>';
+
+    const docx = await buildRichSyntheticDocx({ stylesXml, documentBodyXml: bodyXml });
+    const parsed = await parseDocxBytes(docx, '回归修复测试');
+
+    // 1) Paragraph mark rPr did not leak bold/red/18pt
+    expect(parsed.html).not.toContain('<strong>普通正文不应变红加粗</strong>');
+    expect(parsed.html).not.toContain('color:#ff0000');
+    expect(parsed.html).not.toContain('--hv-fs-pt:18');
+    // 2) docDefaults.pPr spacing inherited (before 120dxa=8px, after 160dxa=10.7px)
+    expect(parsed.html).toContain('--hv-sp-b:8px');
+    expect(parsed.html).toContain('--hv-sp-a:10.7px');
+    // 3) Inherited Normal shading #e0f2fe cleared on paragraphs with w:shd val="clear" fill="auto"; pct15 -> #d9d9d9
+    expect(parsed.html).toMatch(/<p\b(?![^>]*e0f2fe)[^>]*>普通正文不应变红加粗<\/p>/);
+    expect(parsed.html).toContain('background-color:#d9d9d9');
+    // 4) Inherited right tab stop cleared on pct15 paragraph -> hv-tab-gap, not hv-tab-row
+    expect(parsed.html).toContain('<span class="hv-tab-left">1.<span class="hv-tab-gap"></span>第一章 概述</span>');
+    expect(parsed.html).toContain('<span class="hv-tab-right">12</span>');
+    expect(parsed.html).toContain('左项<span class="hv-tab-gap"></span>说明文字非页码');
+    // 5) Separate callouts NOT fused across blank spacer paragraph
+    const box1Idx = parsed.html.indexOf('框一内容');
+    const box2Idx = parsed.html.indexOf('框二内容');
+    const between = parsed.html.slice(box1Idx, box2Idx);
+    expect(between).toContain('</p>');
+    expect(between).toContain('hv-para-box');
+    // 6) Empty divider rule preserved
+    expect(parsed.html).toContain('<div class="hv-has-bdr-b" style="border-bottom:2px solid #334155');
+    // 7) wholeTable insideH border + nwCell shading + mismatched tblGrid suppressed
+    expect(parsed.html).toContain('hv-tbl-explicit-borders');
+    expect(parsed.html).toContain('border-bottom:1px solid #94a3b8');
+    expect(parsed.html).toContain('background-color:#fef08a');
+    expect(parsed.html).not.toContain('<colgroup>');
   });
 });

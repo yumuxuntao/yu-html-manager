@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   FolderInput,
   Info,
   Monitor,
@@ -18,11 +19,18 @@ import {
   Smartphone,
   Star,
   Trash2,
+  Type,
   X,
 } from 'lucide-react';
 import { getAppDescriptor } from '../../core/binding/aiRegistry';
 import { getDocumentFormat, getFormatMeta } from '../../core/doc';
-import type { AppController, DocumentFormat, HtmlDocument, ViewportMode } from '../../core/types';
+import type {
+  AppController,
+  DocRenderMode,
+  DocumentFormat,
+  HtmlDocument,
+  ViewportMode,
+} from '../../core/types';
 import { htmlIntentBridge } from '../../native/htmlIntentBridge';
 import { BACK_PRIORITY, PdfViewer, SandboxFrame, SourceDrawer, useBackHandler } from '../../shared';
 import { CategoryPickerSheet } from './CategoryPickerSheet';
@@ -644,6 +652,9 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
   const category = state.categories.find((c) => c.id === doc.categoryId);
   const docFormat = displayFormat;
   const isHtml = docFormat === 'html';
+  const isWordDoc = docFormat === 'doc' || docFormat === 'docx';
+  const docRenderMode: DocRenderMode =
+    state.settings.docRenderMode === 'mobile' ? 'mobile' : 'native';
   const formatMeta = getFormatMeta(docFormat);
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
@@ -689,13 +700,15 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
               <ChevronLeft className="h-6 w-6" />
             </button>
           )}
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <h2 className={`truncate font-semibold ${embedded ? 'text-[14px]' : 'text-[16px]'}`} style={{ color: 'var(--zp-ink-primary)' }}>
               {doc.title}
             </h2>
             {!isHtml && (
               <span
-                className="shrink-0 rounded px-1.5 py-[1px] text-[10.5px] font-semibold tracking-wide"
+                className={`shrink-0 rounded px-1.5 py-[1px] text-[10.5px] font-semibold tracking-wide ${
+                  isWordDoc ? 'hidden sm:inline-flex' : ''
+                }`}
                 style={{
                   backgroundColor: formatMeta.badgeBg,
                   color: formatMeta.badgeColor,
@@ -877,6 +890,46 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             </>
           )}
 
+          {isWordDoc && (
+            <div
+              role="radiogroup"
+              aria-label="文档排版模式"
+              className={`inline-flex shrink-0 items-center rounded-lg border p-0.5 ${
+                embedded ? 'h-[28px]' : 'h-[32px]'
+              }`}
+              style={{
+                borderColor: 'var(--zp-border)',
+                backgroundColor: 'var(--zp-sidebar)',
+              }}
+            >
+              {(
+                [
+                  ['native', '原版'],
+                  ['mobile', '大字'],
+                ] as const
+              ).map(([mode, label]) => {
+                const active = docRenderMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => {
+                      if (!active) void actions.setDocRenderMode(mode);
+                    }}
+                    className={`zp-btn-press inline-flex h-full items-center justify-center rounded-[6px] px-2.5 text-[12px] font-medium leading-none transition-colors ${
+                      active ? 'zp-seg-active' : ''
+                    }`}
+                    style={!active ? { color: 'var(--zp-ink-secondary)' } : undefined}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <button
             type="button"
             aria-label="更多操作"
@@ -910,6 +963,24 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                 <Search className="h-4 w-4" style={{ color: 'var(--zp-ink-secondary)' }} />
                 页内查找
               </button>
+              {isWordDoc && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void actions.setDocRenderMode(docRenderMode === 'native' ? 'mobile' : 'native');
+                  }}
+                  className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-[14.5px]"
+                  style={{ '--stagger-i': 1 } as React.CSSProperties}
+                >
+                  {docRenderMode === 'native' ? (
+                    <Type className="h-4 w-4" style={{ color: 'var(--zp-ink-secondary)' }} />
+                  ) : (
+                    <FileText className="h-4 w-4" style={{ color: 'var(--zp-ink-secondary)' }} />
+                  )}
+                  {docRenderMode === 'native' ? '切换为大字版' : '切换为原版排版'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1033,6 +1104,7 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
             html={displayNormalizedHtml}
             title={doc.title}
             viewportMode={isHtml ? viewportMode : 'mobile'}
+            docRenderMode={isWordDoc ? docRenderMode : undefined}
             hideFloatingTools={floatingToolsHidden}
             onHideFloatingTools={handleHideFloatingTools}
             findTriggerNonce={findTriggerNonce}
@@ -1202,6 +1274,24 @@ export const PaperViewerOverlay: React.FC<PaperViewerOverlayProps> = ({
                 <Search className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
                 页内查找
               </button>
+              {isWordDoc && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void actions.setDocRenderMode(docRenderMode === 'native' ? 'mobile' : 'native');
+                  }}
+                  className="zp-ghost zp-btn-press zp-sheet-item flex min-h-[56px] w-full items-center gap-4 rounded-2xl px-3.5 text-left text-[16.5px] font-medium"
+                  style={{ '--stagger-i': 1 } as React.CSSProperties}
+                >
+                  {docRenderMode === 'native' ? (
+                    <Type className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                  ) : (
+                    <FileText className="h-[22px] w-[22px] shrink-0" style={{ color: 'var(--zp-ink-secondary)' }} />
+                  )}
+                  {docRenderMode === 'native' ? '切换为大字版' : '切换为原版排版'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

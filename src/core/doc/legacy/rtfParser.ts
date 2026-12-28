@@ -167,6 +167,7 @@ interface RtfGroupState {
   strike: boolean;
   fontSizeHalfPt: number; // 0 = default (24 = 12pt)
   colorIndex: number; // 0 = default/auto
+  bgColorIndex: number; // 0 = default/none (\chcbpat)
   href?: string;
   para: ParaState;
 }
@@ -180,6 +181,87 @@ interface PictBuffer {
   exceededLimit: boolean;
 }
 
+const MAX_RTF_GROUP_DEPTH = 128;
+const PAGE_BREAK_HTML = '<div class="hv-page-break" data-kind="explicit"></div>';
+const TAB_SENTINEL = '\uE000HV_TAB\uE001';
+const TOC_RIGHT_TEXT_RE =
+  /^(?:\d{1,5}|[ivxlcdm]{1,7}|[A-Z]-\d{1,4}|第?\s*\d{1,4}\s*页?)$/i;
+
+const VOID_HTML_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
+
+function splitHtmlAtLastMarkerBalanced(
+  html: string,
+  marker: string
+): { left: string; right: string } | null {
+  const idx = html.lastIndexOf(marker);
+  if (idx < 0) return null;
+  const rawLeft = html.slice(0, idx);
+  const rawRight = html.slice(idx + marker.length);
+
+  const openStack: Array<{ name: string; openTag: string }> = [];
+  const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(\s[^>]*?)?(\/?)>/g;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(rawLeft)) !== null) {
+    const isClose = m[1] === '/';
+    const name = m[2].toLowerCase();
+    const isSelfClosing = m[4] === '/' || VOID_HTML_TAGS.has(name);
+    if (isClose) {
+      for (let k = openStack.length - 1; k >= 0; k--) {
+        if (openStack[k].name === name) {
+          openStack.splice(k, 1);
+          break;
+        }
+      }
+    } else if (!isSelfClosing) {
+      openStack.push({ name, openTag: m[0] });
+    }
+  }
+
+  let closing = '';
+  for (let k = openStack.length - 1; k >= 0; k--) {
+    closing += `</${openStack[k].name}>`;
+  }
+  let reopening = '';
+  for (let k = 0; k < openStack.length; k++) {
+    reopening += openStack[k].openTag;
+  }
+
+  return {
+    left: rawLeft + closing,
+    right: reopening + rawRight,
+  };
+}
+
+type BorderStyleKind = 'solid' | 'dashed' | 'dotted' | 'double';
+
+interface RtfBorder {
+  style: BorderStyleKind;
+  widthTwips: number;
+  colorIndex: number;
+}
+
+interface RtfBorders {
+  top?: RtfBorder;
+  bottom?: RtfBorder;
+  left?: RtfBorder;
+  right?: RtfBorder;
+}
+
 interface ParaState {
   align: 'left' | 'center' | 'right' | 'justify';
   outlineLevel: number; // 0..5 => H1..H6, -1 => body
@@ -187,6 +269,49 @@ interface ParaState {
   inTable: boolean;
   listId: number;
   listLevel: number;
+  indentLeftTwips: number;
+  indentRightTwips: number;
+  indentFirstLineTwips: number;
+  spaceBeforeTwips: number;
+  spaceAfterTwips: number;
+  lineSpacingSl: number;
+  lineSpacingMult: boolean;
+  pageBreakBefore: boolean;
+  shadingColorIndex: number;
+  activeBorderSide: keyof RtfBorders | null;
+  borders: RtfBorders;
+  hasRightTab: boolean;
+  tabLeader: 'dot' | 'hyphen' | 'underscore' | 'none' | null;
+}
+
+function isDarkHexColor(hex: string): boolean {
+  const clean = hex.replace(/^#/, '');
+  const full =
+    clean.length === 3
+      ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+      : clean;
+  if (full.length !== 6) return false;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return false;
+  return (r * 299 + g * 587 + b * 114) / 1000 < 128;
+}
+
+function twipsToPx(twips: number): number {
+  return Math.round((twips / 15) * 10) / 10;
+}
+
+function cloneParaState(p: ParaState): ParaState {
+  return {
+    ...p,
+    borders: {
+      top: p.borders.top ? { ...p.borders.top } : undefined,
+      bottom: p.borders.bottom ? { ...p.borders.bottom } : undefined,
+      left: p.borders.left ? { ...p.borders.left } : undefined,
+      right: p.borders.right ? { ...p.borders.right } : undefined,
+    },
+  };
 }
 
 function headingFromStyleName(name: string): number {
@@ -288,6 +413,19 @@ export function parseRtfBytes(bytes: Uint8Array): {
     inTable: false,
     listId: 0,
     listLevel: 0,
+    indentLeftTwips: 0,
+    indentRightTwips: 0,
+    indentFirstLineTwips: 0,
+    spaceBeforeTwips: 0,
+    spaceAfterTwips: 0,
+    lineSpacingSl: 0,
+    lineSpacingMult: false,
+    pageBreakBefore: false,
+    shadingColorIndex: 0,
+    activeBorderSide: null,
+    borders: {},
+    hasRightTab: false,
+    tabLeader: null,
   });
 
   const stack: RtfGroupState[] = [
@@ -301,6 +439,7 @@ export function parseRtfBytes(bytes: Uint8Array): {
       strike: false,
       fontSizeHalfPt: 0,
       colorIndex: 0,
+      bgColorIndex: 0,
       para: defaultPara(),
     },
   ];
@@ -333,7 +472,11 @@ export function parseRtfBytes(bytes: Uint8Array): {
         : 0;
     const color =
       st.colorIndex > 0 && st.colorIndex < colorTable.length ? colorTable[st.colorIndex] ?? '' : '';
-    return `${st.bold ? 1 : 0}${st.italic ? 1 : 0}${st.underline ? 1 : 0}${st.strike ? 1 : 0}|${size}|${color}|${st.href ?? ''}`;
+    const bgColor =
+      st.bgColorIndex > 0 && st.bgColorIndex < colorTable.length
+        ? colorTable[st.bgColorIndex] ?? ''
+        : '';
+    return `${st.bold ? 1 : 0}${st.italic ? 1 : 0}${st.underline ? 1 : 0}${st.strike ? 1 : 0}|${size}|${color}|${bgColor}|${st.href ?? ''}`;
   };
 
   const flushTextBuf = () => {
@@ -346,14 +489,26 @@ export function parseRtfBytes(bytes: Uint8Array): {
     let html = escapeHtml(textBuf);
     const css: string[] = [];
     if (st.fontSizeHalfPt > 0 && (st.fontSizeHalfPt <= 19 || st.fontSizeHalfPt >= 27)) {
-      const pt = Math.max(9, Math.min(36, st.fontSizeHalfPt / 2));
-      css.push(`font-size:${pt}pt`);
+      const pt = Math.max(9, Math.min(36, Math.round((st.fontSizeHalfPt / 2) * 10) / 10));
+      css.push(`--hv-fs-pt:${pt}`);
     }
+    let hasExplicitTextColor = false;
     if (st.colorIndex > 0 && st.colorIndex < colorTable.length) {
       const rawColor = colorTable[st.colorIndex];
       const safeColor = rawColor ? sanitizeCssColor(rawColor) : null;
       if (safeColor && safeColor !== '#000000') {
         css.push(`color:${safeColor}`);
+        hasExplicitTextColor = true;
+      }
+    }
+    if (st.bgColorIndex > 0 && st.bgColorIndex < colorTable.length) {
+      const rawBg = colorTable[st.bgColorIndex];
+      const safeBg = rawBg ? sanitizeCssColor(rawBg) : null;
+      if (safeBg && safeBg !== '#ffffff' && safeBg !== '#fff') {
+        css.push(`background-color:${safeBg}`);
+        if (!hasExplicitTextColor && isDarkHexColor(safeBg)) {
+          css.push('color:#ffffff');
+        }
       }
     }
     if (st.strike) html = `<s>${html}</s>`;
@@ -373,7 +528,8 @@ export function parseRtfBytes(bytes: Uint8Array): {
     textBufKey = '';
   };
 
-  const appendStyledText = (text: string) => {
+  const appendStyledText = (rawText: string) => {
+    const text = rawText.replace(/[\uE000\uE001]/g, '');
     if (!text) return;
     const st = currentState();
     if (st.skip) return;
@@ -505,23 +661,44 @@ export function parseRtfBytes(bytes: Uint8Array): {
         return `<tr>${padded.map((cell) => `<td>${cell || '&nbsp;'}</td>`).join('')}</tr>`;
       })
       .join('');
-    htmlBlocks.push(`<div class="hv-table-wrap"><table><tbody>${rowsHtml}</tbody></table></div>`);
+    htmlBlocks.push(
+      `<div class="hv-table-wrap"><table class="hv-doc-table"><tbody>${rowsHtml}</tbody></table></div>`
+    );
     currentTableRows = [];
   };
 
-  const consumeCurrentParagraph = (): { html: string; plain: string } => {
+  const pushPageBreak = () => {
+    if (htmlBlocks.length > 0 && htmlBlocks[htmlBlocks.length - 1] !== PAGE_BREAK_HTML) {
+      htmlBlocks.push(PAGE_BREAK_HTML);
+    }
+  };
+
+  const formatRtfBorderCss = (b: RtfBorder): string => {
+    const safeStyle: BorderStyleKind =
+      b.style === 'dashed' || b.style === 'dotted' || b.style === 'double' ? b.style : 'solid';
+    const rawPx = b.widthTwips > 0 ? Math.round((b.widthTwips / 15) * 10) / 10 : 1;
+    const safeWidth = Math.max(0.75, Math.min(8, rawPx));
+    const rawColor =
+      b.colorIndex > 0 && b.colorIndex < colorTable.length ? colorTable[b.colorIndex] : null;
+    const safeColor = (rawColor ? sanitizeCssColor(rawColor) : null) ?? '#334155';
+    return `${safeWidth}px ${safeStyle} ${safeColor}`;
+  };
+
+  const consumeCurrentParagraph = (): { html: string; plain: string; rawHtml: string; rawPlain: string } => {
     flushHexBytes();
     flushTextBuf();
-    const html = curRunHtml.join('').trim();
-    const plain = curRunPlain.replace(/[ \t]+/g, ' ').trim();
+    const rawHtml = curRunHtml.join('').trim();
+    const rawPlain = curRunPlain;
+    const html = rawHtml.split(TAB_SENTINEL).join('    ').trim();
+    const plain = rawPlain.split(TAB_SENTINEL).join(' ').replace(/[ \t]+/g, ' ').trim();
     curRunHtml = [];
     curRunPlain = '';
-    return { html, plain };
+    return { html, plain, rawHtml, rawPlain };
   };
 
   const flushParagraph = () => {
     const para = currentState().para;
-    const { html, plain } = consumeCurrentParagraph();
+    const { html, plain, rawHtml, rawPlain } = consumeCurrentParagraph();
 
     if (para.inTable || currentRowCells.length > 0) {
       if (html) currentCellParas.push(html);
@@ -533,6 +710,10 @@ export function parseRtfBytes(bytes: Uint8Array): {
       flushTable();
     }
 
+    if (para.pageBreakBefore) {
+      pushPageBreak();
+    }
+
     if (!html && !plain) return;
 
     let headingLevel = 0;
@@ -542,21 +723,117 @@ export function parseRtfBytes(bytes: Uint8Array): {
       headingLevel = styleHeadingMap.get(para.styleId) ?? 0;
     }
 
-    const alignStyle = para.align !== 'left' ? ` style="text-align:${para.align}"` : '';
+    // Detect TOC / right-aligned tab row (with tag-balanced HTML splitting)
+    let renderedHtml = html;
+    const lastTabPlainIdx = rawPlain.lastIndexOf(TAB_SENTINEL);
+    if (lastTabPlainIdx > 0 && rawHtml.includes(TAB_SENTINEL)) {
+      const leftPlain = rawPlain
+        .slice(0, lastTabPlainIdx)
+        .split(TAB_SENTINEL)
+        .join(' ')
+        .replace(/[ \t]+/g, ' ')
+        .trim();
+      const rightPlain = rawPlain
+        .slice(lastTabPlainIdx + TAB_SENTINEL.length)
+        .replace(/[ \t]+/g, ' ')
+        .trim();
+      const isTocNum = TOC_RIGHT_TEXT_RE.test(rightPlain);
+      if (leftPlain && rightPlain && (para.hasRightTab || isTocNum)) {
+        const split = splitHtmlAtLastMarkerBalanced(rawHtml, TAB_SENTINEL);
+        if (split) {
+          const leftHtml = split.left.split(TAB_SENTINEL).join('    ').trim();
+          const rightHtml = split.right.trim();
+          const leader = para.tabLeader ?? (isTocNum ? 'dot' : 'none');
+          renderedHtml =
+            `<span class="hv-tab-row">` +
+            `<span class="hv-tab-left">${leftHtml}</span>` +
+            `<span class="hv-tab-leader hv-leader-${leader}"></span>` +
+            `<span class="hv-tab-right">${rightHtml}</span>` +
+            `</span>`;
+        }
+      }
+    }
+
+    const styles: string[] = [];
+    const classes: string[] = [];
+
+    if (para.align !== 'left') {
+      styles.push(`text-align:${para.align}`);
+    }
+
+    const listIndentPx = para.listId > 0 ? Math.min(para.listLevel, 5) * 20 : 0;
+    const indLPx =
+      para.indentLeftTwips > 0 ? Math.min(240, twipsToPx(para.indentLeftTwips)) : listIndentPx;
+    if (indLPx > 0) styles.push(`--hv-ind-l:${indLPx}px`);
+
+    if (para.indentRightTwips > 0) {
+      const indRPx = Math.min(240, twipsToPx(para.indentRightTwips));
+      if (indRPx > 0) styles.push(`--hv-ind-r:${indRPx}px`);
+    }
+    if (para.indentFirstLineTwips !== 0) {
+      const indFlPx = Math.max(-120, Math.min(120, twipsToPx(para.indentFirstLineTwips)));
+      if (indFlPx !== 0) styles.push(`--hv-ind-fl:${indFlPx}px`);
+    }
+    if (para.spaceBeforeTwips > 0) {
+      const spBPx = Math.min(120, twipsToPx(para.spaceBeforeTwips));
+      if (spBPx > 0) styles.push(`--hv-sp-b:${spBPx}px`);
+    }
+    if (para.spaceAfterTwips > 0) {
+      const spAPx = Math.min(120, twipsToPx(para.spaceAfterTwips));
+      if (spAPx > 0) styles.push(`--hv-sp-a:${spAPx}px`);
+    }
+    if (para.lineSpacingMult && para.lineSpacingSl > 0) {
+      const ratio = Math.max(1, Math.min(3, Math.round((para.lineSpacingSl / 240) * 100) / 100));
+      styles.push(`--hv-lh:${ratio}`);
+    }
+
+    let hasBoxOrLeftBorder = false;
+    let hasBottomBorder = false;
+    const b = para.borders;
+    if (b.top) styles.push(`border-top:${formatRtfBorderCss(b.top)}`);
+    if (b.right) styles.push(`border-right:${formatRtfBorderCss(b.right)}`);
+    if (b.bottom) {
+      styles.push(`border-bottom:${formatRtfBorderCss(b.bottom)}`);
+      hasBottomBorder = true;
+    }
+    if (b.left) {
+      styles.push(`border-left:${formatRtfBorderCss(b.left)}`);
+      hasBoxOrLeftBorder = true;
+    }
+    const sideCount = (b.top ? 1 : 0) + (b.right ? 1 : 0) + (b.bottom ? 1 : 0) + (b.left ? 1 : 0);
+    if (sideCount >= 3) hasBoxOrLeftBorder = true;
+
+    if (para.shadingColorIndex > 0 && para.shadingColorIndex < colorTable.length) {
+      const rawBg = colorTable[para.shadingColorIndex];
+      const safeBg = rawBg ? sanitizeCssColor(rawBg) : null;
+      if (safeBg && safeBg !== '#ffffff' && safeBg !== '#fff') {
+        styles.push(`background-color:${safeBg}`);
+        if (isDarkHexColor(safeBg)) {
+          styles.push('color:#ffffff');
+        }
+        classes.push('hv-para-box');
+      }
+    }
+    if (hasBoxOrLeftBorder && !classes.includes('hv-para-box')) {
+      classes.push('hv-para-box');
+    }
+    if (hasBottomBorder) {
+      classes.push('hv-has-bdr-b');
+    }
+
+    const classAttr = classes.length > 0 ? ` class="${classes.join(' ')}"` : '';
+    const styleAttr = styles.length > 0 ? ` style="${styles.join(';')}"` : '';
 
     if (headingLevel >= 1 && headingLevel <= 6) {
-      htmlBlocks.push(`<h${headingLevel}${alignStyle}>${html}</h${headingLevel}>`);
+      htmlBlocks.push(`<h${headingLevel}${classAttr}${styleAttr}>${renderedHtml}</h${headingLevel}>`);
       if (!firstHeading && plain) firstHeading = plain.slice(0, 120);
     } else if (para.listId > 0) {
-      const indentPx = Math.min(para.listLevel, 5) * 20;
-      const styles: string[] = [];
-      if (indentPx > 0) styles.push(`padding-left:${indentPx}px`);
-      if (para.align !== 'left') styles.push(`text-align:${para.align}`);
-      const styleAttr = styles.length > 0 ? ` style="${styles.join(';')}"` : '';
       const hasBulletPrefix = /^[•·\-–—*]|^\d+[.)、]/.test(plain);
-      htmlBlocks.push(`<p${styleAttr}>${hasBulletPrefix ? html : `• ${html}`}</p>`);
+      htmlBlocks.push(
+        `<p${classAttr}${styleAttr}>${hasBulletPrefix ? renderedHtml : `• ${renderedHtml}`}</p>`
+      );
     } else {
-      htmlBlocks.push(`<p${alignStyle}>${html}</p>`);
+      htmlBlocks.push(`<p${classAttr}${styleAttr}>${renderedHtml}</p>`);
     }
 
     if (plain) plainLines.push(plain);
@@ -622,14 +899,31 @@ export function parseRtfBytes(bytes: Uint8Array): {
   const len = src.length;
   let i = 0;
   let ignorableStarPending = false;
+  let overflowGroupDepth = 0;
 
   while (i < len) {
     const ch = src[i];
 
+    if (overflowGroupDepth > 0) {
+      if (ch === '\\') {
+        i += i + 1 < len ? 2 : 1;
+        continue;
+      }
+      if (ch === '{') overflowGroupDepth++;
+      else if (ch === '}') overflowGroupDepth--;
+      i++;
+      continue;
+    }
+
     if (ch === '{') {
       flushHexBytes();
+      if (stack.length >= MAX_RTF_GROUP_DEPTH) {
+        overflowGroupDepth = 1;
+        i++;
+        continue;
+      }
       const top = currentState();
-      stack.push({ ...top, para: { ...top.para } });
+      stack.push({ ...top, para: cloneParaState(top.para) });
       skipCharsRemaining = 0;
       ignorableStarPending = false;
       i++;
@@ -909,6 +1203,7 @@ export function parseRtfBytes(bytes: Uint8Array): {
             st.strike = false;
             st.fontSizeHalfPt = 0;
             st.colorIndex = 0;
+            st.bgColorIndex = 0;
             break;
           case 'b':
             st.bold = !hasParam || param !== 0;
@@ -972,6 +1267,123 @@ export function parseRtfBytes(bytes: Uint8Array): {
           case 'ilvl':
             if (hasParam && param >= 0) st.para.listLevel = param;
             break;
+          case 'li':
+            if (hasParam) st.para.indentLeftTwips = Math.max(0, param);
+            break;
+          case 'ri':
+            if (hasParam) st.para.indentRightTwips = Math.max(0, param);
+            break;
+          case 'fi':
+            if (hasParam) st.para.indentFirstLineTwips = param;
+            break;
+          case 'sb':
+            if (hasParam) st.para.spaceBeforeTwips = Math.max(0, param);
+            break;
+          case 'sa':
+            if (hasParam) st.para.spaceAfterTwips = Math.max(0, param);
+            break;
+          case 'sl':
+            if (hasParam) st.para.lineSpacingSl = Math.abs(param);
+            break;
+          case 'slmult':
+            st.para.lineSpacingMult = !hasParam || param !== 0;
+            break;
+          case 'pagebb':
+            st.para.pageBreakBefore = true;
+            break;
+          case 'cbpat':
+            if (hasParam && param >= 0) {
+              st.para.shadingColorIndex = param;
+            }
+            break;
+          case 'chcbpat':
+            if (hasParam && param >= 0) {
+              st.bgColorIndex = param;
+            }
+            break;
+          case 'brdrt':
+            st.para.activeBorderSide = 'top';
+            st.para.borders.top = { style: 'solid', widthTwips: 15, colorIndex: 0 };
+            break;
+          case 'brdrb':
+            st.para.activeBorderSide = 'bottom';
+            st.para.borders.bottom = { style: 'solid', widthTwips: 15, colorIndex: 0 };
+            break;
+          case 'brdrl':
+            st.para.activeBorderSide = 'left';
+            st.para.borders.left = { style: 'solid', widthTwips: 15, colorIndex: 0 };
+            break;
+          case 'brdrr':
+            st.para.activeBorderSide = 'right';
+            st.para.borders.right = { style: 'solid', widthTwips: 15, colorIndex: 0 };
+            break;
+          case 'brdrnone':
+            if (st.para.activeBorderSide) {
+              delete st.para.borders[st.para.activeBorderSide];
+            }
+            break;
+          case 'brdrs':
+          case 'brdrth':
+          case 'brdrsh': {
+            const side = st.para.activeBorderSide;
+            if (side && st.para.borders[side]) {
+              st.para.borders[side]!.style = 'solid';
+              if (word === 'brdrth' && st.para.borders[side]!.widthTwips < 30) {
+                st.para.borders[side]!.widthTwips = 30;
+              }
+            }
+            break;
+          }
+          case 'brdrdb': {
+            const side = st.para.activeBorderSide;
+            if (side && st.para.borders[side]) {
+              st.para.borders[side]!.style = 'double';
+            }
+            break;
+          }
+          case 'brdrdash':
+          case 'brdrdashsm':
+          case 'brdrdashd':
+          case 'brdrdashdd': {
+            const side = st.para.activeBorderSide;
+            if (side && st.para.borders[side]) {
+              st.para.borders[side]!.style = 'dashed';
+            }
+            break;
+          }
+          case 'brdrdot': {
+            const side = st.para.activeBorderSide;
+            if (side && st.para.borders[side]) {
+              st.para.borders[side]!.style = 'dotted';
+            }
+            break;
+          }
+          case 'brdrw': {
+            const side = st.para.activeBorderSide;
+            if (side && st.para.borders[side] && hasParam && param > 0) {
+              st.para.borders[side]!.widthTwips = Math.min(255, param);
+            }
+            break;
+          }
+          case 'brdrcf': {
+            const side = st.para.activeBorderSide;
+            if (side && st.para.borders[side] && hasParam && param >= 0) {
+              st.para.borders[side]!.colorIndex = param;
+            }
+            break;
+          }
+          case 'tqr':
+            st.para.hasRightTab = true;
+            break;
+          case 'tldot':
+            st.para.tabLeader = 'dot';
+            break;
+          case 'tlhyph':
+            st.para.tabLeader = 'hyphen';
+            break;
+          case 'tlul':
+            st.para.tabLeader = 'underscore';
+            break;
           case 'par':
           case 'sect':
             skipCharsRemaining = 0;
@@ -984,15 +1396,18 @@ export function parseRtfBytes(bytes: Uint8Array): {
             break;
           case 'tab':
             skipCharsRemaining = 0;
-            appendStyledText('    ');
+            if (st.para.inTable || currentRowCells.length > 0) {
+              appendStyledText('    ');
+            } else {
+              appendRawInlineHtml(TAB_SENTINEL);
+              curRunPlain += TAB_SENTINEL;
+            }
             break;
           case 'page':
             skipCharsRemaining = 0;
             flushParagraph();
             flushTable();
-            if (htmlBlocks.length > 0 && htmlBlocks[htmlBlocks.length - 1] !== '<hr />') {
-              htmlBlocks.push('<hr />');
-            }
+            pushPageBreak();
             break;
           case 'cell':
           case 'nestcell':

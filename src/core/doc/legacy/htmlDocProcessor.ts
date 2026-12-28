@@ -2,6 +2,7 @@ import { DOC_RENDERER_VERSION, base64ToBytes, bytesToBase64 } from '../format';
 import {
   MAX_SINGLE_IMAGE_BYTES,
   MAX_TOTAL_IMAGES_BYTES,
+  detectImageMime,
   escapeHtml,
   normalizeEncodingLabel,
   safeDecode,
@@ -10,17 +11,138 @@ import {
 
 const MAX_MHTML_HTML_PART_BYTES = 16 * 1024 * 1024;
 
-const WORD_HTML_MOBILE_FIX_STYLE = `<style data-hv-word-html-fix>
+const WORD_HTML_DUAL_MODE_STYLE = `<style data-hv-word-html-fix>
 *,*::before,*::after{box-sizing:border-box}
-html{background:#f5f5f7 !important;-webkit-text-size-adjust:100%;overflow-x:hidden !important}
-body{margin:0 !important;padding:14px 12px 48px !important;width:auto !important;max-width:100% !important;min-width:0 !important;background:#f5f5f7 !important;color:#18181b;line-height:1.7;overflow-x:hidden !important;word-break:break-word;overflow-wrap:anywhere}
-div[class*="Section"],div[class*="WordSection"]{width:auto !important;max-width:820px !important;min-width:0 !important;margin:0 auto !important;padding:20px 16px 32px !important;background:#ffffff !important;border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06),0 6px 20px rgba(0,0,0,0.04)}
-@media (min-width:640px){body{padding:24px 20px 64px !important}div[class*="Section"],div[class*="WordSection"]{padding:36px 40px 48px !important}}
+html{-webkit-text-size-adjust:100%;overflow-x:hidden !important;min-height:100%}
+body{min-height:100%}
 img{max-width:100% !important;height:auto !important}
-table{max-width:100% !important;width:auto !important;display:block;overflow-x:auto;border-collapse:collapse}
-td,th{word-break:break-word}
-p,div,li{max-width:100% !important}
+
+/* Native mode: key primarily off html.hv-mode-native so >64KB <head> never clashes with stale body attr */
+html.hv-mode-native,html.hv-mode-native body,html:not(.hv-mode-mobile) body[data-hv-doc-mode="native"]{background:#eef2f6 !important;margin:0 !important;padding:0 !important;width:auto !important;max-width:100% !important;min-width:0 !important;overflow-x:hidden !important}
+html.hv-mode-native body,html:not(.hv-mode-mobile) body[data-hv-doc-mode="native"]{padding:12px 8px 40px !important}
+html.hv-mode-native .hv-wordhtml-slot,html:not(.hv-mode-mobile) body[data-hv-doc-mode="native"] .hv-wordhtml-slot{margin:0 auto !important;overflow:hidden !important;position:relative !important}
+html.hv-mode-native .hv-wordhtml-sheet,html:not(.hv-mode-mobile) body[data-hv-doc-mode="native"] .hv-wordhtml-sheet{width:794px !important;min-height:1123px;background:#ffffff !important;padding:64px 72px !important;border-radius:6px;box-shadow:0 2px 10px rgba(15,23,42,0.07);transform-origin:top left !important;color:#18181b;overflow-wrap:break-word}
+html.hv-mode-native .hv-wordhtml-sheet div[class*="Section"],html.hv-mode-native .hv-wordhtml-sheet div[class*="WordSection"],html:not(.hv-mode-mobile) body[data-hv-doc-mode="native"] .hv-wordhtml-sheet div[class*="Section"],html:not(.hv-mode-mobile) body[data-hv-doc-mode="native"] .hv-wordhtml-sheet div[class*="WordSection"]{width:auto !important;max-width:100% !important;margin:0 !important;padding:0 !important;background:transparent !important;box-shadow:none !important}
+html.hv-mode-native .hv-wordhtml-sheet table,html:not(.hv-mode-mobile) body[data-hv-doc-mode="native"] .hv-wordhtml-sheet table{max-width:100%;border-collapse:collapse}
+
+/* Mobile mode: key primarily off html.hv-mode-mobile for zero-FOUC large-font mobile reflow */
+html.hv-mode-mobile,html.hv-mode-mobile body,html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"]{background:#f3f4f6 !important;margin:0 !important;width:auto !important;max-width:100% !important;min-width:0 !important;overflow-x:hidden !important}
+html.hv-mode-mobile body,html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"]{padding:14px 10px 56px !important;color:#18181b;font-size:15.5px;line-height:1.74;word-break:break-word;overflow-wrap:anywhere}
+html.hv-mode-mobile .hv-wordhtml-slot,html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"] .hv-wordhtml-slot{width:auto !important;height:auto !important;margin:0 !important;overflow:visible !important}
+html.hv-mode-mobile .hv-wordhtml-sheet,html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"] .hv-wordhtml-sheet{width:auto !important;max-width:820px !important;min-width:0 !important;min-height:0 !important;margin:0 auto !important;padding:20px 16px 34px !important;background:#ffffff !important;border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06),0 6px 20px rgba(0,0,0,0.04);transform:none !important}
+html.hv-mode-mobile div[class*="Section"],html.hv-mode-mobile div[class*="WordSection"],html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"] div[class*="Section"],html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"] div[class*="WordSection"]{width:auto !important;max-width:100% !important;min-width:0 !important;margin:0 auto !important;padding:0 !important;background:transparent !important;box-shadow:none !important}
+@media (min-width:640px){html.hv-mode-mobile body,html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"]{padding:24px 20px 64px !important;font-size:16px}html.hv-mode-mobile .hv-wordhtml-sheet,html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"] .hv-wordhtml-sheet{padding:36px 40px 48px !important}}
+html.hv-mode-mobile table,html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"] table{max-width:100% !important;width:auto !important;display:block;overflow-x:auto;-webkit-overflow-scrolling:touch;border-collapse:collapse}
+html.hv-mode-mobile td,html.hv-mode-mobile th,html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"] td,html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"] th{word-break:break-word}
+html.hv-mode-mobile p,html.hv-mode-mobile div,html.hv-mode-mobile li,html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"] p,html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"] div,html:not(.hv-mode-native) body[data-hv-doc-mode="mobile"] li{max-width:100% !important}
 </style>`;
+
+const WORD_HTML_DUAL_MODE_SCRIPT = `<script data-hv-word-html-engine>
+(function(){
+  var A4_W = 794;
+  var slot = null;
+  var sheet = null;
+  var ro = null;
+
+  function getMode(){
+    var de = document.documentElement;
+    if (de && de.classList){
+      if (de.classList.contains('hv-mode-mobile')) return 'mobile';
+      if (de.classList.contains('hv-mode-native')) return 'native';
+    }
+    var bm = document.body && document.body.getAttribute('data-hv-doc-mode');
+    return bm === 'mobile' ? 'mobile' : 'native';
+  }
+
+  function syncModeAttrs(mode){
+    var de = document.documentElement;
+    if (de && de.classList){
+      de.classList.toggle('hv-mode-mobile', mode === 'mobile');
+      de.classList.toggle('hv-mode-native', mode !== 'mobile');
+    }
+    if (document.body) document.body.setAttribute('data-hv-doc-mode', mode);
+  }
+
+  function ensureWrapper(){
+    if (slot && sheet && slot.parentNode) return;
+    if (!document.body) return;
+    slot = document.createElement('div');
+    slot.className = 'hv-wordhtml-slot';
+    sheet = document.createElement('div');
+    sheet.className = 'hv-wordhtml-sheet';
+    var nodes = Array.prototype.slice.call(document.body.childNodes);
+    for (var i = 0; i < nodes.length; i++){
+      var n = nodes[i];
+      if (n.nodeType === 1 && (n.tagName === 'SCRIPT' || n.tagName === 'STYLE')) continue;
+      sheet.appendChild(n);
+    }
+    slot.appendChild(sheet);
+    document.body.insertBefore(slot, document.body.firstChild);
+    if (typeof ResizeObserver !== 'undefined'){
+      ro = new ResizeObserver(function(){ applyFitScale(); });
+      ro.observe(sheet);
+    }
+  }
+
+  function applyFitScale(){
+    if (!slot || !sheet) return;
+    if (getMode() !== 'native'){
+      slot.style.width = '';
+      slot.style.height = '';
+      sheet.style.transform = '';
+      return;
+    }
+    if (document.documentElement.dataset.hvZoomed === 'true') return;
+    var vw = Math.max(240, (document.documentElement.clientWidth || window.innerWidth || A4_W) - 16);
+    var scale = Math.min(1, Math.max(0.25, vw / A4_W));
+    sheet.style.transform = scale < 0.999 ? 'scale(' + scale.toFixed(4) + ')' : 'none';
+    var naturalH = Math.max(sheet.scrollHeight || 1123, sheet.offsetHeight || 1123);
+    slot.style.width = Math.ceil(A4_W * scale) + 'px';
+    slot.style.height = Math.ceil(naturalH * scale) + 'px';
+  }
+
+  function setMode(nextMode){
+    var mode = nextMode === 'mobile' ? 'mobile' : 'native';
+    try {
+      window.dispatchEvent(new CustomEvent('hv:doc-mode-changed', { detail: { mode: mode } }));
+    } catch (_) {}
+    var maxScroll = Math.max(1, (document.documentElement.scrollHeight || 1) - (window.innerHeight || 0));
+    var ratio = Math.max(0, Math.min(1, (window.scrollY || window.pageYOffset || 0) / maxScroll));
+    ensureWrapper();
+    syncModeAttrs(mode);
+    applyFitScale();
+    requestAnimationFrame(function(){
+      applyFitScale();
+      var newMax = Math.max(0, (document.documentElement.scrollHeight || 0) - (window.innerHeight || 0));
+      if (ratio > 0.005 && newMax > 0) window.scrollTo(0, Math.round(ratio * newMax));
+    });
+  }
+
+  function init(){
+    syncModeAttrs(getMode());
+    ensureWrapper();
+    applyFitScale();
+  }
+
+  if (document.readyState === 'loading'){
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
+  window.addEventListener('load', applyFitScale);
+  window.addEventListener('resize', function(){
+    if (document.documentElement.dataset.hvZoomed === 'true') return;
+    applyFitScale();
+  });
+  window.addEventListener('message', function(ev){
+    if (ev.source !== window.parent) return;
+    var d = ev && ev.data;
+    if (d && d.type === 'hv:set-doc-mode' && (d.mode === 'native' || d.mode === 'mobile')){
+      setMode(d.mode);
+    }
+  });
+})();
+</script>`;
 
 interface RawMimePart {
   headers: Map<string, string>;
@@ -310,15 +432,17 @@ export function unpackMhtmlBytes(bytes: Uint8Array): string | null {
       continue;
     }
 
-    // Strict raster image MIME whitelist only (blocks XSS Content-Type injection, SVG, and arbitrary CSS-in-src)
+    // Strict raster image MIME whitelist + real magic-byte sniffing (blocks XSS Content-Type injection & SVG masquerading as raster)
     const safeMime = sanitizeImageMime(rawMime);
     if (!safeMime) continue;
 
     const decodedBytes = decodePartBodyBytes(part.bodyBytes, cte, MAX_SINGLE_IMAGE_BYTES);
     if (!decodedBytes || decodedBytes.byteLength === 0) continue;
+    const sniffedMime = sanitizeImageMime(detectImageMime(decodedBytes));
+    if (!sniffedMime) continue;
     if (totalAssetBytes + decodedBytes.byteLength > MAX_TOTAL_IMAGES_BYTES) continue;
     totalAssetBytes += decodedBytes.byteLength;
-    const dataUrl = `data:${safeMime};base64,${bytesToBase64(decodedBytes)}`;
+    const dataUrl = `data:${sniffedMime};base64,${bytesToBase64(decodedBytes)}`;
     registerMhtmlAssetKeys(assetMap, part, dataUrl, mainLocation);
   }
 
@@ -437,27 +561,58 @@ export function cleanOfficeWordHtml(html: string): string {
 }
 
 /**
- * Strips rigid print-paper inline dimensions (e.g. `width:595pt`, `width:21cm`, huge margins)
- * from top-level Word HTML containers and injects hv-doc-ver + viewport near <head> start
- * and a mobile-responsive override stylesheet before </head>.
+ * Upgrades full Word-HTML / MHTML `.doc` documents with dual-mode (`native` A4 fit-width +
+ * `mobile` responsive large-font reflow) support, `hv:set-doc-mode` live toggling,
+ * `hv-doc-ver` version stamping near `<head>` start, and rigid inline paper-width cleanup.
  */
 export function enhanceWordHtmlForMobile(html: string): string {
   let out = cleanOfficeWordHtml(html);
 
-  // Neutralize rigid page widths in inline styles on body / Section divs
+  // Neutralize rigid page widths in inline styles on body / Section divs (preserving inner opposite quotes like font-family:'SimSun')
   out = out.replace(
-    /(<(?:body|div)\b[^>]*\bstyle\s*=\s*["'])([^"']*)(["'])/gi,
-    (_m, pre: string, styleBody: string, suf: string) => {
+    /(<(?:body|div)\b[^>]*\bstyle\s*=\s*)(?:"([^"]*)"|'([^']*)')/gi,
+    (_m, pre: string, dq?: string, sq?: string) => {
+      const quote = dq !== undefined ? '"' : "'";
+      const styleBody = dq ?? sq ?? '';
       const cleaned = styleBody
         .replace(/\b(?:min-)?width\s*:\s*(?:\d+(?:\.\d+)?(?:cm|mm|in|pt|pc)|[5-9]\d{2,}px|\d{4,}px)\s*;?/gi, '')
         .replace(/\bmargin-(?:left|right)\s*:\s*(?:\d+(?:\.\d+)?(?:cm|in)|(?:[4-9]\d|\d{3,})pt)\s*;?/gi, '')
         .replace(/\bpadding-(?:left|right)\s*:\s*(?:\d+(?:\.\d+)?(?:cm|in)|(?:[4-9]\d|\d{3,})pt)\s*;?/gi, '');
-      return `${pre}${cleaned}${suf}`;
+      return `${pre}${quote}${cleaned}${quote}`;
     }
   );
 
-  // Remove any stale hv-doc-ver meta tag so we always emit current DOC_RENDERER_VERSION near <head> start
+  // Remove any stale hv-doc-ver meta tag and stale dual-mode tags before re-injecting
   out = out.replace(/<meta\b[^>]*\bname\s*=\s*["']?hv-doc-ver["']?[^>]*>/gi, '');
+
+  // Stamp class="hv-mode-native" on <html> (always within first 1KB for applyDocRenderModeToHtml) and data-hv-doc-mode="native" on <body>
+  if (/<html\b[^>]*>/i.test(out)) {
+    out = out.replace(/<html\b([^>]*)>/i, (_m, attrs: string) => {
+      const cleanedAttrs = attrs.replace(
+        /\s*\bdata-hv-doc-mode\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+        ''
+      );
+      if (/\bclass\s*=\s*["'][^"']*["']/i.test(cleanedAttrs)) {
+        const updatedClass = cleanedAttrs.replace(
+          /(\bclass\s*=\s*["'])([^"']*)(["'])/i,
+          (_cm, p: string, cls: string, s: string) => {
+            const stripped = cls.replace(/\bhv-mode-(?:native|mobile)\b/g, '').trim();
+            return `${p}${stripped ? `${stripped} ` : ''}hv-mode-native${s}`;
+          }
+        );
+        return `<html${updatedClass}>`;
+      }
+      return `<html${cleanedAttrs} class="hv-mode-native">`;
+    });
+  }
+  if (/<body\b[^>]*>/i.test(out)) {
+    out = out.replace(/<body\b([^>]*)>/i, (_m, attrs: string) => {
+      const cleanedAttrs = attrs
+        .replace(/\s*\bdata-hv-doc-mode\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+        .replace(/\s*\bdata-hv-doc-ver\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+      return `<body${cleanedAttrs} data-hv-doc-mode="native" data-hv-doc-ver="${DOC_RENDERER_VERSION}">`;
+    });
+  }
 
   const hasViewport = /<meta\b[^>]*name\s*=\s*["']?viewport["']?/i.test(out);
   const headStartMeta =
@@ -475,13 +630,20 @@ export function enhanceWordHtmlForMobile(html: string): string {
     out = `${headStartMeta}${out}`;
   }
 
-  // Insert mobile-fix override <style> right before </head> so it wins cascade over Word's own <style>
+  // Insert dual-mode override <style> right before </head> so it wins cascade over Word's own <style>
   if (/<\/head>/i.test(out)) {
-    out = out.replace(/<\/head>/i, `${WORD_HTML_MOBILE_FIX_STYLE}\n</head>`);
+    out = out.replace(/<\/head>/i, `${WORD_HTML_DUAL_MODE_STYLE}\n</head>`);
   } else if (/<body\b[^>]*>/i.test(out)) {
-    out = out.replace(/<body\b[^>]*>/i, (m) => `${WORD_HTML_MOBILE_FIX_STYLE}\n${m}`);
+    out = out.replace(/<body\b[^>]*>/i, (m) => `${WORD_HTML_DUAL_MODE_STYLE}\n${m}`);
   } else {
-    out = `${WORD_HTML_MOBILE_FIX_STYLE}\n${out}`;
+    out = `${WORD_HTML_DUAL_MODE_STYLE}\n${out}`;
+  }
+
+  // Insert dual-mode fit-scale & postMessage toggle engine before </body>
+  if (/<\/body>/i.test(out)) {
+    out = out.replace(/<\/body>/i, `${WORD_HTML_DUAL_MODE_SCRIPT}\n</body>`);
+  } else {
+    out = `${out}\n${WORD_HTML_DUAL_MODE_SCRIPT}`;
   }
 
   return out;

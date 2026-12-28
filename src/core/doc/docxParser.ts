@@ -1,4 +1,70 @@
-import { bytesToBase64, wrapDocumentBodyHtml } from './format';
+import {
+  type DocHeaderFooter,
+  type DocPageMarginsPx,
+  type DocPageSetup,
+  type DualModeDocOptions,
+  bytesToBase64,
+  wrapDocumentBodyHtml,
+} from './format';
+import {
+  HV_TAB_MARKER,
+  MAX_EMBEDDED_IMAGES_COUNT,
+  MAX_EMBEDDED_IMAGE_BYTES,
+  MAX_TOTAL_EMBEDDED_IMAGES_BYTES,
+  MAX_ZIP_DOC_XML_BYTES,
+  MAX_ZIP_META_XML_BYTES,
+  MAX_ZIP_STYLES_XML_BYTES,
+  type XmlNode,
+  type ZipEntryIndex,
+  collectPlainText,
+  decodeXmlEntities,
+  detectSafeImageMimeFromBytes,
+  dirNameOfPath,
+  escapeHtml,
+  findChild,
+  findChildren,
+  findDescendant,
+  formatCssNum,
+  getAttr,
+  hexRelativeLuminance,
+  isSafeHref,
+  isXmlNode,
+  isZipBytes,
+  normalizeSafeImageMime,
+  parseXml,
+  parseXmlToggle,
+  parseZipCentralDirectory,
+  readZipEntryBytes,
+  readZipEntryUtf8,
+  relsPathForPart,
+  resolveWordRelativePath,
+} from './ooxml/zipAndXml';
+import {
+  type DocDefaults,
+  type NumberingLevel,
+  type ParagraphBorders,
+  type ParagraphFormat,
+  type RelEntry,
+  type RunFormat,
+  type StyleDef,
+  type TabStop,
+  type ThemePalette,
+  clampNum,
+  computeLineHeightRatio,
+  dxaToPx,
+  formatBorderCss,
+  mergeParagraphFormat,
+  mergeRunFormat,
+  parseNumberingXml,
+  parseParagraphPropsNode,
+  parseRelsXml,
+  parseRunPropsNode,
+  parseStylesXml,
+  parseThemeXml,
+  resolveStyleChain,
+} from './ooxml/themeAndStyles';
+import { renderOmmlNode } from './ooxml/ommlRenderer';
+import { renderTableNode } from './ooxml/tableRenderer';
 
 export interface ParsedOfficeDocument {
   html: string;
@@ -67,29 +133,6 @@ async function loadMammoth(): Promise<MammothBrowserApi> {
   return mammothPromise;
 }
 
-// ============================================================================
-// Constants & Security Guards
-// ============================================================================
-
-const MAX_ZIP_ENTRIES = 4096;
-const MAX_ZIP_META_XML_BYTES = 256 * 1024;
-const MAX_ZIP_STYLES_XML_BYTES = 2 * 1024 * 1024;
-const MAX_ZIP_DOC_XML_BYTES = 16 * 1024 * 1024;
-const MAX_EMBEDDED_IMAGE_BYTES = 4 * 1024 * 1024;
-const MAX_TOTAL_EMBEDDED_IMAGES_BYTES = 20 * 1024 * 1024;
-const MAX_EMBEDDED_IMAGES_COUNT = 80;
-const MAX_XML_DEPTH = 256;
-const MAX_XML_NODES = 250_000;
-const MAX_OMML_RENDER_DEPTH = 128;
-
-const SAFE_IMAGE_MIMES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/gif',
-  'image/webp',
-  'image/bmp',
-]);
-
 const MAMMOTH_STYLE_MAP: string[] = [
   "p[style-name='标题 1'] => h1:fresh",
   "p[style-name='标题 2'] => h2:fresh",
@@ -147,856 +190,9 @@ const MAMMOTH_STYLE_MAP: string[] = [
   'strike => s',
 ];
 
-const HIGHLIGHT_COLOR_MAP: Record<string, { bg: string; fg?: string }> = {
-  yellow: { bg: '#fef08a' },
-  green: { bg: '#bbf7d0' },
-  cyan: { bg: '#a5f3fc' },
-  magenta: { bg: '#f5d0fe' },
-  blue: { bg: '#bfdbfe' },
-  red: { bg: '#fecaca' },
-  darkblue: { bg: '#1e3a8a', fg: '#ffffff' },
-  darkcyan: { bg: '#155e75', fg: '#ffffff' },
-  darkgreen: { bg: '#166534', fg: '#ffffff' },
-  darkmagenta: { bg: '#6b21a8', fg: '#ffffff' },
-  darkred: { bg: '#991b1b', fg: '#ffffff' },
-  darkyellow: { bg: '#a16207', fg: '#ffffff' },
-  darkgray: { bg: '#52525b', fg: '#ffffff' },
-  lightgray: { bg: '#e4e4e7' },
-  black: { bg: '#18181b', fg: '#ffffff' },
-};
-
-const ACCENT_MARK_MAP: Record<string, string> = {
-  '\u20d7': '→',
-  '\u20d6': '←',
-  '\u20e1': '↔',
-  '\u0302': '^',
-  '\u0304': '¯',
-  '\u0305': '¯',
-  '\u0303': '~',
-  '\u0307': '·',
-  '\u0308': '¨',
-  '\u0301': '´',
-  '\u0300': '`',
-  '\u030c': 'ˇ',
-  '\u0306': '˘',
-};
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function decodeXmlEntities(text: string): string {
-  if (!text.includes('&')) return text;
-  return text.replace(
-    /&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g,
-    (full, entity: string) => {
-      switch (entity) {
-        case 'amp':
-          return '&';
-        case 'lt':
-          return '<';
-        case 'gt':
-          return '>';
-        case 'quot':
-          return '"';
-        case 'apos':
-          return "'";
-        default: {
-          if (entity.startsWith('#x') || entity.startsWith('#X')) {
-            const code = Number.parseInt(entity.slice(2), 16);
-            return Number.isFinite(code) && code > 0 && code < 0x110000
-              ? String.fromCodePoint(code)
-              : '';
-          }
-          if (entity.startsWith('#')) {
-            const code = Number.parseInt(entity.slice(1), 10);
-            return Number.isFinite(code) && code > 0 && code < 0x110000
-              ? String.fromCodePoint(code)
-              : '';
-          }
-          return full;
-        }
-      }
-    }
-  );
-}
-
-function normalizeSafeImageMime(rawMime?: string): string | null {
-  if (!rawMime) return null;
-  const cleaned = rawMime.split(';')[0].trim().toLowerCase();
-  if (cleaned === 'image/jpg' || cleaned === 'image/pjpeg') return 'image/jpeg';
-  if (cleaned === 'image/x-ms-bmp') return 'image/bmp';
-  return SAFE_IMAGE_MIMES.has(cleaned) ? cleaned : null;
-}
-
-function detectSafeImageMimeFromBytes(bytes: Uint8Array, pathHint?: string): string | null {
-  if (bytes.length < 4) return null;
-  // Reject SVG / XML masquerading as image
-  const headStr = new TextDecoder('ascii', { fatal: false })
-    .decode(bytes.subarray(0, Math.min(bytes.length, 64)))
-    .trimStart()
-    .toLowerCase();
-  if (headStr.startsWith('<svg') || headStr.startsWith('<?xml') || headStr.startsWith('<!doctype svg')) {
-    return null;
-  }
-
-  // PNG: 89 50 4E 47
-  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-    return 'image/png';
-  }
-  // JPEG: FF D8 FF
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image/jpeg';
-  }
-  // GIF: GIF8
-  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
-    return 'image/gif';
-  }
-  // WebP: RIFF....WEBP
-  if (
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    return 'image/webp';
-  }
-  // BMP: BM
-  if (bytes[0] === 0x42 && bytes[1] === 0x4d) {
-    return 'image/bmp';
-  }
-
-  if (pathHint) {
-    const lower = pathHint.toLowerCase();
-    if (lower.endsWith('.png')) return 'image/png';
-    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-    if (lower.endsWith('.gif')) return 'image/gif';
-    if (lower.endsWith('.webp')) return 'image/webp';
-    if (lower.endsWith('.bmp')) return 'image/bmp';
-  }
-  return null;
-}
-
-function isSafeHref(rawHref: string): boolean {
-  const trimmed = rawHref.trim();
-  if (!trimmed || /[\u0000-\u001f]/.test(trimmed)) return false;
-  if (/^(?:https?:\/\/|mailto:)/i.test(trimmed)) return true;
-  if (/^#[A-Za-z0-9_.:-]+$/.test(trimmed)) return true;
-  return false;
-}
-
-function normalizeHexColor(val?: string | null): string | null {
-  if (!val) return null;
-  const cleaned = val.trim().replace(/^#/, '');
-  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
-    return `#${cleaned.toLowerCase()}`;
-  }
-  return null;
-}
-
-function hexRelativeLuminance(hex: string): number {
-  const r = Number.parseInt(hex.slice(1, 3), 16) / 255;
-  const g = Number.parseInt(hex.slice(3, 5), 16) / 255;
-  const b = Number.parseInt(hex.slice(5, 7), 16) / 255;
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
 // ============================================================================
-// Lightweight Zero-Dependency ZIP Reader (with ZIP-bomb guards)
+// Semantic Block Classification
 // ============================================================================
-
-interface ZipEntryMeta {
-  method: number;
-  compSize: number;
-  uncompSize: number;
-  localHeaderOffset: number;
-}
-
-type ZipEntryIndex = Map<string, ZipEntryMeta>;
-
-function isZipBytes(bytes: Uint8Array): boolean {
-  return (
-    bytes.length >= 4 &&
-    bytes[0] === 0x50 &&
-    bytes[1] === 0x4b &&
-    (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07) &&
-    (bytes[3] === 0x04 || bytes[3] === 0x06 || bytes[3] === 0x08)
-  );
-}
-
-async function inflateRawBytes(
-  compressed: Uint8Array,
-  maxOutputBytes: number
-): Promise<Uint8Array | null> {
-  if (typeof DecompressionStream === 'undefined') return null;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  let writer: WritableStreamDefaultWriter<BufferSource> | null = null;
-  try {
-    const ds = new DecompressionStream('deflate-raw');
-    const activeWriter = ds.writable.getWriter();
-    writer = activeWriter;
-    const copy = new Uint8Array(compressed.byteLength);
-    copy.set(compressed);
-    void activeWriter.write(copy).then(() => activeWriter.close()).catch(() => {});
-    const activeReader = ds.readable.getReader();
-    reader = activeReader;
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (true) {
-      const { value, done } = await activeReader.read();
-      if (done) break;
-      if (value) {
-        total += value.byteLength;
-        if (total > maxOutputBytes) {
-          void activeReader.cancel().catch(() => {});
-          void activeWriter.abort().catch(() => {});
-          return null;
-        }
-        chunks.push(value);
-      }
-    }
-    const out = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      out.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return out;
-  } catch {
-    if (reader) void reader.cancel().catch(() => {});
-    if (writer) void writer.abort().catch(() => {});
-    return null;
-  }
-}
-
-function parseZipCentralDirectory(bytes: Uint8Array): ZipEntryIndex | null {
-  if (!isZipBytes(bytes) || bytes.length < 22) return null;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const minEocd = Math.max(0, bytes.length - 65_557);
-  let eocdOffset = -1;
-  let fallbackEocdOffset = -1;
-  for (let i = bytes.length - 22; i >= minEocd; i--) {
-    if (view.getUint32(i, true) === 0x06054b50) {
-      const cdSizeCandidate = view.getUint32(i + 12, true);
-      const cdOffsetCandidate = view.getUint32(i + 16, true);
-      const commentLen = view.getUint16(i + 20, true);
-      if (cdOffsetCandidate + cdSizeCandidate <= bytes.length) {
-        if (i + 22 + commentLen === bytes.length) {
-          eocdOffset = i;
-          break;
-        }
-        if (fallbackEocdOffset === -1) {
-          fallbackEocdOffset = i;
-        }
-      }
-    }
-  }
-  if (eocdOffset === -1) eocdOffset = fallbackEocdOffset;
-  if (eocdOffset === -1) return null;
-
-  const cdSize = view.getUint32(eocdOffset + 12, true);
-  const cdOffset = view.getUint32(eocdOffset + 16, true);
-  if (cdOffset + cdSize > bytes.length) return null;
-
-  const decoder = new TextDecoder('utf-8', { fatal: false });
-  const index: ZipEntryIndex = new Map();
-  let cursor = cdOffset;
-  const cdEnd = cdOffset + cdSize;
-  let count = 0;
-
-  while (cursor + 46 <= cdEnd && count < MAX_ZIP_ENTRIES) {
-    if (view.getUint32(cursor, true) !== 0x02014b50) break;
-    const method = view.getUint16(cursor + 10, true);
-    const compSize = view.getUint32(cursor + 20, true);
-    const uncompSize = view.getUint32(cursor + 24, true);
-    const nameLen = view.getUint16(cursor + 28, true);
-    const extraLen = view.getUint16(cursor + 30, true);
-    const commentLen = view.getUint16(cursor + 32, true);
-    const localHeaderOffset = view.getUint32(cursor + 42, true);
-    const nextCursor = cursor + 46 + nameLen + extraLen + commentLen;
-    if (nextCursor > cdEnd) break;
-
-    const nameBytes = bytes.subarray(cursor + 46, cursor + 46 + nameLen);
-    const entryName = decoder
-      .decode(nameBytes)
-      .replace(/\\/g, '/')
-      .replace(/^\/+/, '')
-      .toLowerCase();
-
-    if (entryName && !index.has(entryName)) {
-      index.set(entryName, { method, compSize, uncompSize, localHeaderOffset });
-    }
-    count++;
-    cursor = nextCursor;
-  }
-
-  return index;
-}
-
-async function readZipEntryBytes(
-  bytes: Uint8Array,
-  index: ZipEntryIndex,
-  targetEntryLower: string,
-  maxOutputBytes: number
-): Promise<Uint8Array | null> {
-  const normalized = targetEntryLower.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
-  const meta = index.get(normalized);
-  if (!meta) return null;
-  if (meta.uncompSize > maxOutputBytes) return null;
-
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (meta.localHeaderOffset + 30 > bytes.length) return null;
-  if (view.getUint32(meta.localHeaderOffset, true) !== 0x04034b50) return null;
-
-  const localNameLen = view.getUint16(meta.localHeaderOffset + 26, true);
-  const localExtraLen = view.getUint16(meta.localHeaderOffset + 28, true);
-  const dataStart = meta.localHeaderOffset + 30 + localNameLen + localExtraLen;
-  const dataEnd = dataStart + meta.compSize;
-  if (dataEnd > bytes.length) return null;
-
-  const entryData = bytes.subarray(dataStart, dataEnd);
-  if (meta.method === 0) {
-    if (entryData.byteLength > maxOutputBytes) return null;
-    return entryData;
-  }
-  if (meta.method === 8) {
-    return inflateRawBytes(entryData, maxOutputBytes);
-  }
-  return null;
-}
-
-async function readZipEntryUtf8(
-  bytes: Uint8Array,
-  index: ZipEntryIndex,
-  targetEntryLower: string,
-  maxOutputBytes: number
-): Promise<string | null> {
-  const raw = await readZipEntryBytes(bytes, index, targetEntryLower, maxOutputBytes);
-  if (!raw) return null;
-  return new TextDecoder('utf-8', { fatal: false }).decode(raw);
-}
-
-function resolveWordRelativePath(baseDir: string, target: string): string {
-  const raw = target.replace(/\\/g, '/').trim();
-  let decoded = raw;
-  if (raw.includes('%')) {
-    try {
-      decoded = decodeURIComponent(raw);
-    } catch {
-      decoded = raw;
-    }
-  }
-  const combined = decoded.startsWith('/')
-    ? decoded.replace(/^\/+/, '')
-    : baseDir
-      ? `${baseDir}/${decoded}`
-      : decoded;
-  const parts: string[] = [];
-  for (const seg of combined.split('/')) {
-    if (!seg || seg === '.') continue;
-    if (seg === '..') {
-      parts.pop();
-    } else {
-      parts.push(seg);
-    }
-  }
-  return parts.join('/').toLowerCase();
-}
-
-// ============================================================================
-// Lightweight Zero-Dependency XML Tree Parser
-// ============================================================================
-
-interface XmlNode {
-  tag: string;
-  local: string;
-  attrs: Record<string, string>;
-  children: Array<XmlNode | string>;
-}
-
-function localNameOf(tag: string): string {
-  const idx = tag.indexOf(':');
-  return idx === -1 ? tag : tag.slice(idx + 1);
-}
-
-function parseXml(xml: string): XmlNode | null {
-  const root: XmlNode = { tag: '#root', local: '#root', attrs: {}, children: [] };
-  const stack: XmlNode[] = [root];
-  const len = xml.length;
-  let pos = xml.charCodeAt(0) === 0xfeff ? 1 : 0;
-  let nodeCount = 0;
-
-  while (pos < len) {
-    const lt = xml.indexOf('<', pos);
-    if (lt === -1) {
-      if (pos < len) {
-        const text = decodeXmlEntities(xml.slice(pos));
-        if (text) stack[stack.length - 1].children.push(text);
-      }
-      break;
-    }
-
-    if (lt > pos) {
-      const text = decodeXmlEntities(xml.slice(pos, lt));
-      if (text) stack[stack.length - 1].children.push(text);
-    }
-
-    // Comment <!-- ... -->
-    if (xml.startsWith('<!--', lt)) {
-      const end = xml.indexOf('-->', lt + 4);
-      pos = end === -1 ? len : end + 3;
-      continue;
-    }
-
-    // CDATA <![CDATA[ ... ]]>
-    if (xml.startsWith('<![CDATA[', lt)) {
-      const end = xml.indexOf(']]>', lt + 9);
-      const data = end === -1 ? xml.slice(lt + 9) : xml.slice(lt + 9, end);
-      if (data) stack[stack.length - 1].children.push(data);
-      pos = end === -1 ? len : end + 3;
-      continue;
-    }
-
-    // Processing instruction <? ... ?>
-    if (xml.startsWith('<?', lt)) {
-      const end = xml.indexOf('?>', lt + 2);
-      pos = end === -1 ? len : end + 2;
-      continue;
-    }
-
-    // DOCTYPE / declaration <! ... >
-    if (xml.startsWith('<!', lt)) {
-      let cur = lt + 2;
-      let bracketDepth = 0;
-      let quote = 0;
-      while (cur < len) {
-        const ch = xml.charCodeAt(cur);
-        if (quote !== 0) {
-          if (ch === quote) quote = 0;
-        } else if (ch === 34 || ch === 39) {
-          quote = ch;
-        } else if (ch === 91) {
-          bracketDepth++;
-        } else if (ch === 93 && bracketDepth > 0) {
-          bracketDepth--;
-        } else if (ch === 62 && bracketDepth === 0) {
-          break;
-        }
-        cur++;
-      }
-      pos = cur < len ? cur + 1 : len;
-      continue;
-    }
-
-    // Closing tag </name>
-    if (xml.charCodeAt(lt + 1) === 47) {
-      const gt = xml.indexOf('>', lt + 2);
-      if (gt === -1) break;
-      const closeTag = xml.slice(lt + 2, gt).trim();
-      const closeLocal = localNameOf(closeTag);
-      for (let s = stack.length - 1; s >= 1; s--) {
-        if (stack[s].tag === closeTag || stack[s].local === closeLocal) {
-          stack.length = s;
-          break;
-        }
-      }
-      pos = gt + 1;
-      continue;
-    }
-
-    // Opening or self-closing tag
-    let cur = lt + 1;
-    while (cur < len && !/[\s/>]/.test(xml[cur])) cur++;
-    const tag = xml.slice(lt + 1, cur);
-    if (!tag) {
-      pos = lt + 1;
-      continue;
-    }
-
-    const attrs: Record<string, string> = {};
-    let selfClosing = false;
-
-    while (cur < len) {
-      while (cur < len && /\s/.test(xml[cur])) cur++;
-      if (cur >= len) break;
-      const ch = xml.charCodeAt(cur);
-      if (ch === 62) {
-        cur++;
-        break;
-      }
-      if (ch === 47 && xml.charCodeAt(cur + 1) === 62) {
-        selfClosing = true;
-        cur += 2;
-        break;
-      }
-
-      const nameStart = cur;
-      while (cur < len && !/[\s=/>]/.test(xml[cur])) cur++;
-      const attrName = xml.slice(nameStart, cur);
-      if (!attrName) {
-        cur++;
-        continue;
-      }
-
-      while (cur < len && /\s/.test(xml[cur])) cur++;
-      let attrVal = '';
-      if (xml.charCodeAt(cur) === 61) {
-        cur++;
-        while (cur < len && /\s/.test(xml[cur])) cur++;
-        const q = xml.charCodeAt(cur);
-        if (q === 34 || q === 39) {
-          cur++;
-          const valStart = cur;
-          const endQ = xml.indexOf(String.fromCharCode(q), cur);
-          if (endQ === -1) {
-            attrVal = decodeXmlEntities(xml.slice(valStart));
-            cur = len;
-          } else {
-            attrVal = decodeXmlEntities(xml.slice(valStart, endQ));
-            cur = endQ + 1;
-          }
-        } else {
-          const valStart = cur;
-          while (cur < len && !/[\s/>]/.test(xml[cur])) cur++;
-          attrVal = decodeXmlEntities(xml.slice(valStart, cur));
-        }
-      }
-      attrs[attrName] = attrVal;
-    }
-
-    if (nodeCount < MAX_XML_NODES) {
-      nodeCount++;
-      const node: XmlNode = {
-        tag,
-        local: localNameOf(tag),
-        attrs,
-        children: [],
-      };
-      stack[stack.length - 1].children.push(node);
-      if (!selfClosing && stack.length < MAX_XML_DEPTH) {
-        stack.push(node);
-      }
-    }
-
-    pos = cur;
-  }
-
-  for (const child of root.children) {
-    if (typeof child !== 'string') return child;
-  }
-  return null;
-}
-
-function isXmlNode(child: XmlNode | string): child is XmlNode {
-  return typeof child !== 'string';
-}
-
-function findChild(node: XmlNode | null | undefined, local: string): XmlNode | undefined {
-  if (!node) return undefined;
-  for (const ch of node.children) {
-    if (isXmlNode(ch) && ch.local === local) return ch;
-  }
-  return undefined;
-}
-
-function findChildren(node: XmlNode | null | undefined, local: string): XmlNode[] {
-  if (!node) return [];
-  const out: XmlNode[] = [];
-  for (const ch of node.children) {
-    if (isXmlNode(ch) && ch.local === local) out.push(ch);
-  }
-  return out;
-}
-
-function findDescendant(node: XmlNode | null | undefined, local: string): XmlNode | undefined {
-  if (!node) return undefined;
-  for (const ch of node.children) {
-    if (!isXmlNode(ch)) continue;
-    if (ch.local === local) return ch;
-    const nested = findDescendant(ch, local);
-    if (nested) return nested;
-  }
-  return undefined;
-}
-
-function getAttr(node: XmlNode | null | undefined, name: string): string | undefined {
-  if (!node) return undefined;
-  if (Object.prototype.hasOwnProperty.call(node.attrs, name)) {
-    return node.attrs[name];
-  }
-  const targetLocal = localNameOf(name);
-  for (const key of Object.keys(node.attrs)) {
-    if (localNameOf(key) === targetLocal) {
-      return node.attrs[key];
-    }
-  }
-  return undefined;
-}
-
-function parseXmlToggle(node: XmlNode | undefined): boolean | undefined {
-  if (!node) return undefined;
-  const val = getAttr(node, 'val');
-  if (val === undefined) return true;
-  const lower = val.trim().toLowerCase();
-  if (lower === '0' || lower === 'false' || lower === 'off' || lower === 'none') {
-    return false;
-  }
-  return true;
-}
-
-function collectPlainText(node: XmlNode): string {
-  const parts: string[] = [];
-  const walk = (n: XmlNode): void => {
-    for (const ch of n.children) {
-      if (typeof ch === 'string') {
-        parts.push(ch);
-      } else {
-        walk(ch);
-      }
-    }
-  };
-  walk(node);
-  return parts.join('');
-}
-
-// ============================================================================
-// OOXML Auxiliary Parsers (rels, styles, numbering)
-// ============================================================================
-
-interface RelEntry {
-  target: string;
-  type: string;
-  external: boolean;
-}
-
-interface RunFormat {
-  bold?: boolean;
-  italic?: boolean;
-  underline?: boolean;
-  strike?: boolean;
-  vertAlign?: 'superscript' | 'subscript';
-  color?: string;
-  highlightBg?: string;
-  highlightFg?: string;
-  fontSizePt?: number;
-  isCode?: boolean;
-}
-
-interface StyleDef {
-  id: string;
-  name?: string;
-  type?: string;
-  basedOn?: string;
-  outlineLvl?: number;
-  jc?: string;
-  numId?: string;
-  ilvl?: number;
-  rPr?: RunFormat;
-}
-
-interface NumberingLevel {
-  ordered: boolean;
-  listStyleType?: string;
-}
-
-function parseRelsXml(xml: string | null): Map<string, RelEntry> {
-  const map = new Map<string, RelEntry>();
-  if (!xml) return map;
-  const root = parseXml(xml);
-  if (!root) return map;
-  for (const rel of findChildren(root, 'Relationship')) {
-    const id = getAttr(rel, 'Id');
-    const target = getAttr(rel, 'Target');
-    const type = getAttr(rel, 'Type') ?? '';
-    const targetMode = (getAttr(rel, 'TargetMode') ?? '').toLowerCase();
-    if (id && target) {
-      map.set(id, {
-        target,
-        type,
-        external: targetMode === 'external',
-      });
-    }
-  }
-  return map;
-}
-
-function parseRunPropsNode(rPrNode: XmlNode | undefined): RunFormat {
-  const fmt: RunFormat = {};
-  if (!rPrNode) return fmt;
-
-  const b = parseXmlToggle(findChild(rPrNode, 'b'));
-  if (b !== undefined) fmt.bold = b;
-
-  const i = parseXmlToggle(findChild(rPrNode, 'i'));
-  if (i !== undefined) fmt.italic = i;
-
-  const uNode = findChild(rPrNode, 'u');
-  if (uNode) {
-    const uVal = (getAttr(uNode, 'val') ?? 'single').trim().toLowerCase();
-    fmt.underline = uVal !== 'none';
-  }
-
-  const strike = parseXmlToggle(findChild(rPrNode, 'strike'));
-  const dstrike = parseXmlToggle(findChild(rPrNode, 'dstrike'));
-  if (strike !== undefined) fmt.strike = strike;
-  if (dstrike === true) fmt.strike = true;
-
-  const vert = getAttr(findChild(rPrNode, 'vertAlign'), 'val')?.toLowerCase();
-  if (vert === 'superscript' || vert === 'subscript') {
-    fmt.vertAlign = vert;
-  }
-
-  const colorVal = getAttr(findChild(rPrNode, 'color'), 'val');
-  const safeColor = normalizeHexColor(colorVal);
-  if (safeColor) fmt.color = safeColor;
-
-  const hlVal = getAttr(findChild(rPrNode, 'highlight'), 'val')?.trim().toLowerCase();
-  if (hlVal && HIGHLIGHT_COLOR_MAP[hlVal]) {
-    fmt.highlightBg = HIGHLIGHT_COLOR_MAP[hlVal].bg;
-    if (HIGHLIGHT_COLOR_MAP[hlVal].fg) {
-      fmt.highlightFg = HIGHLIGHT_COLOR_MAP[hlVal].fg;
-    }
-  } else {
-    const shdFill = normalizeHexColor(getAttr(findChild(rPrNode, 'shd'), 'fill'));
-    if (shdFill && shdFill !== '#ffffff') {
-      fmt.highlightBg = shdFill;
-      if (hexRelativeLuminance(shdFill) < 0.28) {
-        fmt.highlightFg = '#ffffff';
-      }
-    }
-  }
-
-  const szRaw = getAttr(findChild(rPrNode, 'sz'), 'val');
-  if (szRaw) {
-    const halfPts = Number.parseInt(szRaw, 10);
-    if (Number.isFinite(halfPts) && halfPts >= 12 && halfPts <= 144) {
-      fmt.fontSizePt = halfPts / 2;
-    }
-  }
-
-  const rStyle = getAttr(findChild(rPrNode, 'rStyle'), 'val')?.toLowerCase() ?? '';
-  if (rStyle.includes('code') || rStyle.includes('verbatim')) {
-    fmt.isCode = true;
-  }
-
-  return fmt;
-}
-
-function mergeRunFormat(base: RunFormat, override: RunFormat): RunFormat {
-  return {
-    bold: override.bold ?? base.bold,
-    italic: override.italic ?? base.italic,
-    underline: override.underline ?? base.underline,
-    strike: override.strike ?? base.strike,
-    vertAlign: override.vertAlign ?? base.vertAlign,
-    color: override.color ?? base.color,
-    highlightBg: override.highlightBg ?? base.highlightBg,
-    highlightFg: override.highlightFg ?? base.highlightFg,
-    fontSizePt: override.fontSizePt ?? base.fontSizePt,
-    isCode: override.isCode ?? base.isCode,
-  };
-}
-
-function parseStylesXml(xml: string | null): Map<string, StyleDef> {
-  const map = new Map<string, StyleDef>();
-  if (!xml) return map;
-  const root = parseXml(xml);
-  if (!root) return map;
-
-  for (const styleNode of findChildren(root, 'style')) {
-    const id = getAttr(styleNode, 'styleId');
-    if (!id) continue;
-    const type = getAttr(styleNode, 'type');
-    const name = getAttr(findChild(styleNode, 'name'), 'val');
-    const basedOn = getAttr(findChild(styleNode, 'basedOn'), 'val');
-    const pPr = findChild(styleNode, 'pPr');
-    const rPrNode = findChild(styleNode, 'rPr');
-
-    let outlineLvl: number | undefined;
-    const outRaw = getAttr(findChild(pPr, 'outlineLvl'), 'val');
-    if (outRaw !== undefined) {
-      const parsed = Number.parseInt(outRaw, 10);
-      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 5) {
-        outlineLvl = parsed;
-      }
-    }
-
-    const jc = getAttr(findChild(pPr, 'jc'), 'val')?.toLowerCase();
-    const numPr = findChild(pPr, 'numPr');
-    const numId = getAttr(findChild(numPr, 'numId'), 'val');
-    const ilvlRaw = getAttr(findChild(numPr, 'ilvl'), 'val');
-    const ilvl = ilvlRaw !== undefined ? Number.parseInt(ilvlRaw, 10) : undefined;
-
-    const rPr = rPrNode ? parseRunPropsNode(rPrNode) : undefined;
-
-    map.set(id, {
-      id,
-      name,
-      type,
-      basedOn,
-      outlineLvl,
-      jc,
-      numId,
-      ilvl: Number.isFinite(ilvl) ? ilvl : undefined,
-      rPr,
-    });
-  }
-
-  return map;
-}
-
-function parseNumberingXml(xml: string | null): Map<string, Map<number, NumberingLevel>> {
-  const result = new Map<string, Map<number, NumberingLevel>>();
-  if (!xml) return result;
-  const root = parseXml(xml);
-  if (!root) return result;
-
-  const abstractMap = new Map<string, Map<number, NumberingLevel>>();
-  for (const absNode of findChildren(root, 'abstractNum')) {
-    const absId = getAttr(absNode, 'abstractNumId');
-    if (!absId) continue;
-    const levels = new Map<number, NumberingLevel>();
-    for (const lvlNode of findChildren(absNode, 'lvl')) {
-      const ilvl = Number.parseInt(getAttr(lvlNode, 'ilvl') ?? '0', 10);
-      if (!Number.isFinite(ilvl)) continue;
-      const numFmt = (getAttr(findChild(lvlNode, 'numFmt'), 'val') ?? 'decimal').toLowerCase();
-      if (numFmt === 'bullet' || numFmt === 'none') {
-        levels.set(ilvl, { ordered: false });
-      } else {
-        let listStyleType: string | undefined;
-        if (numFmt === 'lowerletter') listStyleType = 'lower-alpha';
-        else if (numFmt === 'upperletter') listStyleType = 'upper-alpha';
-        else if (numFmt === 'lowerroman') listStyleType = 'lower-roman';
-        else if (numFmt === 'upperroman') listStyleType = 'upper-roman';
-        else if (numFmt.includes('chinese') || numFmt.includes('ideograph')) {
-          listStyleType = 'cjk-ideographic';
-        }
-        levels.set(ilvl, { ordered: true, listStyleType });
-      }
-    }
-    abstractMap.set(absId, levels);
-  }
-
-  for (const numNode of findChildren(root, 'num')) {
-    const numId = getAttr(numNode, 'numId');
-    const absId = getAttr(findChild(numNode, 'abstractNumId'), 'val');
-    if (numId && absId && abstractMap.has(absId)) {
-      result.set(numId, abstractMap.get(absId)!);
-    }
-  }
-
-  return result;
-}
 
 type SemanticBlockKind =
   | { kind: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; className?: string }
@@ -1041,395 +237,86 @@ function matchHeadingFromLabel(rawLabel?: string): SemanticBlockKind | null {
   return null;
 }
 
-function resolveStyleChain(
-  styleId: string | undefined,
-  stylesMap: Map<string, StyleDef>
-): StyleDef[] {
-  const chain: StyleDef[] = [];
-  const seen = new Set<string>();
-  let cur = styleId;
-  while (cur && !seen.has(cur) && chain.length < 16) {
-    seen.add(cur);
-    const def = stylesMap.get(cur);
-    if (!def) break;
-    chain.push(def);
-    cur = def.basedOn;
-  }
-  return chain;
-}
-
 function resolveBlockKind(
   styleId: string | undefined,
-  pPr: XmlNode | undefined,
-  stylesMap: Map<string, StyleDef>
+  styleChain: StyleDef[],
+  directOutlineLvl: number | undefined
 ): SemanticBlockKind {
   // 1) Direct label match on styleId itself (important when styles.xml is omitted!)
   const directIdMatch = matchHeadingFromLabel(styleId);
   if (directIdMatch) return directIdMatch;
 
   // 2) Walk style inheritance chain in styles.xml
-  const chain = resolveStyleChain(styleId, stylesMap);
-  for (const def of chain) {
+  for (const def of styleChain) {
     const byName = matchHeadingFromLabel(def.name) ?? matchHeadingFromLabel(def.id);
     if (byName) return byName;
   }
 
   // 3) Direct or inherited outlineLvl (0..5 -> h1..h6)
-  const directOutlineRaw = getAttr(findChild(pPr, 'outlineLvl'), 'val');
-  if (directOutlineRaw !== undefined) {
-    const lvl = Number.parseInt(directOutlineRaw, 10);
-    if (Number.isFinite(lvl) && lvl >= 0 && lvl <= 5) {
-      return { kind: 'heading', level: (lvl + 1) as 1 | 2 | 3 | 4 | 5 | 6 };
-    }
+  if (directOutlineLvl !== undefined && directOutlineLvl >= 0 && directOutlineLvl <= 5) {
+    return { kind: 'heading', level: (directOutlineLvl + 1) as 1 | 2 | 3 | 4 | 5 | 6 };
   }
-  for (const def of chain) {
-    if (def.outlineLvl !== undefined && def.outlineLvl >= 0 && def.outlineLvl <= 5) {
-      return { kind: 'heading', level: (def.outlineLvl + 1) as 1 | 2 | 3 | 4 | 5 | 6 };
+  for (const def of styleChain) {
+    const lvl = def.pPr?.outlineLvl;
+    if (lvl !== undefined && lvl >= 0 && lvl <= 5) {
+      return { kind: 'heading', level: (lvl + 1) as 1 | 2 | 3 | 4 | 5 | 6 };
     }
   }
 
   return { kind: 'paragraph' };
 }
 
-// ============================================================================
-// OMML Math Renderer (<m:oMath> / <m:oMathPara>) -> Semantic Offline HTML
-// ============================================================================
-
-function formatMathRunText(text: string, upright: boolean): string {
-  if (!text) return '';
-  if (upright) return escapeHtml(text);
-  // Italicize ASCII math variable runs while keeping digits, operators, and CJK upright.
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    const ch = text[i];
-    if (/[A-Za-z]/.test(ch)) {
-      let j = i + 1;
-      while (j < text.length && /[A-Za-z]/.test(text[j])) j++;
-      const word = text.slice(i, j);
-      // Common upright math function names
-      if (
-        /^(?:sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|ln|log|exp|lim|max|min|sup|inf|det|dim|gcd|lcm|mod|deg|arg|Re|Im)$/.test(
-          word
-        )
-      ) {
-        out += escapeHtml(word);
-      } else {
-        out += `<span class="hv-math-var">${escapeHtml(word)}</span>`;
-      }
-      i = j;
-    } else {
-      out += escapeHtml(ch);
-      i++;
+function isTocStyle(styleId: string | undefined, styleChain: StyleDef[]): boolean {
+  const candidates = [styleId, ...styleChain.flatMap((d) => [d.id, d.name])];
+  for (const c of candidates) {
+    if (!c) continue;
+    const lower = c.toLowerCase();
+    if (/^toc\s*\d*$/.test(lower) || lower.includes('toc ') || c.includes('目录')) {
+      return true;
     }
   }
-  return out;
-}
-
-function renderOmmlChildren(node: XmlNode, depth = 0): string {
-  if (depth >= MAX_OMML_RENDER_DEPTH) return '';
-  const parts: string[] = [];
-  for (const ch of node.children) {
-    if (isXmlNode(ch)) {
-      parts.push(renderOmmlNode(ch, false, depth + 1));
-    }
-  }
-  return parts.join('');
-}
-
-function renderOmmlNode(node: XmlNode, wrapTopLevel = true, depth = 0): string {
-  if (depth >= MAX_OMML_RENDER_DEPTH) return '';
-  switch (node.local) {
-    case 'oMathPara': {
-      const maths = findChildren(node, 'oMath');
-      if (maths.length > 0) {
-        const inner = maths
-          .map((m) => renderOmmlNode(m, false, depth + 1))
-          .filter(Boolean)
-          .join('<br />');
-        return inner ? `<div class="hv-math-block">${inner}</div>` : '';
-      }
-      const fallback = renderOmmlChildren(node, depth + 1);
-      return fallback ? `<div class="hv-math-block">${fallback}</div>` : '';
-    }
-
-    case 'oMath': {
-      const inner = renderOmmlChildren(node, depth + 1);
-      if (!inner) return '';
-      return wrapTopLevel ? `<span class="hv-math-inline">${inner}</span>` : inner;
-    }
-
-    case 'r': {
-      const mRPr = findChild(node, 'rPr');
-      const nor = parseXmlToggle(findChild(mRPr, 'nor')) === true;
-      const sty = getAttr(findChild(mRPr, 'sty'), 'val')?.toLowerCase();
-      // Find w:rPr if present (can coexist alongside m:rPr)
-      let wRPr: XmlNode | undefined;
-      for (const ch of node.children) {
-        if (isXmlNode(ch) && ch.tag === 'w:rPr') {
-          wRPr = ch;
-          break;
-        }
-      }
-      const wFmt = parseRunPropsNode(wRPr);
-
-      let text = '';
-      for (const ch of node.children) {
-        if (isXmlNode(ch) && ch.local === 't') {
-          text += collectPlainText(ch);
-        }
-      }
-      if (!text) return '';
-
-      const upright = nor || sty === 'p' || sty === 'b';
-      let html = formatMathRunText(text, upright);
-      if (sty === 'b' || sty === 'bi' || wFmt.bold) {
-        html = `<strong>${html}</strong>`;
-      }
-      if (sty === 'i' || sty === 'bi' || wFmt.italic) {
-        html = `<em>${html}</em>`;
-      }
-      if (wFmt.color) {
-        html = `<span style="color:${wFmt.color}">${html}</span>`;
-      }
-      return html;
-    }
-
-    case 't': {
-      const txt = collectPlainText(node);
-      return txt ? escapeHtml(txt) : '';
-    }
-
-    case 'f': {
-      const fPr = findChild(node, 'fPr');
-      const fType = (getAttr(findChild(fPr, 'type'), 'val') ?? 'bar').toLowerCase();
-      const numNode = findChild(node, 'num');
-      const denNode = findChild(node, 'den');
-      const numHtml = numNode ? renderOmmlChildren(numNode, depth + 1) : '';
-      const denHtml = denNode ? renderOmmlChildren(denNode, depth + 1) : '';
-      if (fType === 'lin') {
-        return `<span class="hv-frac-lin">(${numHtml})/(${denHtml})</span>`;
-      }
-      const cls = fType === 'nobar' ? 'hv-frac hv-frac-nobar' : 'hv-frac';
-      return `<span class="${cls}"><span class="hv-frac-num">${numHtml}</span><span class="hv-frac-den">${denHtml}</span></span>`;
-    }
-
-    case 'sSup': {
-      const eNode = findChild(node, 'e');
-      const supNode = findChild(node, 'sup');
-      const eHtml = eNode ? renderOmmlChildren(eNode, depth + 1) : '';
-      const supHtml = supNode ? renderOmmlChildren(supNode, depth + 1) : '';
-      return `${eHtml}<sup>${supHtml}</sup>`;
-    }
-
-    case 'sSub': {
-      const eNode = findChild(node, 'e');
-      const subNode = findChild(node, 'sub');
-      const eHtml = eNode ? renderOmmlChildren(eNode, depth + 1) : '';
-      const subHtml = subNode ? renderOmmlChildren(subNode, depth + 1) : '';
-      return `${eHtml}<sub>${subHtml}</sub>`;
-    }
-
-    case 'sSubSup': {
-      const eNode = findChild(node, 'e');
-      const subNode = findChild(node, 'sub');
-      const supNode = findChild(node, 'sup');
-      const eHtml = eNode ? renderOmmlChildren(eNode, depth + 1) : '';
-      const subHtml = subNode ? renderOmmlChildren(subNode, depth + 1) : '';
-      const supHtml = supNode ? renderOmmlChildren(supNode, depth + 1) : '';
-      return `${eHtml}<span class="hv-subsup"><span class="hv-subsup-sup">${supHtml}</span><span class="hv-subsup-sub">${subHtml}</span></span>`;
-    }
-
-    case 'sPre': {
-      const eNode = findChild(node, 'e');
-      const subNode = findChild(node, 'sub');
-      const supNode = findChild(node, 'sup');
-      const eHtml = eNode ? renderOmmlChildren(eNode, depth + 1) : '';
-      const subHtml = subNode ? renderOmmlChildren(subNode, depth + 1) : '';
-      const supHtml = supNode ? renderOmmlChildren(supNode, depth + 1) : '';
-      return `<span class="hv-subsup"><span class="hv-subsup-sup">${supHtml}</span><span class="hv-subsup-sub">${subHtml}</span></span>${eHtml}`;
-    }
-
-    case 'rad': {
-      const radPr = findChild(node, 'radPr');
-      const degHide = parseXmlToggle(findChild(radPr, 'degHide')) === true;
-      const degNode = findChild(node, 'deg');
-      const eNode = findChild(node, 'e');
-      const degHtml = !degHide && degNode ? renderOmmlChildren(degNode, depth + 1).trim() : '';
-      const baseHtml = eNode ? renderOmmlChildren(eNode, depth + 1) : '';
-      return `<span class="hv-rad">${
-        degHtml ? `<sup class="hv-rad-deg">${degHtml}</sup>` : ''
-      }<span class="hv-rad-sign">√</span><span class="hv-rad-body">${baseHtml}</span></span>`;
-    }
-
-    case 'nary': {
-      const naryPr = findChild(node, 'naryPr');
-      const opChr = getAttr(findChild(naryPr, 'chr'), 'val') ?? '∫';
-      const subHide = parseXmlToggle(findChild(naryPr, 'subHide')) === true;
-      const supHide = parseXmlToggle(findChild(naryPr, 'supHide')) === true;
-      const subNode = findChild(node, 'sub');
-      const supNode = findChild(node, 'sup');
-      const eNode = findChild(node, 'e');
-      const subHtml = !subHide && subNode ? renderOmmlChildren(subNode, depth + 1).trim() : '';
-      const supHtml = !supHide && supNode ? renderOmmlChildren(supNode, depth + 1).trim() : '';
-      const eHtml = eNode ? renderOmmlChildren(eNode, depth + 1) : '';
-      return `<span class="hv-nary"><span class="hv-nary-op-wrap">${
-        supHtml ? `<span class="hv-nary-sup">${supHtml}</span>` : ''
-      }<span class="hv-nary-op">${escapeHtml(opChr)}</span>${
-        subHtml ? `<span class="hv-nary-sub">${subHtml}</span>` : ''
-      }</span><span class="hv-nary-body">${eHtml}</span></span>`;
-    }
-
-    case 'd': {
-      const dPr = findChild(node, 'dPr');
-      const begNode = findChild(dPr, 'begChr');
-      const endNode = findChild(dPr, 'endChr');
-      const sepNode = findChild(dPr, 'sepChr');
-      const begChr = begNode ? (getAttr(begNode, 'val') ?? '') : '(';
-      const endChr = endNode ? (getAttr(endNode, 'val') ?? '') : ')';
-      const sepChr = sepNode ? (getAttr(sepNode, 'val') ?? '|') : '|';
-      const items = findChildren(node, 'e').map((e) => renderOmmlChildren(e, depth + 1));
-      const sepHtml = sepChr ? `<span class="hv-delim-chr">${escapeHtml(sepChr)}</span>` : '';
-      const body = items.join(sepHtml);
-      return `<span class="hv-delim">${
-        begChr ? `<span class="hv-delim-chr">${escapeHtml(begChr)}</span>` : ''
-      }${body}${
-        endChr ? `<span class="hv-delim-chr">${escapeHtml(endChr)}</span>` : ''
-      }</span>`;
-    }
-
-    case 'm': {
-      const rows = findChildren(node, 'mr');
-      if (rows.length === 0) return '';
-      const rowsHtml = rows
-        .map((mr) => {
-          const cells = findChildren(mr, 'e')
-            .map((cell) => `<td>${renderOmmlChildren(cell, depth + 1)}</td>`)
-            .join('');
-          return `<tr>${cells}</tr>`;
-        })
-        .join('');
-      return `<table class="hv-matrix"><tbody>${rowsHtml}</tbody></table>`;
-    }
-
-    case 'acc': {
-      const accPr = findChild(node, 'accPr');
-      const rawChr = getAttr(findChild(accPr, 'chr'), 'val') ?? '\u0302';
-      const mark = ACCENT_MARK_MAP[rawChr] ?? rawChr;
-      const eNode = findChild(node, 'e');
-      const baseHtml = eNode ? renderOmmlChildren(eNode, depth + 1) : '';
-      return `<span class="hv-acc"><span class="hv-acc-mark">${escapeHtml(mark)}</span><span class="hv-acc-base">${baseHtml}</span></span>`;
-    }
-
-    case 'bar': {
-      const barPr = findChild(node, 'barPr');
-      const pos = (getAttr(findChild(barPr, 'pos'), 'val') ?? 'top').toLowerCase();
-      const eNode = findChild(node, 'e');
-      const baseHtml = eNode ? renderOmmlChildren(eNode, depth + 1) : '';
-      const cls = pos === 'bot' ? 'hv-bar-bot' : 'hv-bar-top';
-      return `<span class="${cls}">${baseHtml}</span>`;
-    }
-
-    case 'func': {
-      const fNameNode = findChild(node, 'fName');
-      const eNode = findChild(node, 'e');
-      const fnHtml = fNameNode ? renderOmmlChildren(fNameNode, depth + 1) : '';
-      const argHtml = eNode ? renderOmmlChildren(eNode, depth + 1) : '';
-      return `${fnHtml}&thinsp;${argHtml}`;
-    }
-
-    case 'limLow': {
-      const eNode = findChild(node, 'e');
-      const limNode = findChild(node, 'lim');
-      const eHtml = eNode ? renderOmmlChildren(eNode, depth + 1) : '';
-      const limHtml = limNode ? renderOmmlChildren(limNode, depth + 1) : '';
-      return `<span class="hv-lim"><span>${eHtml}</span><span class="hv-lim-sub">${limHtml}</span></span>`;
-    }
-
-    case 'limUpp': {
-      const eNode = findChild(node, 'e');
-      const limNode = findChild(node, 'lim');
-      const eHtml = eNode ? renderOmmlChildren(eNode, depth + 1) : '';
-      const limHtml = limNode ? renderOmmlChildren(limNode, depth + 1) : '';
-      return `<span class="hv-lim"><span class="hv-lim-sup">${limHtml}</span><span>${eHtml}</span></span>`;
-    }
-
-    case 'eqArr': {
-      const rows = findChildren(node, 'e')
-        .map((e) => `<span class="hv-eqarr-row">${renderOmmlChildren(e, depth + 1)}</span>`)
-        .join('');
-      return rows ? `<span class="hv-eqarr">${rows}</span>` : '';
-    }
-
-    case 'borderBox': {
-      const eNode = findChild(node, 'e');
-      const inner = eNode
-        ? renderOmmlChildren(eNode, depth + 1)
-        : renderOmmlChildren(node, depth + 1);
-      return `<span class="hv-math-box">${inner}</span>`;
-    }
-
-    case 'box':
-    case 'groupChr':
-    case 'phant':
-    case 'e':
-    case 'num':
-    case 'den':
-    case 'sup':
-    case 'sub':
-    case 'deg':
-    case 'fName':
-    case 'lim': {
-      const eNode =
-        node.local === 'box' || node.local === 'groupChr' || node.local === 'phant'
-          ? findChild(node, 'e')
-          : undefined;
-      return renderOmmlChildren(eNode ?? node, depth + 1);
-    }
-
-    default: {
-      // Skip pure property nodes (fPr, rPr, naryPr, radPr, dPr, mPr, etc.)
-      if (node.local.endsWith('Pr')) return '';
-      return renderOmmlChildren(node, depth + 1);
-    }
-  }
+  return false;
 }
 
 // ============================================================================
-// High-Fidelity OOXML Document Renderer
+// High-Fidelity OOXML Render Context & Image Resolution
 // ============================================================================
 
 interface RenderContext {
   bytes: Uint8Array;
   zipIndex: ZipEntryIndex;
+  baseDir: string;
   rels: Map<string, RelEntry>;
+  theme: ThemePalette;
   styles: Map<string, StyleDef>;
+  defaults: DocDefaults;
+  defaultParagraphStyleId?: string;
+  defaultTableStyleId?: string;
+  defaultFontFamily?: string;
+  defaultFontSizePt?: number;
+  defaultLineHeight?: number;
   numbering: Map<string, Map<number, NumberingLevel>>;
   imageCache: Map<string, string | null>;
-  totalImageBytes: number;
-  imageCount: number;
+  imageBudget: { count: number; totalBytes: number };
 }
 
 async function resolveEmbeddedImageDataUri(
   ctx: RenderContext,
   rId: string
 ): Promise<string | null> {
-  if (ctx.imageCache.has(rId)) {
-    return ctx.imageCache.get(rId) ?? null;
-  }
-
   const rel = ctx.rels.get(rId);
-  if (!rel || rel.external) {
-    ctx.imageCache.set(rId, null);
+  if (!rel || rel.external) return null;
+
+  const entryPath = resolveWordRelativePath(ctx.baseDir, rel.target);
+  if (ctx.imageCache.has(entryPath)) {
+    return ctx.imageCache.get(entryPath) ?? null;
+  }
+
+  if (ctx.imageBudget.count >= MAX_EMBEDDED_IMAGES_COUNT) {
+    ctx.imageCache.set(entryPath, null);
     return null;
   }
 
-  if (ctx.imageCount >= MAX_EMBEDDED_IMAGES_COUNT) {
-    ctx.imageCache.set(rId, null);
-    return null;
-  }
-
-  const entryPath = resolveWordRelativePath('word', rel.target);
   const imgBytes = await readZipEntryBytes(
     ctx.bytes,
     ctx.zipIndex,
@@ -1437,29 +324,37 @@ async function resolveEmbeddedImageDataUri(
     MAX_EMBEDDED_IMAGE_BYTES
   );
   if (!imgBytes || imgBytes.byteLength === 0) {
-    ctx.imageCache.set(rId, null);
+    ctx.imageCache.set(entryPath, null);
     return null;
   }
 
-  if (ctx.totalImageBytes + imgBytes.byteLength > MAX_TOTAL_EMBEDDED_IMAGES_BYTES) {
-    ctx.imageCache.set(rId, null);
+  if (ctx.imageBudget.totalBytes + imgBytes.byteLength > MAX_TOTAL_EMBEDDED_IMAGES_BYTES) {
+    ctx.imageCache.set(entryPath, null);
     return null;
   }
 
   const mime = detectSafeImageMimeFromBytes(imgBytes, entryPath);
   if (!mime) {
-    ctx.imageCache.set(rId, null);
+    ctx.imageCache.set(entryPath, null);
     return null;
   }
 
-  ctx.totalImageBytes += imgBytes.byteLength;
-  ctx.imageCount += 1;
+  ctx.imageBudget.totalBytes += imgBytes.byteLength;
+  ctx.imageBudget.count += 1;
   const dataUri = `data:${mime};base64,${bytesToBase64(imgBytes)}`;
-  ctx.imageCache.set(rId, dataUri);
+  ctx.imageCache.set(entryPath, dataUri);
   return dataUri;
 }
 
-function applyRunFormatHtml(innerHtml: string, fmt: RunFormat): string {
+// ============================================================================
+// Run Formatting, Complex Fields, Tabs & Inline Rendering
+// ============================================================================
+
+function applyRunFormatHtml(
+  innerHtml: string,
+  fmt: RunFormat,
+  paraBaseFmt: { fontSizePt?: number; fontFamily?: string; color?: string; bold?: boolean }
+): string {
   if (!innerHtml) return '';
   let out = innerHtml;
   if (fmt.isCode) {
@@ -1484,9 +379,14 @@ function applyRunFormatHtml(innerHtml: string, fmt: RunFormat): string {
   if (fmt.highlightBg) {
     styles.push(`background-color:${fmt.highlightBg};padding:0.04em 0.18em;border-radius:3px`);
   }
-  if (fmt.fontSizePt && Math.abs(fmt.fontSizePt - 11) > 1.5) {
-    const px = Math.max(11, Math.min(34, Math.round(fmt.fontSizePt * 1.33)));
-    styles.push(`font-size:${px}px`);
+  if (fmt.fontSizePt !== undefined) {
+    const basePt = paraBaseFmt.fontSizePt ?? 11;
+    if (Math.abs(fmt.fontSizePt - basePt) >= 0.5) {
+      styles.push(`--hv-fs-pt:${formatCssNum(fmt.fontSizePt, 1)}`);
+    }
+  }
+  if (fmt.fontFamily && fmt.fontFamily !== paraBaseFmt.fontFamily) {
+    styles.push(`font-family:'${fmt.fontFamily}',sans-serif`);
   }
 
   if (styles.length > 0) {
@@ -1495,9 +395,87 @@ function applyRunFormatHtml(innerHtml: string, fmt: RunFormat): string {
   return out;
 }
 
+interface ParsedFieldInstr {
+  kind: 'none' | 'hyperlink' | 'page' | 'numpages';
+  href?: string;
+}
+
+function parseFieldInstruction(rawInstr: string): ParsedFieldInstr {
+  const instr = rawInstr.trim();
+  if (!instr) return { kind: 'none' };
+
+  if (/^PAGE\b/i.test(instr)) {
+    return { kind: 'page' };
+  }
+  if (/^NUMPAGES\b/i.test(instr)) {
+    return { kind: 'numpages' };
+  }
+
+  const hlMatch = /^HYPERLINK\s+([\s\S]+)$/i.exec(instr);
+  if (hlMatch) {
+    const rest = hlMatch[1].trim();
+    // Internal anchor switch: HYPERLINK \l "_Toc123"
+    const anchorMatch = /(?:^|\s)\\l\s+(?:"([^"]+)"|([^\s\\"]+))/i.exec(rest);
+    if (anchorMatch) {
+      const anchorVal = (anchorMatch[1] || anchorMatch[2] || '').trim();
+      const href = anchorVal.startsWith('#') ? anchorVal : `#${anchorVal}`;
+      if (isSafeHref(href)) {
+        return { kind: 'hyperlink', href };
+      }
+      return { kind: 'none' };
+    }
+    // External link: HYPERLINK "https://..." (skip optional switches like \o "tip")
+    const quotedMatch = /^"([^"]+)"/.exec(rest);
+    const urlCandidate = quotedMatch
+      ? quotedMatch[1].trim()
+      : rest.split(/\s+/).find((tok) => !tok.startsWith('\\'))?.trim();
+    if (urlCandidate && isSafeHref(urlCandidate)) {
+      return { kind: 'hyperlink', href: urlCandidate };
+    }
+  }
+
+  return { kind: 'none' };
+}
+
+interface FieldFrame {
+  phase: 'instr' | 'result';
+  instr: string;
+  parsed: ParsedFieldInstr;
+  resultParts: string[];
+}
+
 interface InlineRenderOutput {
   html: string;
+  leadingBlocks: string[];
   trailingBlocks: string[];
+}
+
+function wrapFieldResult(parsed: ParsedFieldInstr, innerHtml: string): string {
+  if (parsed.kind === 'hyperlink' && parsed.href) {
+    return innerHtml
+      ? `<a href="${escapeHtml(parsed.href)}" rel="noopener noreferrer">${innerHtml}</a>`
+      : '';
+  }
+  if (parsed.kind === 'page') {
+    return `<span class="hv-field-page">${innerHtml || '1'}</span>`;
+  }
+  if (parsed.kind === 'numpages') {
+    return `<span class="hv-field-numpages">${innerHtml || '1'}</span>`;
+  }
+  return innerHtml;
+}
+
+function extractImageExtentWidthPx(node: XmlNode): number | null {
+  const extent = findDescendant(node, 'extent');
+  if (!extent) return null;
+  const cxRaw = getAttr(extent, 'cx');
+  if (!cxRaw) return null;
+  const cx = Number.parseFloat(cxRaw);
+  if (!Number.isFinite(cx) || cx <= 0) return null;
+  // 1 inch = 914400 EMU = 96 px -> 1 px = 9525 EMU
+  const widthPx = Math.round(cx / 9525);
+  if (widthPx < 8 || widthPx > 2000) return null;
+  return widthPx;
 }
 
 async function renderDrawingOrPict(
@@ -1514,7 +492,7 @@ async function renderDrawingOrPict(
     if (boxHtml.trim()) {
       trailingBlocks.push(`<div class="hv-textbox">${boxHtml}</div>`);
     }
-    return { html: '', trailingBlocks };
+    return { html: '', leadingBlocks: [], trailingBlocks };
   }
 
   // Check for modern drawing blip (<a:blip r:embed="..."/>)
@@ -1525,11 +503,13 @@ async function renderDrawingOrPict(
     if (dataUri) {
       const docPr = findDescendant(node, 'docPr');
       const alt = getAttr(docPr, 'descr') ?? getAttr(docPr, 'title') ?? getAttr(docPr, 'name') ?? '';
+      const widthPx = extractImageExtentWidthPx(node);
+      const styleAttr = widthPx ? ` style="width:${widthPx}px;max-width:100%;height:auto"` : '';
       inlineParts.push(
-        `<img src="${dataUri}"${alt ? ` alt="${escapeHtml(alt.slice(0, 200))}"` : ''} loading="lazy" />`
+        `<img src="${dataUri}"${alt ? ` alt="${escapeHtml(alt.slice(0, 200))}"` : ''}${styleAttr} loading="lazy" />`
       );
     }
-    return { html: inlineParts.join(''), trailingBlocks };
+    return { html: inlineParts.join(''), leadingBlocks: [], trailingBlocks };
   }
 
   // Legacy VML image (<v:imagedata r:id="..."/>)
@@ -1545,14 +525,57 @@ async function renderDrawingOrPict(
     }
   }
 
-  return { html: inlineParts.join(''), trailingBlocks };
+  return { html: inlineParts.join(''), leadingBlocks: [], trailingBlocks };
 }
 
-async function renderRunNode(
+interface InlineEmitterState {
+  parts: string[];
+  leadingBlocks: string[];
+  trailingBlocks: string[];
+  fieldStack: FieldFrame[];
+  hasVisibleContent: boolean;
+}
+
+function isInsideFieldInstruction(state: InlineEmitterState): boolean {
+  for (const frame of state.fieldStack) {
+    if (frame.phase === 'instr') return true;
+  }
+  return false;
+}
+
+function emitInlineChunk(state: InlineEmitterState, html: string): void {
+  if (!html || isInsideFieldInstruction(state)) return;
+  const plainCheck = html.replace(/<[^>]+>/g, '').trim();
+  if (plainCheck || /<img\b|<span class="hv-(?:math|field)/i.test(html)) {
+    state.hasVisibleContent = true;
+  }
+  for (let i = state.fieldStack.length - 1; i >= 0; i--) {
+    const frame = state.fieldStack[i];
+    if (frame.phase === 'result' && frame.parsed.kind !== 'none') {
+      frame.resultParts.push(html);
+      return;
+    }
+  }
+  state.parts.push(html);
+}
+
+function emitPageBreak(state: InlineEmitterState, kind: 'explicit' | 'rendered' | 'section'): void {
+  if (isInsideFieldInstruction(state)) return;
+  const div = `<div class="hv-page-break" data-kind="${kind}"></div>`;
+  if (!state.hasVisibleContent) {
+    state.leadingBlocks.push(div);
+  } else {
+    state.trailingBlocks.push(div);
+  }
+}
+
+async function renderRunIntoState(
   ctx: RenderContext,
   runNode: XmlNode,
-  inheritedFmt: RunFormat
-): Promise<InlineRenderOutput> {
+  inheritedFmt: RunFormat,
+  paraBaseFmt: { fontSizePt?: number; fontFamily?: string },
+  state: InlineEmitterState
+): Promise<void> {
   const rPrNode = findChild(runNode, 'rPr');
   const rStyleId = getAttr(findChild(rPrNode, 'rStyle'), 'val');
   let fmt = inheritedFmt;
@@ -1563,17 +586,20 @@ async function renderRunNode(
     }
   }
   if (rPrNode) {
-    fmt = mergeRunFormat(fmt, parseRunPropsNode(rPrNode));
+    fmt = mergeRunFormat(fmt, parseRunPropsNode(rPrNode, ctx.theme));
   }
 
   let textBuf = '';
-  const pieces: string[] = [];
-  const trailingBlocks: string[] = [];
-
   const flushText = (): void => {
     if (!textBuf) return;
-    pieces.push(applyRunFormatHtml(escapeHtml(textBuf), fmt));
+    const raw = textBuf;
     textBuf = '';
+    if (isInsideFieldInstruction(state)) return;
+    if (raw === HV_TAB_MARKER) {
+      emitInlineChunk(state, HV_TAB_MARKER);
+      return;
+    }
+    emitInlineChunk(state, applyRunFormatHtml(escapeHtml(raw), fmt, paraBaseFmt));
   };
 
   for (const ch of runNode.children) {
@@ -1581,12 +607,48 @@ async function renderRunNode(
     switch (ch.local) {
       case 'rPr':
         break;
+      case 'fldChar': {
+        flushText();
+        const fldType = (getAttr(ch, 'fldCharType') ?? '').trim().toLowerCase();
+        if (fldType === 'begin') {
+          state.fieldStack.push({
+            phase: 'instr',
+            instr: '',
+            parsed: { kind: 'none' },
+            resultParts: [],
+          });
+        } else if (fldType === 'separate') {
+          const top = state.fieldStack[state.fieldStack.length - 1];
+          if (top && top.phase === 'instr') {
+            top.phase = 'result';
+            top.parsed = parseFieldInstruction(top.instr);
+          }
+        } else if (fldType === 'end') {
+          const finished = state.fieldStack.pop();
+          if (finished && finished.phase === 'result' && finished.parsed.kind !== 'none') {
+            const wrapped = wrapFieldResult(finished.parsed, finished.resultParts.join(''));
+            if (wrapped) {
+              emitInlineChunk(state, wrapped);
+            }
+          }
+        }
+        break;
+      }
+      case 'instrText': {
+        flushText();
+        const top = state.fieldStack[state.fieldStack.length - 1];
+        if (top && top.phase === 'instr') {
+          top.instr += collectPlainText(ch);
+        }
+        break;
+      }
       case 't':
       case 'delText':
         textBuf += collectPlainText(ch);
         break;
       case 'tab':
-        textBuf += '\u00a0\u00a0\u00a0\u00a0';
+        flushText();
+        emitInlineChunk(state, HV_TAB_MARKER);
         break;
       case 'noBreakHyphen':
         textBuf += '-';
@@ -1595,38 +657,41 @@ async function renderRunNode(
         break;
       case 'cr':
         flushText();
-        pieces.push('<br />');
+        emitInlineChunk(state, '<br />');
+        break;
+      case 'lastRenderedPageBreak':
+        flushText();
+        emitPageBreak(state, 'rendered');
         break;
       case 'br': {
         flushText();
         const brType = (getAttr(ch, 'type') ?? '').toLowerCase();
         if (brType === 'page') {
-          trailingBlocks.push('<hr class="hv-page-break" />');
+          emitPageBreak(state, 'explicit');
         } else {
-          pieces.push('<br />');
+          emitInlineChunk(state, '<br />');
         }
         break;
       }
       case 'drawing':
-      case 'pict': {
+      case 'pict':
+      case 'object': {
         flushText();
-        const res = await renderDrawingOrPict(ctx, ch);
-        if (res.html) pieces.push(res.html);
-        if (res.trailingBlocks.length > 0) trailingBlocks.push(...res.trailingBlocks);
+        if (!isInsideFieldInstruction(state)) {
+          const res = await renderDrawingOrPict(ctx, ch);
+          if (res.html) emitInlineChunk(state, res.html);
+          if (res.trailingBlocks.length > 0) state.trailingBlocks.push(...res.trailingBlocks);
+        }
         break;
       }
       case 'AlternateContent': {
         flushText();
-        const res = await renderAlternateContentInline(ctx, ch, fmt);
-        if (res.html) pieces.push(res.html);
-        if (res.trailingBlocks.length > 0) trailingBlocks.push(...res.trailingBlocks);
-        break;
-      }
-      case 'object': {
-        flushText();
-        const res = await renderDrawingOrPict(ctx, ch);
-        if (res.html) pieces.push(res.html);
-        if (res.trailingBlocks.length > 0) trailingBlocks.push(...res.trailingBlocks);
+        if (!isInsideFieldInstruction(state)) {
+          const res = await renderAlternateContentInline(ctx, ch, fmt, paraBaseFmt);
+          if (res.html) emitInlineChunk(state, res.html);
+          if (res.leadingBlocks.length > 0) state.leadingBlocks.push(...res.leadingBlocks);
+          if (res.trailingBlocks.length > 0) state.trailingBlocks.push(...res.trailingBlocks);
+        }
         break;
       }
       default:
@@ -1635,289 +700,233 @@ async function renderRunNode(
   }
 
   flushText();
-  return { html: pieces.join(''), trailingBlocks };
 }
 
 async function renderAlternateContentInline(
   ctx: RenderContext,
   acNode: XmlNode,
-  inheritedFmt: RunFormat
+  inheritedFmt: RunFormat,
+  paraBaseFmt: { fontSizePt?: number; fontFamily?: string }
 ): Promise<InlineRenderOutput> {
   const choice = findChild(acNode, 'Choice');
   if (choice) {
-    const choiceRes = await renderInlineChildren(ctx, choice, inheritedFmt);
-    if (choiceRes.html.trim() || choiceRes.trailingBlocks.length > 0) {
+    const choiceRes = await renderInlineChildren(ctx, choice, inheritedFmt, paraBaseFmt);
+    if (
+      choiceRes.html.trim() ||
+      choiceRes.leadingBlocks.length > 0 ||
+      choiceRes.trailingBlocks.length > 0
+    ) {
       return choiceRes;
     }
   }
   const fallback = findChild(acNode, 'Fallback');
   if (fallback) {
-    return renderInlineChildren(ctx, fallback, inheritedFmt);
+    return renderInlineChildren(ctx, fallback, inheritedFmt, paraBaseFmt);
   }
-  return { html: '', trailingBlocks: [] };
+  return { html: '', leadingBlocks: [], trailingBlocks: [] };
 }
 
 async function renderInlineChildren(
   ctx: RenderContext,
   parent: XmlNode,
-  inheritedFmt: RunFormat
+  inheritedFmt: RunFormat,
+  paraBaseFmt: { fontSizePt?: number; fontFamily?: string }
 ): Promise<InlineRenderOutput> {
-  const parts: string[] = [];
-  const trailingBlocks: string[] = [];
-
-  for (const ch of parent.children) {
-    if (!isXmlNode(ch)) continue;
-    switch (ch.local) {
-      case 'pPr':
-      case 'del':
-      case 'bookmarkStart':
-      case 'bookmarkEnd':
-      case 'proofErr':
-      case 'commentRangeStart':
-      case 'commentRangeEnd':
-        break;
-      case 'r': {
-        const res = await renderRunNode(ctx, ch, inheritedFmt);
-        if (res.html) parts.push(res.html);
-        if (res.trailingBlocks.length > 0) trailingBlocks.push(...res.trailingBlocks);
-        break;
-      }
-      case 'hyperlink': {
-        const inner = await renderInlineChildren(ctx, ch, inheritedFmt);
-        if (inner.trailingBlocks.length > 0) trailingBlocks.push(...inner.trailingBlocks);
-        const rId = getAttr(ch, 'id');
-        const anchor = getAttr(ch, 'anchor');
-        let href: string | undefined;
-        if (rId) {
-          const rel = ctx.rels.get(rId);
-          if (rel?.target) href = rel.target;
-        } else if (anchor) {
-          href = `#${anchor}`;
-        }
-        if (href && isSafeHref(href) && inner.html) {
-          parts.push(
-            `<a href="${escapeHtml(href.trim())}" rel="noopener noreferrer">${inner.html}</a>`
-          );
-        } else if (inner.html) {
-          parts.push(inner.html);
-        }
-        break;
-      }
-      case 'oMath': {
-        const mathHtml = renderOmmlNode(ch, true);
-        if (mathHtml) parts.push(mathHtml);
-        break;
-      }
-      case 'oMathPara': {
-        const blockMath = renderOmmlNode(ch, true);
-        if (blockMath) trailingBlocks.push(blockMath);
-        break;
-      }
-      case 'ins':
-      case 'smartTag':
-      case 'fldSimple': {
-        const inner = await renderInlineChildren(ctx, ch, inheritedFmt);
-        if (inner.html) parts.push(inner.html);
-        if (inner.trailingBlocks.length > 0) trailingBlocks.push(...inner.trailingBlocks);
-        break;
-      }
-      case 'sdt': {
-        const sdtContent = findChild(ch, 'sdtContent');
-        if (sdtContent) {
-          const inner = await renderInlineChildren(ctx, sdtContent, inheritedFmt);
-          if (inner.html) parts.push(inner.html);
-          if (inner.trailingBlocks.length > 0) trailingBlocks.push(...inner.trailingBlocks);
-        }
-        break;
-      }
-      case 'drawing':
-      case 'pict': {
-        const res = await renderDrawingOrPict(ctx, ch);
-        if (res.html) parts.push(res.html);
-        if (res.trailingBlocks.length > 0) trailingBlocks.push(...res.trailingBlocks);
-        break;
-      }
-      case 'AlternateContent': {
-        const res = await renderAlternateContentInline(ctx, ch, inheritedFmt);
-        if (res.html) parts.push(res.html);
-        if (res.trailingBlocks.length > 0) trailingBlocks.push(...res.trailingBlocks);
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  return { html: parts.join(''), trailingBlocks };
-}
-
-interface TableCellModel {
-  colSpan: number;
-  rowSpan: number;
-  isHeader: boolean;
-  bgColor?: string;
-  vAlign?: string;
-  html: string;
-}
-
-async function renderTableNode(ctx: RenderContext, tblNode: XmlNode): Promise<string> {
-  const rowNodes: XmlNode[] = [];
-  for (const ch of tblNode.children) {
-    if (!isXmlNode(ch)) continue;
-    if (ch.local === 'tr') {
-      rowNodes.push(ch);
-    } else if (ch.local === 'sdt') {
-      const content = findChild(ch, 'sdtContent');
-      if (content) rowNodes.push(...findChildren(content, 'tr'));
-    }
-  }
-  if (rowNodes.length === 0) return '';
-
-  const rows: Array<{ isHeaderRow: boolean; cells: TableCellModel[] }> = [];
-  const activeVMerge = new Map<number, TableCellModel>();
-  let inLeadingHeaderSection = true;
-
-  for (const tr of rowNodes) {
-    const trPr = findChild(tr, 'trPr');
-    const isHeaderRow = parseXmlToggle(findChild(trPr, 'tblHeader')) === true;
-
-    // Prevent rowspan from crossing the <thead> -> <tbody> boundary (browsers clamp it otherwise)
-    if (inLeadingHeaderSection && !isHeaderRow) {
-      inLeadingHeaderSection = false;
-      activeVMerge.clear();
-    }
-
-    const tcNodes: XmlNode[] = [];
-    for (const ch of tr.children) {
-      if (!isXmlNode(ch)) continue;
-      if (ch.local === 'tc') {
-        tcNodes.push(ch);
-      } else if (ch.local === 'sdt') {
-        const content = findChild(ch, 'sdtContent');
-        if (content) tcNodes.push(...findChildren(content, 'tc'));
-      }
-    }
-
-    const rowCells: TableCellModel[] = [];
-    const pendingRowSpanOrigins = new Set<TableCellModel>();
-    let colIdx = 0;
-
-    for (const tc of tcNodes) {
-      const tcPr = findChild(tc, 'tcPr');
-      const gridSpanRaw = getAttr(findChild(tcPr, 'gridSpan'), 'val');
-      const parsedSpan = gridSpanRaw ? Number.parseInt(gridSpanRaw, 10) : 1;
-      const colSpan = Number.isFinite(parsedSpan) ? Math.max(1, Math.min(64, parsedSpan)) : 1;
-
-      const vMergeNode = findChild(tcPr, 'vMerge');
-      if (vMergeNode) {
-        const vVal = (getAttr(vMergeNode, 'val') ?? '').trim().toLowerCase();
-        if (vVal !== 'restart') {
-          const origin = activeVMerge.get(colIdx);
-          if (origin) {
-            pendingRowSpanOrigins.add(origin);
-            colIdx += colSpan;
-            continue;
-          }
-        }
-      }
-
-      const shdFill = normalizeHexColor(getAttr(findChild(tcPr, 'shd'), 'fill'));
-      const bgColor = shdFill && shdFill !== '#ffffff' ? shdFill : undefined;
-      const vAlignRaw = getAttr(findChild(tcPr, 'vAlign'), 'val')?.toLowerCase();
-      const vAlign =
-        vAlignRaw === 'center'
-          ? 'middle'
-          : vAlignRaw === 'bottom'
-            ? 'bottom'
-            : vAlignRaw === 'top'
-              ? 'top'
-              : undefined;
-
-      const cellHtml = await renderBlockContainer(ctx, tc);
-      const cell: TableCellModel = {
-        colSpan,
-        rowSpan: 1,
-        isHeader: inLeadingHeaderSection && isHeaderRow,
-        bgColor,
-        vAlign,
-        html: cellHtml || '&nbsp;',
-      };
-
-      if (vMergeNode) {
-        for (let c = colIdx; c < colIdx + colSpan; c++) {
-          activeVMerge.set(c, cell);
-        }
-      } else {
-        for (let c = colIdx; c < colIdx + colSpan; c++) {
-          activeVMerge.delete(c);
-        }
-      }
-
-      rowCells.push(cell);
-      colIdx += colSpan;
-    }
-
-    // Only increment origin.rowSpan when this row actually emits a <tr>
-    if (rowCells.length > 0) {
-      for (const origin of pendingRowSpanOrigins) {
-        origin.rowSpan += 1;
-      }
-      rows.push({ isHeaderRow: inLeadingHeaderSection && isHeaderRow, cells: rowCells });
-    }
-  }
-
-  if (rows.length === 0) return '';
-
-  const renderRowHtml = (cells: TableCellModel[]): string => {
-    const tds = cells
-      .map((cell) => {
-        const tag = cell.isHeader ? 'th' : 'td';
-        const attrs: string[] = [];
-        if (cell.colSpan > 1) attrs.push(`colspan="${cell.colSpan}"`);
-        if (cell.rowSpan > 1) attrs.push(`rowspan="${cell.rowSpan}"`);
-        const styles: string[] = [];
-        if (cell.bgColor) {
-          styles.push(`background-color:${cell.bgColor}`);
-          if (hexRelativeLuminance(cell.bgColor) < 0.28) {
-            styles.push('color:#ffffff');
-          }
-        }
-        if (cell.vAlign) {
-          styles.push(`vertical-align:${cell.vAlign}`);
-        }
-        if (styles.length > 0) {
-          attrs.push(`style="${styles.join(';')}"`);
-        }
-        const attrStr = attrs.length > 0 ? ` ${attrs.join(' ')}` : '';
-        return `<${tag}${attrStr}>${cell.html}</${tag}>`;
-      })
-      .join('');
-    return `<tr>${tds}</tr>`;
+  const state: InlineEmitterState = {
+    parts: [],
+    leadingBlocks: [],
+    trailingBlocks: [],
+    fieldStack: [],
+    hasVisibleContent: false,
   };
 
-  let headerCount = 0;
-  while (headerCount < rows.length && rows[headerCount].isHeaderRow) {
-    headerCount++;
+  const walkChildren = async (container: XmlNode): Promise<void> => {
+    for (const ch of container.children) {
+      if (!isXmlNode(ch)) continue;
+      switch (ch.local) {
+        case 'pPr':
+        case 'del':
+        case 'bookmarkStart':
+        case 'bookmarkEnd':
+        case 'proofErr':
+        case 'commentRangeStart':
+        case 'commentRangeEnd':
+          break;
+        case 'r': {
+          await renderRunIntoState(ctx, ch, inheritedFmt, paraBaseFmt, state);
+          break;
+        }
+        case 'hyperlink': {
+          if (isInsideFieldInstruction(state)) break;
+          const inner = await renderInlineChildren(ctx, ch, inheritedFmt, paraBaseFmt);
+          if (inner.leadingBlocks.length > 0) state.leadingBlocks.push(...inner.leadingBlocks);
+          if (inner.trailingBlocks.length > 0) state.trailingBlocks.push(...inner.trailingBlocks);
+          const rId = getAttr(ch, 'id');
+          const anchor = getAttr(ch, 'anchor');
+          let href: string | undefined;
+          if (rId) {
+            const rel = ctx.rels.get(rId);
+            if (rel?.target) href = rel.target;
+          } else if (anchor) {
+            href = `#${anchor}`;
+          }
+          if (href && isSafeHref(href) && inner.html) {
+            emitInlineChunk(
+              state,
+              `<a href="${escapeHtml(href.trim())}" rel="noopener noreferrer">${inner.html}</a>`
+            );
+          } else if (inner.html) {
+            emitInlineChunk(state, inner.html);
+          }
+          break;
+        }
+        case 'oMath': {
+          if (isInsideFieldInstruction(state)) break;
+          const mathHtml = renderOmmlNode(ch, true, ctx.theme);
+          if (mathHtml) emitInlineChunk(state, mathHtml);
+          break;
+        }
+        case 'oMathPara': {
+          if (isInsideFieldInstruction(state)) break;
+          const blockMath = renderOmmlNode(ch, true, ctx.theme);
+          if (blockMath) state.trailingBlocks.push(blockMath);
+          break;
+        }
+        case 'fldSimple': {
+          if (isInsideFieldInstruction(state)) break;
+          const inner = await renderInlineChildren(ctx, ch, inheritedFmt, paraBaseFmt);
+          if (inner.leadingBlocks.length > 0) state.leadingBlocks.push(...inner.leadingBlocks);
+          if (inner.trailingBlocks.length > 0) state.trailingBlocks.push(...inner.trailingBlocks);
+          const parsed = parseFieldInstruction(getAttr(ch, 'instr') ?? '');
+          const wrapped = wrapFieldResult(parsed, inner.html);
+          if (wrapped) emitInlineChunk(state, wrapped);
+          break;
+        }
+        case 'ins':
+        case 'smartTag': {
+          await walkChildren(ch);
+          break;
+        }
+        case 'sdt': {
+          const sdtContent = findChild(ch, 'sdtContent');
+          if (sdtContent) {
+            await walkChildren(sdtContent);
+          }
+          break;
+        }
+        case 'drawing':
+        case 'pict': {
+          if (isInsideFieldInstruction(state)) break;
+          const res = await renderDrawingOrPict(ctx, ch);
+          if (res.html) emitInlineChunk(state, res.html);
+          if (res.trailingBlocks.length > 0) state.trailingBlocks.push(...res.trailingBlocks);
+          break;
+        }
+        case 'AlternateContent': {
+          if (isInsideFieldInstruction(state)) break;
+          const res = await renderAlternateContentInline(ctx, ch, inheritedFmt, paraBaseFmt);
+          if (res.html) emitInlineChunk(state, res.html);
+          if (res.leadingBlocks.length > 0) state.leadingBlocks.push(...res.leadingBlocks);
+          if (res.trailingBlocks.length > 0) state.trailingBlocks.push(...res.trailingBlocks);
+          break;
+        }
+        default:
+          break;
+      }
+    }
+  };
+
+  await walkChildren(parent);
+
+  // Flush any unclosed result frames safely so no visible text is ever dropped.
+  while (state.fieldStack.length > 0) {
+    const leftover = state.fieldStack.pop()!;
+    if (leftover.phase === 'result' && leftover.parsed.kind !== 'none') {
+      const wrapped = wrapFieldResult(leftover.parsed, leftover.resultParts.join(''));
+      if (wrapped) state.parts.push(wrapped);
+    }
   }
 
-  let tableInner = '';
-  if (headerCount > 0) {
-    const headRows = rows
-      .slice(0, headerCount)
-      .map((r) => renderRowHtml(r.cells))
-      .join('');
-    tableInner += `<thead>${headRows}</thead>`;
-  }
-  const bodyRows = rows
-    .slice(headerCount)
-    .map((r) => renderRowHtml(r.cells))
-    .join('');
-  if (bodyRows) {
-    tableInner += `<tbody>${bodyRows}</tbody>`;
-  }
-
-  return `<div class="hv-table-wrap"><table>${tableInner}</table></div>`;
+  return {
+    html: state.parts.join(''),
+    leadingBlocks: state.leadingBlocks,
+    trailingBlocks: state.trailingBlocks,
+  };
 }
+
+// ============================================================================
+// Tag-Balanced Tab-Stop / TOC Row Splitting
+// ============================================================================
+
+const VOID_HTML_TAGS = new Set(['br', 'img', 'hr', 'col', 'meta', 'link', 'input']);
+
+function splitHtmlAtMarker(html: string, markerIndex: number, markerLen: number): [string, string] {
+  const rawLeft = html.slice(0, markerIndex);
+  const rawRight = html.slice(markerIndex + markerLen);
+
+  // Track open inline tags in rawLeft so both halves remain well-formed HTML (e.g. inside <a>...</a>).
+  const openTags: Array<{ name: string; raw: string }> = [];
+  const tagRe = /<\/?([a-zA-Z][a-zA-Z0-9]*)\b[^>]*\/?>/g;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(rawLeft)) !== null) {
+    const full = m[0];
+    const name = m[1].toLowerCase();
+    if (VOID_HTML_TAGS.has(name) || full.endsWith('/>')) continue;
+    if (full.startsWith('</')) {
+      for (let i = openTags.length - 1; i >= 0; i--) {
+        if (openTags[i].name === name) {
+          openTags.length = i;
+          break;
+        }
+      }
+    } else {
+      openTags.push({ name, raw: full });
+    }
+  }
+
+  const closeSuffix = openTags
+    .slice()
+    .reverse()
+    .map((t) => `</${t.name}>`)
+    .join('');
+  const reopenPrefix = openTags.map((t) => t.raw).join('');
+
+  return [`${rawLeft}${closeSuffix}`, `${reopenPrefix}${rawRight}`];
+}
+
+function formatTabStopsHtml(
+  html: string,
+  tabStops: TabStop[] | undefined,
+  tocStyled: boolean
+): string {
+  if (!html.includes(HV_TAB_MARKER)) return html;
+
+  const rightStop = tabStops?.find((t) => t.val === 'right' || t.val === 'end');
+  const lastIdx = html.lastIndexOf(HV_TAB_MARKER);
+  const rightPlain = html
+    .slice(lastIdx + HV_TAB_MARKER.length)
+    .replace(/<[^>]+>/g, '')
+    .trim();
+
+  const looksLikeTocRightTail =
+    rightPlain.length > 0 &&
+    (/^(?:\d{1,5}|[ivxlcdmIVXLCDM]{1,7}|[Pp]\.?\s*\d{1,4}|第?\d{1,4}页?)$/.test(rightPlain) ||
+      (tocStyled && rightPlain.length <= 12));
+
+  if (!rightStop && !looksLikeTocRightTail) {
+    return html.split(HV_TAB_MARKER).join('<span class="hv-tab-gap"></span>');
+  }
+
+  const [rawLeft, right] = splitHtmlAtMarker(html, lastIdx, HV_TAB_MARKER.length);
+  const left = rawLeft.split(HV_TAB_MARKER).join('<span class="hv-tab-gap"></span>');
+  const leader = rightStop?.leader ?? (tocStyled ? 'dot' : 'none');
+
+  return `<span class="hv-tab-row"><span class="hv-tab-left">${left}</span><span class="hv-tab-leader hv-leader-${leader}"></span><span class="hv-tab-right">${right}</span></span>`;
+}
+
+// ============================================================================
+// Paragraph Styling, Callout Box Detection & Merging, Block Container Render
+// ============================================================================
 
 function getAlignmentClass(jc?: string): string {
   switch (jc) {
@@ -1934,9 +943,151 @@ function getAlignmentClass(jc?: string): string {
   }
 }
 
-async function renderBlockContainer(ctx: RenderContext, container: XmlNode): Promise<string> {
+function hasVisibleBorder(spec: ParagraphBorders[keyof ParagraphBorders]): boolean {
+  return Boolean(spec && spec.style !== 'none' && spec.widthPx > 0);
+}
+
+interface ParaBoxDescriptor {
+  signature: string;
+  styleParts: string[];
+  hasDarkBg: boolean;
+}
+
+function buildParaBoxDescriptor(pFmt: ParagraphFormat): ParaBoxDescriptor | null {
+  const bdr = pFmt.pBdr;
+  const hasTop = hasVisibleBorder(bdr?.top);
+  const hasRight = hasVisibleBorder(bdr?.right);
+  const hasBottom = hasVisibleBorder(bdr?.bottom);
+  const hasLeft = hasVisibleBorder(bdr?.left);
+  const isBox = Boolean(pFmt.shdBg || hasLeft || (hasTop && hasRight && hasBottom && hasLeft));
+  if (!isBox) return null;
+
+  const styleParts: string[] = [];
+  if (pFmt.shdBg) {
+    styleParts.push(`background-color:${pFmt.shdBg}`);
+  }
+  const hasDarkBg = Boolean(pFmt.shdBg && hexRelativeLuminance(pFmt.shdBg) < 0.28);
+  if (hasDarkBg) {
+    styleParts.push('color:#ffffff');
+  }
+
+  const sides: Array<['top' | 'right' | 'bottom' | 'left', ParagraphBorders['top']]> = [
+    ['top', bdr?.top],
+    ['right', bdr?.right],
+    ['bottom', bdr?.bottom],
+    ['left', bdr?.left],
+  ];
+  for (const [side, spec] of sides) {
+    if (spec && hasVisibleBorder(spec)) {
+      styleParts.push(`border-${side}:${formatBorderCss(spec)}`);
+      if (spec.spacePt !== undefined && spec.spacePt > 0) {
+        styleParts.push(`padding-${side}:${formatCssNum(clampNum(spec.spacePt * 1.33, 1, 40), 1)}px`);
+      }
+    }
+  }
+  if (pFmt.indLeftPx !== undefined && pFmt.indLeftPx > 0) {
+    styleParts.push(`--hv-ind-l:${formatCssNum(pFmt.indLeftPx, 1)}px`);
+  }
+  if (pFmt.indRightPx !== undefined && pFmt.indRightPx > 0) {
+    styleParts.push(`--hv-ind-r:${formatCssNum(pFmt.indRightPx, 1)}px`);
+  }
+
+  const sig = JSON.stringify({
+    bg: pFmt.shdBg ?? '',
+    t: bdr?.top ? formatBorderCss(bdr.top) : '',
+    r: bdr?.right ? formatBorderCss(bdr.right) : '',
+    b: bdr?.bottom ? formatBorderCss(bdr.bottom) : '',
+    l: bdr?.left ? formatBorderCss(bdr.left) : '',
+    il: pFmt.indLeftPx ?? 0,
+    ir: pFmt.indRightPx ?? 0,
+  });
+
+  return { signature: sig, styleParts, hasDarkBg };
+}
+
+function buildParaStyleParts(
+  pFmt: ParagraphFormat,
+  ctx: RenderContext,
+  opts: {
+    includeBoxStyles: boolean;
+    hasDarkBg?: boolean;
+    explicitFontSizePt?: number;
+    explicitFontFamily?: string;
+    includeLineHeight: boolean;
+  }
+): { styleParts: string[]; hasBottomRule: boolean } {
+  const styles: string[] = [];
+  let hasBottomRule = false;
+
+  if (opts.includeBoxStyles) {
+    if (pFmt.shdBg) styles.push(`background-color:${pFmt.shdBg}`);
+    if (opts.hasDarkBg) styles.push('color:#ffffff');
+    const bdr = pFmt.pBdr;
+    const sides: Array<['top' | 'right' | 'bottom' | 'left', ParagraphBorders['top']]> = [
+      ['top', bdr?.top],
+      ['right', bdr?.right],
+      ['bottom', bdr?.bottom],
+      ['left', bdr?.left],
+    ];
+    for (const [side, spec] of sides) {
+      if (spec && hasVisibleBorder(spec)) {
+        styles.push(`border-${side}:${formatBorderCss(spec)}`);
+        if (side === 'bottom') {
+          hasBottomRule = true;
+          if (spec.spacePt !== undefined && spec.spacePt > 0) {
+            styles.push(`padding-bottom:${formatCssNum(clampNum(spec.spacePt * 1.33, 1, 40), 1)}px`);
+          }
+        } else if (spec.spacePt !== undefined && spec.spacePt > 0) {
+          styles.push(`padding-${side}:${formatCssNum(clampNum(spec.spacePt * 1.33, 1, 40), 1)}px`);
+        }
+      }
+    }
+    if (pFmt.indLeftPx !== undefined && pFmt.indLeftPx > 0) {
+      styles.push(`--hv-ind-l:${formatCssNum(pFmt.indLeftPx, 1)}px`);
+    }
+    if (pFmt.indRightPx !== undefined && pFmt.indRightPx > 0) {
+      styles.push(`--hv-ind-r:${formatCssNum(pFmt.indRightPx, 1)}px`);
+    }
+  }
+
+  if (pFmt.indFirstLinePx !== undefined && pFmt.indFirstLinePx !== 0) {
+    styles.push(`--hv-ind-fl:${formatCssNum(pFmt.indFirstLinePx, 1)}px`);
+  }
+  if (pFmt.spacingBeforePx !== undefined) {
+    styles.push(`--hv-sp-b:${formatCssNum(pFmt.spacingBeforePx, 1)}px`);
+  }
+  if (pFmt.spacingAfterPx !== undefined) {
+    styles.push(`--hv-sp-a:${formatCssNum(pFmt.spacingAfterPx, 1)}px`);
+  }
+  if (opts.includeLineHeight) {
+    const ratio = computeLineHeightRatio(pFmt, opts.explicitFontSizePt ?? ctx.defaultFontSizePt);
+    if (ratio !== undefined) {
+      styles.push(`--hv-lh:${formatCssNum(ratio, 2)}`);
+    }
+  }
+  if (opts.explicitFontSizePt !== undefined) {
+    styles.push(`--hv-fs-pt:${formatCssNum(opts.explicitFontSizePt, 1)}`);
+  }
+  if (opts.explicitFontFamily && opts.explicitFontFamily !== ctx.defaultFontFamily) {
+    styles.push(`font-family:'${opts.explicitFontFamily}',sans-serif`);
+  }
+
+  return { styleParts: styles, hasBottomRule };
+}
+
+interface PendingCalloutGroup {
+  box: ParaBoxDescriptor;
+  items: Array<{ tag: string; classes: string[]; styleParts: string[]; html: string }>;
+}
+
+async function renderBlockContainer(
+  ctx: RenderContext,
+  container: XmlNode,
+  extraRunFmt?: RunFormat
+): Promise<string> {
   const blocks: string[] = [];
   const listStack: Array<{ tag: 'ol' | 'ul'; level: number; numId: string }> = [];
+  let pendingCallout: PendingCalloutGroup | null = null;
 
   const closeListsDownTo = (targetDepth: number): void => {
     while (listStack.length > targetDepth) {
@@ -1945,27 +1096,67 @@ async function renderBlockContainer(ctx: RenderContext, container: XmlNode): Pro
     }
   };
 
-  const processChild = async (ch: XmlNode): Promise<void> => {
-    if (ch.local === 'sdt') {
-      const sdtContent = findChild(ch, 'sdtContent');
-      if (sdtContent) {
-        for (const sub of sdtContent.children) {
-          if (isXmlNode(sub)) await processChild(sub);
-        }
-      }
+  const flushCallout = (): void => {
+    if (!pendingCallout) return;
+    const grp = pendingCallout;
+    pendingCallout = null;
+    if (grp.items.length === 1) {
+      const it = grp.items[0];
+      const cls = ['hv-para-box', ...it.classes];
+      const mergedStyles = [...grp.box.styleParts, ...it.styleParts];
+      const clsAttr = ` class="${cls.join(' ')}"`;
+      const styleAttr = mergedStyles.length > 0 ? ` style="${mergedStyles.join(';')}"` : '';
+      blocks.push(`<${it.tag}${clsAttr}${styleAttr}>${it.html}</${it.tag}>`);
       return;
     }
+    const inner = grp.items
+      .map((it) => {
+        const clsAttr = it.classes.length > 0 ? ` class="${it.classes.join(' ')}"` : '';
+        const styleAttr = it.styleParts.length > 0 ? ` style="${it.styleParts.join(';')}"` : '';
+        return `<${it.tag}${clsAttr}${styleAttr}>${it.html}</${it.tag}>`;
+      })
+      .join('\n');
+    const divStyle = grp.box.styleParts.length > 0 ? ` style="${grp.box.styleParts.join(';')}"` : '';
+    blocks.push(`<div class="hv-para-box"${divStyle}>\n${inner}\n</div>`);
+  };
 
+  // Flatten top-level SDTs while knowing whether more content follows (for mid-document sectPr page breaks).
+  const flattenedChildren: XmlNode[] = [];
+  const collectChildren = (node: XmlNode): void => {
+    for (const ch of node.children) {
+      if (!isXmlNode(ch)) continue;
+      if (ch.local === 'sdt') {
+        const sdtContent = findChild(ch, 'sdtContent');
+        if (sdtContent) collectChildren(sdtContent);
+      } else if (ch.local !== 'sectPr') {
+        flattenedChildren.push(ch);
+      }
+    }
+  };
+  collectChildren(container);
+
+  const processNode = async (ch: XmlNode, idx: number): Promise<void> => {
     if (ch.local === 'tbl') {
+      flushCallout();
       closeListsDownTo(0);
-      const tblHtml = await renderTableNode(ctx, ch);
+      const tblHtml = await renderTableNode(
+        {
+          styles: ctx.styles,
+          defaultTableStyleId: ctx.defaultTableStyleId,
+          theme: ctx.theme,
+          renderBlockContainer: (cellNode, cellRunFmt) =>
+            renderBlockContainer(ctx, cellNode, cellRunFmt),
+        },
+        ch
+      );
       if (tblHtml) blocks.push(tblHtml);
       return;
     }
 
     if (ch.local === 'oMathPara') {
+      flushCallout();
       closeListsDownTo(0);
-      const mathHtml = renderOmmlNode(ch, true);
+      const mathHtml = renderOmmlNode(ch, true, ctx.theme);
       if (mathHtml) blocks.push(mathHtml);
       return;
     }
@@ -1973,54 +1164,66 @@ async function renderBlockContainer(ctx: RenderContext, container: XmlNode): Pro
     if (ch.local !== 'p') return;
 
     const pPr = findChild(ch, 'pPr');
-    const styleId = getAttr(findChild(pPr, 'pStyle'), 'val');
-    const styleChain = resolveStyleChain(styleId, ctx.styles);
-    const semantic = resolveBlockKind(styleId, pPr, ctx.styles);
+    const rawStyleId = getAttr(findChild(pPr, 'pStyle'), 'val');
+    const effectiveStyleId = rawStyleId ?? ctx.defaultParagraphStyleId;
+    const styleChain = resolveStyleChain(effectiveStyleId, ctx.styles);
+    const directPFmt = parseParagraphPropsNode(pPr, ctx.theme);
+    const semantic = resolveBlockKind(rawStyleId, styleChain, directPFmt.outlineLvl);
+    const tocStyled = isTocStyle(rawStyleId, styleChain);
 
-    // Inherit run formatting from paragraph style chain (oldest ancestor first)
-    let inheritedRunFmt: RunFormat = {};
+    // Inherit paragraph formatting: docDefaults.pPr -> styleChain (base -> derived) -> direct pPr
+    let pFmt: ParagraphFormat = { ...ctx.defaults.pPr };
+    let hasExplicitLineHeight = false;
     for (let i = styleChain.length - 1; i >= 0; i--) {
-      if (styleChain[i].rPr) {
-        inheritedRunFmt = mergeRunFormat(inheritedRunFmt, styleChain[i].rPr!);
+      const sp = styleChain[i].pPr;
+      if (sp) {
+        pFmt = mergeParagraphFormat(pFmt, sp);
+        if (sp.lineVal !== undefined) hasExplicitLineHeight = true;
       }
     }
-    const pRPr = findChild(pPr, 'rPr');
-    if (pRPr) {
-      inheritedRunFmt = mergeRunFormat(inheritedRunFmt, parseRunPropsNode(pRPr));
+    pFmt = mergeParagraphFormat(pFmt, directPFmt);
+    if (directPFmt.lineVal !== undefined) hasExplicitLineHeight = true;
+
+    // Inherit run formatting: docDefaults -> styleChain -> extraRunFmt (table style).
+    // Per ECMA-376 §17.3.1.29, <w:pPr><w:rPr> styles only the paragraph mark (¶), NOT sibling <w:r> runs.
+    let inheritedRunFmt: RunFormat = { ...ctx.defaults.rPr };
+    let explicitParaFontSizePt: number | undefined;
+    let explicitParaFontFamily: string | undefined;
+    for (let i = styleChain.length - 1; i >= 0; i--) {
+      const sr = styleChain[i].rPr;
+      if (sr) {
+        inheritedRunFmt = mergeRunFormat(inheritedRunFmt, sr);
+        if (sr.fontSizePt !== undefined) explicitParaFontSizePt = sr.fontSizePt;
+        if (sr.fontFamily !== undefined) explicitParaFontFamily = sr.fontFamily;
+      }
+    }
+    if (extraRunFmt) {
+      inheritedRunFmt = mergeRunFormat(inheritedRunFmt, extraRunFmt);
+      if (extraRunFmt.fontSizePt !== undefined) explicitParaFontSizePt = extraRunFmt.fontSizePt;
     }
 
-    // Alignment
-    let jc = getAttr(findChild(pPr, 'jc'), 'val')?.toLowerCase();
-    if (!jc) {
-      for (const def of styleChain) {
-        if (def.jc) {
-          jc = def.jc;
-          break;
-        }
-      }
-    }
-    const alignClass = getAlignmentClass(jc);
+    // Only emit --hv-fs-pt on block if explicitly specified and distinct from doc default
+    const blockFsPt =
+      explicitParaFontSizePt !== undefined &&
+      (ctx.defaultFontSizePt === undefined ||
+        Math.abs(explicitParaFontSizePt - ctx.defaultFontSizePt) >= 0.5)
+        ? explicitParaFontSizePt
+        : undefined;
+
+    const paraBaseFmt = {
+      fontSizePt: inheritedRunFmt.fontSizePt ?? ctx.defaultFontSizePt ?? 11,
+      fontFamily: inheritedRunFmt.fontFamily ?? ctx.defaultFontFamily,
+    };
+
+    const alignClass = getAlignmentClass(pFmt.jc);
 
     // Check list info (headings are never rendered as <li>)
     let listInfo: { numId: string; ordered: boolean; level: number; listStyleType?: string } | null =
       null;
     if (semantic.kind === 'paragraph') {
-      const directNumPr = findChild(pPr, 'numPr');
-      let numId = getAttr(findChild(directNumPr, 'numId'), 'val');
-      let ilvlRaw = getAttr(findChild(directNumPr, 'ilvl'), 'val');
-      if (numId === undefined) {
-        for (const def of styleChain) {
-          if (def.numId !== undefined) {
-            numId = def.numId;
-            if (ilvlRaw === undefined && def.ilvl !== undefined) {
-              ilvlRaw = String(def.ilvl);
-            }
-            break;
-          }
-        }
-      }
+      const numId = pFmt.numId;
       if (numId && numId !== '0') {
-        const level = Math.max(0, Math.min(4, Number.parseInt(ilvlRaw ?? '0', 10) || 0));
+        const level = Math.max(0, Math.min(4, pFmt.ilvl ?? 0));
         const numDef = ctx.numbering.get(numId)?.get(level) ?? ctx.numbering.get(numId)?.get(0);
         listInfo = {
           numId,
@@ -2031,20 +1234,61 @@ async function renderBlockContainer(ctx: RenderContext, container: XmlNode): Pro
       }
     }
 
-    const rendered = await renderInlineChildren(ctx, ch, inheritedRunFmt);
-    const hasInline = rendered.html.trim().length > 0;
+    const rendered = await renderInlineChildren(ctx, ch, inheritedRunFmt, paraBaseFmt);
+    const formattedHtml = formatTabStopsHtml(rendered.html, pFmt.tabs, tocStyled);
+    const hasInline = formattedHtml.trim().length > 0;
+    const hasLeading = rendered.leadingBlocks.length > 0;
     const hasTrailing = rendered.trailingBlocks.length > 0;
+    const hasMidSectPr = Boolean(findChild(pPr, 'sectPr') && idx < flattenedChildren.length - 1);
+
+    // Page break before this paragraph
+    if (pFmt.pageBreakBefore === true) {
+      flushCallout();
+      closeListsDownTo(0);
+      blocks.push('<div class="hv-page-break" data-kind="explicit"></div>');
+    }
+
+    if (hasLeading) {
+      flushCallout();
+      closeListsDownTo(0);
+      blocks.push(...rendered.leadingBlocks);
+    }
 
     if (!hasInline && !hasTrailing) {
-      // Empty paragraph breaks an open list only if followed by non-list content; skip empty clutter
+      const emptyBox = semantic.kind === 'paragraph' ? buildParaBoxDescriptor(pFmt) : null;
+      if (emptyBox && pendingCallout && pendingCallout.box.signature === emptyBox.signature) {
+        if (hasMidSectPr) {
+          flushCallout();
+          closeListsDownTo(0);
+          blocks.push('<div class="hv-page-break" data-kind="section"></div>');
+        }
+        return;
+      }
+      if (pendingCallout) {
+        flushCallout();
+      }
+      if (pFmt.pBdr?.bottom && hasVisibleBorder(pFmt.pBdr.bottom)) {
+        closeListsDownTo(0);
+        const { styleParts } = buildParaStyleParts(pFmt, ctx, {
+          includeBoxStyles: true,
+          includeLineHeight: false,
+        });
+        blocks.push(
+          `<div class="hv-has-bdr-b"${styleParts.length > 0 ? ` style="${styleParts.join(';')}"` : ''}></div>`
+        );
+      }
+      if (hasMidSectPr) {
+        closeListsDownTo(0);
+        blocks.push('<div class="hv-page-break" data-kind="section"></div>');
+      }
       return;
     }
 
     if (listInfo && hasInline) {
+      flushCallout();
       const desiredTag: 'ol' | 'ul' = listInfo.ordered ? 'ol' : 'ul';
       const targetDepth = listInfo.level + 1;
 
-      // Distinct numId means a separate list instance (e.g. restarting numbering)
       if (listStack.length > 0 && listStack[0].numId !== listInfo.numId) {
         closeListsDownTo(0);
       }
@@ -2083,10 +1327,14 @@ async function renderBlockContainer(ctx: RenderContext, container: XmlNode): Pro
       }
 
       const liClass = alignClass ? ` class="${alignClass}"` : '';
-      blocks.push(`<li${liClass}>${rendered.html}</li>`);
+      blocks.push(`<li${liClass}>${formattedHtml}</li>`);
       if (hasTrailing) {
         closeListsDownTo(0);
         blocks.push(...rendered.trailingBlocks);
+      }
+      if (hasMidSectPr) {
+        closeListsDownTo(0);
+        blocks.push('<div class="hv-page-break" data-kind="section"></div>');
       }
       return;
     }
@@ -2094,53 +1342,234 @@ async function renderBlockContainer(ctx: RenderContext, container: XmlNode): Pro
     closeListsDownTo(0);
 
     if (hasInline) {
+      const boxDesc = semantic.kind === 'paragraph' ? buildParaBoxDescriptor(pFmt) : null;
       const classes: string[] = [];
       if (alignClass) classes.push(alignClass);
 
-      if (semantic.kind === 'heading') {
-        if (semantic.className) classes.unshift(semantic.className);
-        const clsAttr = classes.length > 0 ? ` class="${classes.join(' ')}"` : '';
-        blocks.push(`<h${semantic.level}${clsAttr}>${rendered.html}</h${semantic.level}>`);
-      } else if (semantic.kind === 'subtitle') {
-        classes.unshift('hv-doc-subtitle');
-        blocks.push(`<p class="${classes.join(' ')}">${rendered.html}</p>`);
-      } else if (semantic.kind === 'quote') {
-        if (semantic.intense) classes.unshift('hv-quote-intense');
-        const clsAttr = classes.length > 0 ? ` class="${classes.join(' ')}"` : '';
-        blocks.push(`<blockquote${clsAttr}>${rendered.html}</blockquote>`);
-      } else if (semantic.kind === 'code') {
-        classes.unshift('hv-code-block');
-        blocks.push(`<pre class="${classes.join(' ')}"><code>${rendered.html}</code></pre>`);
+      if (boxDesc) {
+        const { styleParts } = buildParaStyleParts(pFmt, ctx, {
+          includeBoxStyles: false,
+          explicitFontSizePt: blockFsPt,
+          explicitFontFamily: explicitParaFontFamily,
+          includeLineHeight: hasExplicitLineHeight,
+        });
+        const item = { tag: 'p', classes, styleParts, html: formattedHtml };
+        if (pendingCallout && pendingCallout.box.signature === boxDesc.signature) {
+          pendingCallout.items.push(item);
+        } else {
+          flushCallout();
+          pendingCallout = { box: boxDesc, items: [item] };
+        }
       } else {
-        const clsAttr = classes.length > 0 ? ` class="${classes.join(' ')}"` : '';
-        blocks.push(`<p${clsAttr}>${rendered.html}</p>`);
+        flushCallout();
+        const { styleParts, hasBottomRule } = buildParaStyleParts(pFmt, ctx, {
+          includeBoxStyles: true,
+          hasDarkBg: Boolean(pFmt.shdBg && hexRelativeLuminance(pFmt.shdBg) < 0.28),
+          explicitFontSizePt: blockFsPt,
+          explicitFontFamily: explicitParaFontFamily,
+          includeLineHeight: hasExplicitLineHeight,
+        });
+        if (hasBottomRule) classes.push('hv-has-bdr-b');
+        const styleAttr = styleParts.length > 0 ? ` style="${styleParts.join(';')}"` : '';
+
+        if (semantic.kind === 'heading') {
+          if (semantic.className) classes.unshift(semantic.className);
+          const clsAttr = classes.length > 0 ? ` class="${classes.join(' ')}"` : '';
+          blocks.push(`<h${semantic.level}${clsAttr}${styleAttr}>${formattedHtml}</h${semantic.level}>`);
+        } else if (semantic.kind === 'subtitle') {
+          classes.unshift('hv-doc-subtitle');
+          blocks.push(`<p class="${classes.join(' ')}"${styleAttr}>${formattedHtml}</p>`);
+        } else if (semantic.kind === 'quote') {
+          if (semantic.intense) classes.unshift('hv-quote-intense');
+          const clsAttr = classes.length > 0 ? ` class="${classes.join(' ')}"` : '';
+          blocks.push(`<blockquote${clsAttr}${styleAttr}>${formattedHtml}</blockquote>`);
+        } else if (semantic.kind === 'code') {
+          classes.unshift('hv-code-block');
+          blocks.push(`<pre class="${classes.join(' ')}"${styleAttr}><code>${formattedHtml}</code></pre>`);
+        } else {
+          const clsAttr = classes.length > 0 ? ` class="${classes.join(' ')}"` : '';
+          blocks.push(`<p${clsAttr}${styleAttr}>${formattedHtml}</p>`);
+        }
       }
     }
 
     if (hasTrailing) {
+      flushCallout();
       blocks.push(...rendered.trailingBlocks);
+    }
+    if (hasMidSectPr) {
+      flushCallout();
+      blocks.push('<div class="hv-page-break" data-kind="section"></div>');
     }
   };
 
-  for (const ch of container.children) {
-    if (isXmlNode(ch)) {
-      await processChild(ch);
+  for (let i = 0; i < flattenedChildren.length; i++) {
+    await processNode(flattenedChildren[i], i);
+  }
+
+  flushCallout();
+  closeListsDownTo(0);
+  return blocks.join('\n');
+}
+
+// ============================================================================
+// Page Setup (<w:sectPr>) & Running Headers / Footers
+// ============================================================================
+
+function parseDxaAttrPx(node: XmlNode | undefined, attr: string, min: number, max: number): number | undefined {
+  const raw = getAttr(node, attr);
+  if (raw === undefined) return undefined;
+  const val = Number.parseFloat(raw);
+  if (!Number.isFinite(val)) return undefined;
+  return clampNum(Math.round(dxaToPx(val)), min, max);
+}
+
+function collectSectionProps(body: XmlNode): XmlNode[] {
+  const sects: XmlNode[] = [];
+  for (const ch of body.children) {
+    if (!isXmlNode(ch)) continue;
+    if (ch.local === 'p') {
+      const sp = findChild(findChild(ch, 'pPr'), 'sectPr');
+      if (sp) sects.push(sp);
+    } else if (ch.local === 'sectPr') {
+      sects.push(ch);
+    }
+  }
+  return sects;
+}
+
+function extractPageSetup(sectPr: XmlNode | undefined): DocPageSetup | undefined {
+  if (!sectPr) return undefined;
+  const pgSz = findChild(sectPr, 'pgSz');
+  const pgMar = findChild(sectPr, 'pgMar');
+  if (!pgSz && !pgMar) return undefined;
+
+  const widthPx = parseDxaAttrPx(pgSz, 'w', 200, 3000) ?? 794; // A4 default at 96dpi
+  const heightPx = parseDxaAttrPx(pgSz, 'h', 200, 3000) ?? 1123;
+  const margins: DocPageMarginsPx = {
+    top: parseDxaAttrPx(pgMar, 'top', 0, 400) ?? 96,
+    right: parseDxaAttrPx(pgMar, 'right', 0, 400) ?? 96,
+    bottom: parseDxaAttrPx(pgMar, 'bottom', 0, 400) ?? 96,
+    left: parseDxaAttrPx(pgMar, 'left', 0, 400) ?? 96,
+  };
+  const headerMar = parseDxaAttrPx(pgMar, 'header', 0, 300);
+  const footerMar = parseDxaAttrPx(pgMar, 'footer', 0, 300);
+  if (headerMar !== undefined) margins.header = headerMar;
+  if (footerMar !== undefined) margins.footer = footerMar;
+
+  const titlePgNode = findChild(sectPr, 'titlePg');
+  const differentFirstPage = titlePgNode ? parseXmlToggle(titlePgNode) === true : undefined;
+
+  return {
+    widthPx,
+    heightPx,
+    margins,
+    ...(differentFirstPage !== undefined ? { differentFirstPage } : {}),
+  };
+}
+
+async function renderHeaderFooterPart(
+  parentCtx: RenderContext,
+  rId: string | undefined
+): Promise<string | undefined> {
+  if (!rId) return undefined;
+  const rel = parentCtx.rels.get(rId);
+  if (!rel || rel.external) return undefined;
+
+  const partPath = resolveWordRelativePath(parentCtx.baseDir, rel.target);
+  const partXml = await readZipEntryUtf8(
+    parentCtx.bytes,
+    parentCtx.zipIndex,
+    partPath,
+    MAX_ZIP_STYLES_XML_BYTES
+  );
+  if (!partXml) return undefined;
+  const partRoot = parseXml(partXml);
+  if (!partRoot) return undefined;
+
+  const partRelsXml = await readZipEntryUtf8(
+    parentCtx.bytes,
+    parentCtx.zipIndex,
+    relsPathForPart(partPath),
+    MAX_ZIP_META_XML_BYTES
+  );
+  const partCtx: RenderContext = {
+    ...parentCtx,
+    baseDir: dirNameOfPath(partPath),
+    rels: partRelsXml ? parseRelsXml(partRelsXml) : new Map(),
+  };
+
+  const rendered = (await renderBlockContainer(partCtx, partRoot)).trim();
+  return rendered || undefined;
+}
+
+async function extractHeadersAndFooters(
+  ctx: RenderContext,
+  sects: XmlNode[]
+): Promise<DocHeaderFooter | undefined> {
+  if (sects.length === 0) return undefined;
+
+  let defaultHeaderId: string | undefined;
+  let firstHeaderId: string | undefined;
+  let defaultFooterId: string | undefined;
+  let firstFooterId: string | undefined;
+
+  // Walk in document order so later sections override earlier ones (matching OOXML inheritance).
+  for (const sp of sects) {
+    for (const hr of findChildren(sp, 'headerReference')) {
+      const type = (getAttr(hr, 'type') ?? 'default').trim().toLowerCase();
+      const id = getAttr(hr, 'id');
+      if (!id) continue;
+      if (type === 'first') firstHeaderId = id;
+      else if (type === 'default') defaultHeaderId = id;
+    }
+    for (const fr of findChildren(sp, 'footerReference')) {
+      const type = (getAttr(fr, 'type') ?? 'default').trim().toLowerCase();
+      const id = getAttr(fr, 'id');
+      if (!id) continue;
+      if (type === 'first') firstFooterId = id;
+      else if (type === 'default') defaultFooterId = id;
     }
   }
 
-  closeListsDownTo(0);
-  return blocks.join('\n');
+  const [defaultHeaderHtml, firstHeaderHtml, defaultFooterHtml, firstFooterHtml] =
+    await Promise.all([
+      renderHeaderFooterPart(ctx, defaultHeaderId),
+      renderHeaderFooterPart(ctx, firstHeaderId),
+      renderHeaderFooterPart(ctx, defaultFooterId),
+      renderHeaderFooterPart(ctx, firstFooterId),
+    ]);
+
+  if (!defaultHeaderHtml && !firstHeaderHtml && !defaultFooterHtml && !firstFooterHtml) {
+    return undefined;
+  }
+
+  return {
+    ...(defaultHeaderHtml ? { defaultHeaderHtml } : {}),
+    ...(firstHeaderHtml ? { firstHeaderHtml } : {}),
+    ...(defaultFooterHtml ? { defaultFooterHtml } : {}),
+    ...(firstFooterHtml ? { firstFooterHtml } : {}),
+  };
+}
+
+// ============================================================================
+// Main OOXML Pipeline Entry Point
+// ============================================================================
+
+interface RenderedOoxmlOutput {
+  bodyHtml: string;
+  options: DualModeDocOptions;
 }
 
 async function renderOoxmlDocument(
   bytes: Uint8Array,
   zipIndex: ZipEntryIndex,
   docXml: string
-): Promise<string> {
+): Promise<RenderedOoxmlOutput> {
   const root = parseXml(docXml);
-  if (!root) return '';
+  if (!root) return { bodyHtml: '', options: {} };
   const body = findChild(root, 'body') ?? findDescendant(root, 'body');
-  if (!body) return '';
+  if (!body) return { bodyHtml: '', options: {} };
 
   const [relsXml, stylesXml, numberingXml] = await Promise.all([
     readZipEntryUtf8(bytes, zipIndex, 'word/_rels/document.xml.rels', MAX_ZIP_META_XML_BYTES),
@@ -2148,37 +1577,63 @@ async function renderOoxmlDocument(
     readZipEntryUtf8(bytes, zipIndex, 'word/numbering.xml', MAX_ZIP_STYLES_XML_BYTES),
   ]);
 
+  const rels = parseRelsXml(relsXml);
+  let themePartPath = 'word/theme/theme1.xml';
+  for (const rel of rels.values()) {
+    if (!rel.external && /\/relationships\/theme$/i.test(rel.type)) {
+      themePartPath = resolveWordRelativePath('word', rel.target);
+      break;
+    }
+  }
+  const themeXml = await readZipEntryUtf8(bytes, zipIndex, themePartPath, MAX_ZIP_META_XML_BYTES);
+
+  const theme = parseThemeXml(themeXml);
+  const stylesBundle = parseStylesXml(stylesXml, theme);
+
+  const defaultFontSizePt = stylesBundle.defaults.rPr.fontSizePt;
+  const defaultFontFamily = stylesBundle.defaults.rPr.fontFamily;
+  const defaultLineHeight = computeLineHeightRatio(stylesBundle.defaults.pPr, defaultFontSizePt);
+
   const ctx: RenderContext = {
     bytes,
     zipIndex,
-    rels: parseRelsXml(relsXml),
-    styles: parseStylesXml(stylesXml),
+    baseDir: 'word',
+    rels,
+    theme,
+    styles: stylesBundle.styles,
+    defaults: stylesBundle.defaults,
+    defaultParagraphStyleId: stylesBundle.defaultParagraphStyleId,
+    defaultTableStyleId: stylesBundle.defaultTableStyleId,
+    defaultFontFamily,
+    defaultFontSizePt,
+    defaultLineHeight,
     numbering: parseNumberingXml(numberingXml),
     imageCache: new Map(),
-    totalImageBytes: 0,
-    imageCount: 0,
+    imageBudget: { count: 0, totalBytes: 0 },
   };
 
-  return (await renderBlockContainer(ctx, body)).trim();
-}
+  const sects = collectSectionProps(body);
+  const finalSect = sects[sects.length - 1];
+  const pageSetup = extractPageSetup(finalSect);
 
-function needsEnhancedOoxmlRenderer(docXml: string, hasStylesXml: boolean): boolean {
-  if (/<(?:m:)?oMath(?:Para)?\b/i.test(docXml)) return true;
-  if (/<w:gridSpan\b/i.test(docXml)) return true;
-  if (/<w:vMerge\b/i.test(docXml)) return true;
-  if (/<w:shd\b[^>]*\bw:fill=["'](?!auto["']|ffffff["']|000000["'])/i.test(docXml)) return true;
-  if (/<w:txbxContent\b/i.test(docXml) || /<v:textbox\b/i.test(docXml)) return true;
-  if (/<w:jc\b[^>]*\bw:val=["'](?:center|right|both|distribute)["']/i.test(docXml)) return true;
-  if (/<w:color\b[^>]*\bw:val=["'](?!auto["']|000000["'])/i.test(docXml)) return true;
-  if (/<w:highlight\b/i.test(docXml)) return true;
-  if (/<w:outlineLvl\b/i.test(docXml)) return true;
-  if (/<w:sdt\b/i.test(docXml)) return true;
-  if (!hasStylesXml && /<w:pStyle\b/i.test(docXml)) return true;
-  return false;
+  const [bodyHtml, headerFooter] = await Promise.all([
+    renderBlockContainer(ctx, body).then((s) => s.trim()),
+    extractHeadersAndFooters(ctx, sects),
+  ]);
+
+  const options: DualModeDocOptions = {
+    ...(pageSetup ? { pageSetup } : {}),
+    ...(headerFooter ? { headerFooter } : {}),
+    ...(defaultFontFamily ? { defaultFontFamily } : {}),
+    ...(defaultFontSizePt !== undefined ? { defaultFontSizePt } : {}),
+    ...(defaultLineHeight !== undefined ? { defaultLineHeight } : {}),
+  };
+
+  return { bodyHtml, options };
 }
 
 // ============================================================================
-// Metadata, Fallback & Helpers
+// Metadata, Fallback & Mammoth Helpers
 // ============================================================================
 
 function extractParagraphsFromWordXml(xml: string): string[] {
@@ -2258,12 +1713,12 @@ async function parseDocxFallbackFromZip(
     '<div class="hv-doc-note">该 DOCX 使用了兼容模式提取正文；原文件已完整保存，如需完整排版与图表可点击下方「其他应用」查看。</div>';
 
   if (xml && zipIndex) {
-    const richBody = await renderOoxmlDocument(bytes, zipIndex, xml).catch(() => '');
-    if (richBody) {
-      const plainText = stripTagsToText(richBody);
-      const heading = extractFirstHeading(richBody);
+    const rich = await renderOoxmlDocument(bytes, zipIndex, xml).catch(() => null);
+    if (rich?.bodyHtml) {
+      const plainText = stripTagsToText(rich.bodyHtml);
+      const heading = extractFirstHeading(rich.bodyHtml);
       return {
-        html: wrapDocumentBodyHtml(resolvedTitle, `${note}\n${richBody}`, 'DOCX'),
+        html: wrapDocumentBodyHtml(resolvedTitle, `${note}\n${rich.bodyHtml}`, 'DOCX', rich.options),
         title: heading || plainText.slice(0, 120) || undefined,
         excerpt: plainText.slice(0, 220),
         searchText: plainText.slice(0, 100_000),
@@ -2359,31 +1814,32 @@ function buildMammothConvertOptions(mammoth: MammothBrowserApi): MammothConvertO
     let count = 0;
     options.convertImage = mammoth.images.imgElement(
       async (image: MammothImage): Promise<Record<string, string>> => {
-      const safeMime = normalizeSafeImageMime(image.contentType);
-      if (!safeMime || count >= MAX_EMBEDDED_IMAGES_COUNT) {
-        return { src: '', 'data-hv-skipped': '1' };
+        const safeMime = normalizeSafeImageMime(image.contentType);
+        if (!safeMime || count >= MAX_EMBEDDED_IMAGES_COUNT) {
+          return { src: '', 'data-hv-skipped': '1' };
+        }
+        let base64 = '';
+        if (typeof image.readAsBase64String === 'function') {
+          base64 = await image.readAsBase64String();
+        } else if (typeof image.read === 'function') {
+          const res = await image.read('base64');
+          base64 = typeof res === 'string' ? res : bytesToBase64(res);
+        }
+        if (!base64) {
+          return { src: '', 'data-hv-skipped': '1' };
+        }
+        const approxBytes = Math.ceil((base64.length * 3) / 4);
+        if (
+          approxBytes > MAX_EMBEDDED_IMAGE_BYTES ||
+          totalBytes + approxBytes > MAX_TOTAL_EMBEDDED_IMAGES_BYTES
+        ) {
+          return { src: '', 'data-hv-skipped': '1' };
+        }
+        totalBytes += approxBytes;
+        count += 1;
+        return { src: `data:${safeMime};base64,${base64}` };
       }
-      let base64 = '';
-      if (typeof image.readAsBase64String === 'function') {
-        base64 = await image.readAsBase64String();
-      } else if (typeof image.read === 'function') {
-        const res = await image.read('base64');
-        base64 = typeof res === 'string' ? res : bytesToBase64(res);
-      }
-      if (!base64) {
-        return { src: '', 'data-hv-skipped': '1' };
-      }
-      const approxBytes = Math.ceil((base64.length * 3) / 4);
-      if (
-        approxBytes > MAX_EMBEDDED_IMAGE_BYTES ||
-        totalBytes + approxBytes > MAX_TOTAL_EMBEDDED_IMAGES_BYTES
-      ) {
-        return { src: '', 'data-hv-skipped': '1' };
-      }
-      totalBytes += approxBytes;
-      count += 1;
-      return { src: `data:${safeMime};base64,${base64}` };
-    });
+    );
   }
 
   return options;
@@ -2420,11 +1876,9 @@ function wrapTopLevelTables(html: string): string {
 }
 
 function postProcessMammothHtml(html: string): string {
-  // Remove skipped/disallowed images (e.g., untrusted SVG or oversized image)
   let out = html
     .replace(/<img\b[^>]*\bdata-hv-skipped=["']1["'][^>]*\/?>/gi, '')
     .replace(/<img\b[^>]*\bsrc=["']\s*["'][^>]*\/?>/gi, '');
-  // Strip any unsafe link protocols defensively
   out = out.replace(
     /(<a\b[^>]*\bhref=)(["'])([\s\S]*?)\2/gi,
     (full, prefix: string, quote: string, hrefVal: string) => {
@@ -2441,13 +1895,14 @@ function postProcessMammothHtml(html: string): string {
 function buildParsedResult(
   bodyHtml: string,
   titleFallback: string | undefined,
-  metadataText: string | undefined
+  metadataText: string | undefined,
+  options?: DualModeDocOptions
 ): ParsedOfficeDocument {
   const plainText = stripTagsToText(bodyHtml);
   const heading = extractFirstHeading(bodyHtml);
   const resolvedTitle = titleFallback?.trim() || heading || '未命名 Word 文档';
   return {
-    html: wrapDocumentBodyHtml(resolvedTitle, bodyHtml, 'DOCX'),
+    html: wrapDocumentBodyHtml(resolvedTitle, bodyHtml, 'DOCX', options),
     title: heading,
     excerpt: plainText.slice(0, 220),
     searchText: plainText.slice(0, 100_000),
@@ -2456,9 +1911,10 @@ function buildParsedResult(
 }
 
 /**
- * Converts a DOCX binary buffer offline into clean, high-fidelity mobile-friendly HTML + search text.
- * Uses a hybrid mammoth + enhanced OOXML/OMML pipeline so Chinese headings, OMML math equations,
- * merged/shaded tables, textboxes, colors, alignments, and embedded images render accurately offline.
+ * Converts a DOCX binary buffer offline into high-fidelity dual-mode (Native A4 / Mobile reflow) HTML + search text.
+ * Routes all valid ZIP DOCX files with word/document.xml through the enhanced OOXML/OMML renderer FIRST
+ * (theme colors, full style inheritance, pBdr/shd callouts, TOC tabs, explicit table grids/borders,
+ * sectPr page setup, headers/footers, complex fields, and image dimensions), retaining mammoth as fallback.
  */
 export async function parseDocxBytes(
   bytes: Uint8Array,
@@ -2472,20 +1928,19 @@ export async function parseDocxBytes(
 
   const [docXml, metadataText] = await Promise.all([docXmlPromise, metadataPromise]);
 
-  // 1) Route rich OOXML documents (OMML math, merged/shaded tables, textboxes, alignments,
-  //    colors/highlights, SDTs, outline levels, or styles-less headings) through our high-fidelity OOXML renderer.
-  if (zipIndex && docXml && needsEnhancedOoxmlRenderer(docXml, zipIndex.has('word/styles.xml'))) {
+  // 1) Primary path: high-fidelity OOXML renderer for ALL valid DOCX archives containing word/document.xml.
+  if (zipIndex && docXml) {
     try {
-      const richBody = await renderOoxmlDocument(bytes, zipIndex, docXml);
-      if (richBody) {
-        return buildParsedResult(richBody, titleFallback, metadataText);
+      const { bodyHtml, options } = await renderOoxmlDocument(bytes, zipIndex, docXml);
+      if (bodyHtml) {
+        return buildParsedResult(bodyHtml, titleFallback, metadataText, options);
       }
     } catch {
       // Fall through to mammoth / fallback below
     }
   }
 
-  // 2) Standard mammoth pipeline with Chinese/WPS styleMap and safe image conversion.
+  // 2) Fallback: mammoth pipeline with Chinese/WPS styleMap and safe image conversion.
   try {
     const mammoth = await loadMammoth();
     const result = await mammoth.convertToHtml(
@@ -2493,18 +1948,6 @@ export async function parseDocxBytes(
       buildMammothConvertOptions(mammoth)
     );
     const bodyHtml = postProcessMammothHtml(result?.value ?? '');
-    if (bodyHtml) {
-      return buildParsedResult(bodyHtml, titleFallback, metadataText);
-    }
-
-    // Mammoth returned empty body despite having word/document.xml -> recover via OOXML renderer
-    if (zipIndex && docXml) {
-      const recovered = await renderOoxmlDocument(bytes, zipIndex, docXml).catch(() => '');
-      if (recovered) {
-        return buildParsedResult(recovered, titleFallback, metadataText);
-      }
-    }
-
     return buildParsedResult(bodyHtml, titleFallback, metadataText);
   } catch (err) {
     if (isZipBytes(bytes)) {

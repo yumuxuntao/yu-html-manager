@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { bytesToBase64, isRenderedDocHtmlCurrent, parseLegacyDocBytes } from '@/core/doc';
+import {
+  DOC_RENDERER_VERSION,
+  applyDocRenderModeToHtml,
+  bytesToBase64,
+  isRenderedDocHtmlCurrent,
+  parseLegacyDocBytes,
+} from '@/core/doc';
 
 const enc = new TextEncoder();
 
@@ -409,10 +415,10 @@ describe('parseLegacyDocBytes - OLE2 Word 97-2003 & Word 6/95', () => {
     const parsed = await parseLegacyDocBytes(ole2);
     // Heading + center alignment
     expect(parsed.html).toContain('<h1 style="text-align:center">年度总结</h1>');
-    // Bold, italic, underline, color, font-size
+    // Bold, italic, underline, color, proportional --hv-fs-pt
     expect(parsed.html).toContain('<strong>重点加粗</strong>');
     expect(parsed.html).toContain('color:#cc0000');
-    expect(parsed.html).toContain('font-size:16pt');
+    expect(parsed.html).toContain('--hv-fs-pt:16');
     expect(parsed.html).toContain('<em><u>红字</u></em>');
     // Hyperlink rendered as clickable <a> and field code stripped
     expect(parsed.html).toContain(
@@ -469,7 +475,8 @@ describe('parseLegacyDocBytes - OLE2 Word 97-2003 & Word 6/95', () => {
 
     const parsed = await parseLegacyDocBytes(ole2, '表格测试');
     // Must produce EXACTLY ONE <table> (not shattered into stray <p> + multiple broken tables!)
-    expect((parsed.html.match(/<table>/g) ?? []).length).toBe(1);
+    expect((parsed.html.match(/<table\b/g) ?? []).length).toBe(1);
+    expect(parsed.html).toContain('<table class="hv-doc-table">');
     expect((parsed.html.match(/<tr>/g) ?? []).length).toBe(2);
     // First-column multi-paragraph cell stayed together inside <td>
     expect(parsed.html).toContain('<td>首列第一段<br />首列第二段</td>');
@@ -598,10 +605,10 @@ describe('parseLegacyDocBytes - RTF disguised .doc', () => {
 
     const parsed = await parseLegacyDocBytes(enc.encode(rtfStr));
 
-    // Heading + center alignment + red color + font size
+    // Heading + center alignment + red color + proportional --hv-fs-pt
     expect(parsed.html).toContain('<h1 style="text-align:center">');
     expect(parsed.html).toContain('color:#dc2626');
-    expect(parsed.html).toContain('font-size:18pt');
+    expect(parsed.html).toContain('--hv-fs-pt:18');
     expect(parsed.html).toContain('<strong>标题测试</strong>');
 
     // Right alignment + italic + underline + strike + blue color
@@ -674,7 +681,7 @@ describe('parseLegacyDocBytes - WordprocessingML XML .doc', () => {
     const parsed = await parseLegacyDocBytes(enc.encode(xml));
     expect(parsed.title).toBe('项目方案');
     expect(parsed.html).toContain('<h1 style="text-align:center">项目方案</h1>');
-    expect(parsed.html).toContain('font-size:15pt');
+    expect(parsed.html).toContain('--hv-fs-pt:15');
     expect(parsed.html).toContain('color:#1d4ed8');
     expect(parsed.html).toContain('<strong><em><u><s>富文本段落</s></u></em></strong>');
     expect(parsed.html).toContain(`data:image/png;base64,${pngBase64}`);
@@ -909,7 +916,7 @@ describe('parseLegacyDocBytes - PAPX tables, CP1252, encryption & security', () 
     expect(parsedTrunc.html).toContain('hv-doc-paper');
   });
 
-  it('places hv-doc-ver="2" right after <head> so >2KB Word-HTML passes isRenderedDocHtmlCurrent and upgrades stale v1', async () => {
+  it('places current hv-doc-ver right after <head> so >2KB Word-HTML passes isRenderedDocHtmlCurrent and upgrades stale v1', async () => {
     const hugeStyle = '/* ' + 'word-mso-style-padding '.repeat(200) + ' */';
     expect(hugeStyle.length).toBeGreaterThan(4000);
     const wordHtml = `<!DOCTYPE html>
@@ -924,7 +931,7 @@ describe('parseLegacyDocBytes - PAPX tables, CP1252, encryption & security', () 
 
     const parsed = await parseLegacyDocBytes(enc.encode(wordHtml));
     expect(isRenderedDocHtmlCurrent(parsed.html)).toBe(true);
-    expect(parsed.html.slice(0, 512)).toContain('name="hv-doc-ver" content="2"');
+    expect(parsed.html.slice(0, 512)).toContain(`name="hv-doc-ver" content="${DOC_RENDERER_VERSION}"`);
     expect(parsed.html).not.toContain('content="1"');
     expect(parsed.searchText).toContain('正文正常');
   });
@@ -1056,5 +1063,423 @@ describe('parseLegacyDocBytes - PAPX tables, CP1252, encryption & security', () 
 
     const parsed = await parseLegacyDocBytes(tiny, '防OOM测试');
     expect(parsed.html).toContain('hv-doc-paper');
+  });
+});
+
+// ============================================================================
+// 6. Dual-Mode Visual Fidelity Across All 4 Legacy .doc Pipelines
+// ============================================================================
+
+describe('parseLegacyDocBytes - dual-mode borders, shading, page breaks, TOC tabs & Word-HTML toggle', () => {
+  it('parses binary Word 97-2003 SPRM borders, RGB/dark shading contrast, indents/spacing, page breaks, and TOC tab rows', async () => {
+    // Seg 0: Heading with sprmPBrcBottom (8-byte BRC navy #1b365d, 1.5pt=12 eighths, single=1)
+    // Seg 1: Shaded callout with sprmPShd (10-byte SHD dark navy #1e293b) + sprmPBrcLeft80 (blue ico=2, 3pt=24 eighths, single=1)
+    //        + indents (left=360tw -> 24px, right=180tw -> 12px, fl=240tw -> 16px) + spacing (before=180tw -> 12px, after=120tw -> 8px)
+    // Seg 2: TOC tab line "第一章 总则\t12\x0c" (explicit \x0c page break!)
+    // Seg 3: Paragraph with sprmPFPageBreakBefore=1
+    const seg0 = '项目总览\r';
+    const seg1 = '重要提示内容\r';
+    const seg2 = '第一章 总则\t12\x0c';
+    const seg3 = '新页正文\r';
+    const fullText = seg0 + seg1 + seg2 + seg3;
+
+    const textFc = 1024;
+    const wordDoc = new Uint8Array(3072);
+    const wv = new DataView(wordDoc.buffer);
+    for (let i = 0; i < fullText.length; i++) {
+      wv.setUint16(textFc + i * 2, fullText.charCodeAt(i), true);
+    }
+
+    const fcOf = (idx: number) => textFc + idx * 2;
+    const o1 = seg0.length;
+    const o2 = o1 + seg1.length;
+    const o3 = o2 + seg2.length;
+
+    const papxPage = buildPapxFkpPage([
+      {
+        fcStart: fcOf(0),
+        fcEnd: fcOf(o1),
+        istd: 1,
+        sprms: [
+          0x40, 0x26, 0x00, // sprmPOutLvl = 0 -> H1
+          // sprmPBrcBottom (0xc650): cb=8, cv=(0x1b,0x36,0x5d,0x00), dptLineWidth=12 (1.5pt=2px), brcType=1, space=4, res=0
+          0x50, 0xc6, 0x08, 0x1b, 0x36, 0x5d, 0x00, 12, 0x01, 0x04, 0x00,
+        ],
+      },
+      {
+        fcStart: fcOf(o1),
+        fcEnd: fcOf(o2),
+        istd: 0,
+        sprms: [
+          // sprmPDxaLeft (0x845e) = 360 twips (24px)
+          0x5e, 0x84, 360 & 0xff, (360 >>> 8) & 0xff,
+          // sprmPDxaRight (0x840e) = 180 twips (12px)
+          0x0e, 0x84, 180 & 0xff, (180 >>> 8) & 0xff,
+          // sprmPDxaLeft1 (0x8460) = 240 twips (16px)
+          0x60, 0x84, 240 & 0xff, (240 >>> 8) & 0xff,
+          // sprmPDyaBefore (0xa413) = 180 twips (12px)
+          0x13, 0xa4, 180 & 0xff, (180 >>> 8) & 0xff,
+          // sprmPDyaAfter (0xa414) = 120 twips (8px)
+          0x14, 0xa4, 120 & 0xff, (120 >>> 8) & 0xff,
+          // sprmPShd (0xc64d): cb=10, cvFore=auto, cvBack=#1e293b (dark!), ipat=0
+          0x4d, 0xc6, 0x0a, 0x00, 0x00, 0x00, 0xff, 0x1e, 0x29, 0x3b, 0x00, 0x00, 0x00,
+          // sprmPBrcLeft80 (0x6425): dptLineWidth=24 (3pt=4px), brcType=1, ico=2 (#0000ff), space=6
+          0x25, 0x64, 24, 0x01, 0x02, 0x06,
+        ],
+      },
+      {
+        fcStart: fcOf(o2),
+        fcEnd: fcOf(o3),
+        istd: 0,
+        sprms: [],
+      },
+      {
+        fcStart: fcOf(o3),
+        fcEnd: fcOf(fullText.length),
+        istd: 0,
+        sprms: [0x07, 0x24, 0x01], // sprmPFPageBreakBefore = 1
+      },
+    ]);
+    wordDoc.set(papxPage, 4 * 512);
+
+    const tableStream = new Uint8Array(64);
+    const tv = new DataView(tableStream.buffer);
+    tv.setUint32(0, fcOf(0), true);
+    tv.setUint32(4, fcOf(fullText.length), true);
+    tv.setUint32(8, 4, true); // PAPX FKP page 4
+    tableStream[16] = 0x02;
+    tv.setUint32(17, 16, true);
+    tv.setUint32(21, 0, true);
+    tv.setUint32(25, fullText.length, true);
+    tv.setUint32(29 + 2, textFc, true);
+
+    wv.setUint16(0x00, 0xa5ec, true);
+    wv.setUint16(0x02, 193, true);
+    wv.setUint32(0x004c, fullText.length, true);
+    wv.setUint32(0x0102, 0, true);
+    wv.setUint32(0x0106, 12, true);
+    wv.setUint32(0x01a2, 16, true);
+    wv.setUint32(0x01a6, 21, true);
+
+    const ole2 = buildCfbfContainer([
+      { name: 'WordDocument', data: wordDoc },
+      { name: '0Table', data: tableStream },
+    ]);
+
+    const parsed = await parseLegacyDocBytes(ole2);
+    // Heading bottom border + .hv-has-bdr-b
+    expect(parsed.html).toContain('class="hv-has-bdr-b"');
+    expect(parsed.html).toContain('border-bottom:2px solid #1b365d');
+    // Callout shading + dark-bg white text contrast guard + left border + .hv-para-box + indents/spacing
+    expect(parsed.html).toContain('class="hv-para-box"');
+    expect(parsed.html).toContain('background-color:#1e293b');
+    expect(parsed.html).toContain('color:#ffffff');
+    expect(parsed.html).toContain('border-left:4px solid #0000ff');
+    expect(parsed.html).toContain('--hv-ind-l:24px');
+    expect(parsed.html).toContain('--hv-ind-r:12px');
+    expect(parsed.html).toContain('--hv-ind-fl:16px');
+    expect(parsed.html).toContain('--hv-sp-b:12px');
+    expect(parsed.html).toContain('--hv-sp-a:8px');
+    // TOC tab row
+    expect(parsed.html).toContain('<span class="hv-tab-row">');
+    expect(parsed.html).toContain('<span class="hv-tab-left">第一章 总则</span>');
+    expect(parsed.html).toContain('<span class="hv-tab-leader hv-leader-dot"></span>');
+    expect(parsed.html).toContain('<span class="hv-tab-right">12</span>');
+    // Explicit page breaks (\x0c and sprmPFPageBreakBefore)
+    expect(parsed.html).toContain('<div class="hv-page-break" data-kind="explicit"></div>');
+    // Dual-mode shell attributes present
+    expect(parsed.html).toContain('data-hv-doc-mode="native"');
+  });
+
+  it('parses RTF borders, shading, indents/spacing, \\page / \\pagebb breaks, and TOC \\tab rows', async () => {
+    const rtf =
+      '{\\rtf1\\ansi\\ansicpg936' +
+      '{\\colortbl;\\red239\\green246\\blue255;\\red37\\green99\\blue235;\\red15\\green23\\blue42;}' +
+      '{\\pard\\outlinelevel0\\brdrb\\brdrs\\brdrw30\\brdrcf3 Title With Rule\\par}' +
+      '{\\pard\\li300\\ri150\\fi240\\sb180\\sa120\\cbpat1\\brdrl\\brdrs\\brdrw60\\brdrcf2 Callout Box\\par}' +
+      '{\\pard Section One\\tab 15\\par}' +
+      '\\page' +
+      '{\\pard After Page Break\\par}' +
+      '{\\pard\\pagebb Forced Page Break Before\\par}' +
+      '}';
+
+    const parsed = await parseLegacyDocBytes(enc.encode(rtf));
+    // Heading bottom border
+    expect(parsed.html).toContain('class="hv-has-bdr-b"');
+    expect(parsed.html).toContain('border-bottom:2px solid #0f172a');
+    // Callout shading + left border + indents/spacing
+    expect(parsed.html).toContain('class="hv-para-box"');
+    expect(parsed.html).toContain('background-color:#eff6ff');
+    expect(parsed.html).toContain('border-left:4px solid #2563eb');
+    expect(parsed.html).toContain('--hv-ind-l:20px');
+    expect(parsed.html).toContain('--hv-ind-r:10px');
+    expect(parsed.html).toContain('--hv-ind-fl:16px');
+    expect(parsed.html).toContain('--hv-sp-b:12px');
+    expect(parsed.html).toContain('--hv-sp-a:8px');
+    // TOC tab row
+    expect(parsed.html).toContain('<span class="hv-tab-row">');
+    expect(parsed.html).toContain('<span class="hv-tab-left">Section One</span>');
+    expect(parsed.html).toContain('<span class="hv-tab-right">15</span>');
+    // Explicit page breaks (\page and \pagebb)
+    const pbMatches = parsed.html.match(/<div class="hv-page-break" data-kind="explicit"><\/div>/g) ?? [];
+    expect(pbMatches.length).toBe(2);
+  });
+
+  it('parses WordXML pBdr, shd, ind, spacing, pageBreakBefore, <w:br w:type="page"/>, TOC tabs, and explicit horizontal-only table borders with tblGrid', async () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Word.Document"?>
+<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml">
+  <w:body>
+    <w:p>
+      <w:pPr>
+        <w:pStyle w:val="Heading 1"/>
+        <w:pBdr><w:bottom w:val="single" w:sz="12" w:color="1E3A8A"/></w:pBdr>
+      </w:pPr>
+      <w:r><w:t>带下划线标题</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr>
+        <w:shd w:val="clear" w:fill="EFF6FF"/>
+        <w:pBdr><w:left w:val="single" w:sz="24" w:color="2563EB"/></w:pBdr>
+        <w:ind w:left="300" w:right="150" w:firstLine="240"/>
+        <w:spacing w:before="180" w:after="120" w:line="360" w:lineRule="auto"/>
+      </w:pPr>
+      <w:r><w:t>蓝色提示卡片</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9000"/></w:tabs></w:pPr>
+      <w:r><w:rPr><w:b/></w:rPr><w:t>第二章 设计</w:t><w:tab/><w:t>28</w:t></w:r>
+    </w:p>
+    <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+    <w:p>
+      <w:pPr><w:pageBreakBefore/></w:pPr>
+      <w:r><w:t>分页后段落</w:t></w:r>
+    </w:p>
+    <w:tbl>
+      <w:tblPr>
+        <w:tblBorders>
+          <w:top w:val="single" w:sz="12" w:color="1E293B"/>
+          <w:bottom w:val="single" w:sz="12" w:color="1E293B"/>
+          <w:insideH w:val="single" w:sz="4" w:color="CBD5E1"/>
+          <w:left w:val="none"/>
+          <w:right w:val="none"/>
+          <w:insideV w:val="none"/>
+        </w:tblBorders>
+      </w:tblPr>
+      <w:tblGrid>
+        <w:gridCol w:w="3000"/>
+        <w:gridCol w:w="7000"/>
+      </w:tblGrid>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>字段</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>说明</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>状态</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>已完成</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:wordDocument>`;
+
+    const parsed = await parseLegacyDocBytes(enc.encode(xml));
+    expect(parsed.html).toContain('class="hv-has-bdr-b"');
+    expect(parsed.html).toContain('border-bottom:2px solid #1e3a8a');
+    expect(parsed.html).toContain('class="hv-para-box"');
+    expect(parsed.html).toContain('background-color:#eff6ff');
+    expect(parsed.html).toContain('border-left:4px solid #2563eb');
+    expect(parsed.html).toContain('--hv-ind-l:20px');
+    expect(parsed.html).toContain('--hv-ind-r:10px');
+    expect(parsed.html).toContain('--hv-ind-fl:16px');
+    expect(parsed.html).toContain('--hv-sp-b:12px');
+    expect(parsed.html).toContain('--hv-sp-a:8px');
+    expect(parsed.html).toContain('--hv-lh:1.5');
+    // Balanced bold inside TOC tab row (no unclosed <strong> across split)
+    expect(parsed.html).toContain('<span class="hv-tab-left"><strong>第二章 设计</strong></span>');
+    expect(parsed.html).toContain('<span class="hv-tab-leader hv-leader-dot"></span>');
+    expect(parsed.html).toContain('<span class="hv-tab-right"><strong>28</strong></span>');
+    // Explicit page break
+    expect(parsed.html).toContain('<div class="hv-page-break" data-kind="explicit"></div>');
+    // Explicit horizontal-only table borders + tblGrid colgroup percentages
+    expect(parsed.html).toContain('<table class="hv-doc-table hv-tbl-explicit-borders">');
+    expect(parsed.html).toContain('<colgroup><col style="width:30%" /><col style="width:70%" /></colgroup>');
+    expect(parsed.html).toContain('border-left:none');
+    expect(parsed.html).toContain('border-right:none');
+  });
+
+  it('injects dual-mode native/mobile shell, hv:set-doc-mode engine, and applyDocRenderModeToHtml support into Word-HTML .doc', async () => {
+    const wordHtml = `<!DOCTYPE html>
+<html>
+<head><title>双模式 Word HTML</title></head>
+<body><div class="WordSection1"><p>测试段落</p></div></body>
+</html>`;
+
+    const parsed = await parseLegacyDocBytes(enc.encode(wordHtml));
+    expect(parsed.html).toContain('class="hv-mode-native"');
+    expect(parsed.html).toContain('data-hv-doc-mode="native"');
+    expect(parsed.html).toContain(`name="hv-doc-ver" content="${DOC_RENDERER_VERSION}"`);
+    expect(parsed.html).toContain('data-hv-word-html-fix');
+    expect(parsed.html).toContain('data-hv-word-html-engine');
+    expect(parsed.html).toContain('hv:set-doc-mode');
+    expect(parsed.html).toContain('hv:doc-mode-changed');
+    expect(parsed.html).toContain('hv-wordhtml-sheet');
+    expect(isRenderedDocHtmlCurrent(parsed.html)).toBe(true);
+
+    // applyDocRenderModeToHtml switches Word-HTML cleanly to mobile mode with zero flash
+    const mobilePatched = applyDocRenderModeToHtml(parsed.html, 'mobile');
+    expect(mobilePatched).toContain('class="hv-mode-mobile"');
+    expect(mobilePatched).toContain('data-hv-doc-mode="mobile"');
+  });
+
+  it('closes/reopens inline tags on TOC tab splits in WordXML & RTF and hardens WordXML sentinels, tblHeader="0", and rowspan border edges', async () => {
+    // 1) WordXML: tab inside <w:hyperlink>, spoofed \uE000/\uE001 sentinels, tblHeader val="0", and rowspan border edge
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Word.Document"?>
+<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml">
+  <w:body>
+    <w:p>
+      <w:hlink w:dest="https://example.com/ch1">
+        <w:r><w:t>第一章 引言</w:t><w:tab/><w:t>7</w:t></w:r>
+      </w:hlink>
+    </w:p>
+    <w:p>
+      <w:r><w:t>伪造&#xE000;HV_TAB&#xE001;99与&#xE000;HV_PBRK&#xE001;文本</w:t></w:r>
+    </w:p>
+    <w:tbl>
+      <w:tblPr>
+        <w:tblBorders>
+          <w:left w:val="single" w:sz="16" w:color="111111"/>
+          <w:right w:val="single" w:sz="16" w:color="111111"/>
+          <w:insideV w:val="dashed" w:sz="8" w:color="222222"/>
+          <w:top w:val="none"/><w:bottom w:val="none"/><w:insideH w:val="none"/>
+        </w:tblBorders>
+      </w:tblPr>
+      <w:tr>
+        <w:trPr><w:tblHeader w:val="0"/></w:trPr>
+        <w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>跨行左列</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>第一行右列</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+        <w:tc><w:p><w:r><w:t>第二行右列</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:wordDocument>`;
+
+    const parsedXml = await parseLegacyDocBytes(enc.encode(xml));
+    // Balanced <a> across .hv-tab-left and .hv-tab-right
+    expect(parsedXml.html).toContain(
+      '<span class="hv-tab-left"><a href="https://example.com/ch1" target="_blank" rel="noopener noreferrer">第一章 引言</a></span>'
+    );
+    expect(parsedXml.html).toContain(
+      '<span class="hv-tab-right"><a href="https://example.com/ch1" target="_blank" rel="noopener noreferrer">7</a></span>'
+    );
+    // Spoofed sentinel characters stripped (only 1 .hv-tab-row, 0 page breaks)
+    expect((parsedXml.html.match(/class="hv-tab-row"/g) ?? []).length).toBe(1);
+    expect(parsedXml.html).not.toContain('class="hv-page-break"');
+    // tblHeader val="0" must emit <td>, NOT <th>
+    expect(parsedXml.html).not.toContain('<th');
+    // Row 2 right cell sits at colStart=1 (after skipped vMerge col 0), so its left border must be insideV (#222222 dashed), NOT outer left (#111111)
+    expect(parsedXml.html).toMatch(/<td[^>]*border-left:1\.3px dashed #222222[^>]*>第二行右列<\/td>/);
+
+    // 2) RTF: hyperlink wrapping tab + \chcbpat run shading + deep 300-level brace cap
+    const deepBraces = '{'.repeat(300) + 'deep_ignored' + '}'.repeat(300);
+    const rtf =
+      '{\\rtf1\\ansi{\\colortbl;\\red254\\green240\\blue138;}' +
+      '{\\pard{\\field{\\*\\fldinst HYPERLINK "https://example.org/toc"}{\\fldrslt Chapter Two\\tab 21}}\\par}' +
+      '{\\pard Normal {\\chcbpat1 Highlighted} End\\par}' +
+      deepBraces +
+      '{\\pard After Deep Braces\\par}' +
+      '}';
+
+    const parsedRtf = await parseLegacyDocBytes(enc.encode(rtf));
+    expect(parsedRtf.html).toContain(
+      '<span class="hv-tab-left"><a href="https://example.org/toc" target="_blank" rel="noopener noreferrer">Chapter Two</a></span>'
+    );
+    expect(parsedRtf.html).toContain(
+      '<span class="hv-tab-right"><a href="https://example.org/toc" target="_blank" rel="noopener noreferrer">21</a></span>'
+    );
+    // \chcbpat1 applies run-level span shading without adding .hv-para-box to the paragraph
+    expect(parsedRtf.html).toContain('<span style="background-color:#fef08a">Highlighted</span>');
+    expect(parsedRtf.html).not.toContain('class="hv-para-box"');
+    // Parser survived 300 nested braces and resumed cleanly
+    expect(parsedRtf.searchText).toContain('After Deep Braces');
+  });
+
+  it('handles binary sprmPFPageBreakBefore toggle 0x80 (off) vs 0x81 (on), Word-HTML single quotes inside style="", and MHTML SVG-as-PNG magic check', async () => {
+    // 1) Binary 0x2407 toggle byte: 0x80 must NOT insert page break; 0x81 MUST insert page break
+    const s0 = 'Para1\r';
+    const s1 = 'Para2\r';
+    const s2 = 'Para3\r';
+    const full = s0 + s1 + s2;
+    const fc0 = 1024;
+    const wordDoc = new Uint8Array(3072);
+    const wv = new DataView(wordDoc.buffer);
+    for (let i = 0; i < full.length; i++) wv.setUint16(fc0 + i * 2, full.charCodeAt(i), true);
+    const papx = buildPapxFkpPage([
+      { fcStart: fc0, fcEnd: fc0 + s0.length * 2, sprms: [] },
+      { fcStart: fc0 + s0.length * 2, fcEnd: fc0 + (s0.length + s1.length) * 2, sprms: [0x07, 0x24, 0x80] },
+      { fcStart: fc0 + (s0.length + s1.length) * 2, fcEnd: fc0 + full.length * 2, sprms: [0x07, 0x24, 0x81] },
+    ]);
+    wordDoc.set(papx, 4 * 512);
+    const tbl = new Uint8Array(64);
+    const tv = new DataView(tbl.buffer);
+    tv.setUint32(0, fc0, true);
+    tv.setUint32(4, fc0 + full.length * 2, true);
+    tv.setUint32(8, 4, true);
+    tbl[16] = 0x02;
+    tv.setUint32(17, 16, true);
+    tv.setUint32(21, 0, true);
+    tv.setUint32(25, full.length, true);
+    tv.setUint32(29 + 2, fc0, true);
+    wv.setUint16(0x00, 0xa5ec, true);
+    wv.setUint16(0x02, 193, true);
+    wv.setUint32(0x004c, full.length, true);
+    wv.setUint32(0x0102, 0, true);
+    wv.setUint32(0x0106, 12, true);
+    wv.setUint32(0x01a2, 16, true);
+    wv.setUint32(0x01a6, 21, true);
+
+    const parsedBin = await parseLegacyDocBytes(
+      buildCfbfContainer([
+        { name: 'WordDocument', data: wordDoc },
+        { name: '0Table', data: tbl },
+      ])
+    );
+    // Exactly ONE page break (from 0x81 before Para3), NOT before Para2 (0x80)
+    expect((parsedBin.html.match(/class="hv-page-break"/g) ?? []).length).toBe(1);
+    expect(parsedBin.html).toContain('<p>Para1</p>\n<p>Para2</p>\n<div class="hv-page-break" data-kind="explicit"></div>\n<p>Para3</p>');
+
+    // 2) Word-HTML double-quoted style containing single-quoted font-family:'SimSun' + width:595pt
+    const quotedHtml = `<!DOCTYPE html><html><head><title>QuoteTest</title></head><body><div class="WordSection1" style="font-family:'SimSun';width:595pt;color:#111"><p>宋体正文</p></div></body></html>`;
+    const parsedHtml = await parseLegacyDocBytes(enc.encode(quotedHtml));
+    expect(parsedHtml.html).toContain("font-family:'SimSun'");
+    expect(parsedHtml.html).not.toContain('width:595pt');
+    expect(parsedHtml.html).toContain('ev.source !== window.parent');
+
+    // 3) MHTML SVG payload masquerading with Content-Type: image/png must be blocked by magic-byte sniffing
+    const fakePngSvgB64 = bytesToBase64(enc.encode('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'));
+    const spoofMhtml = [
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/related; boundary="----=_NextPart_SNIFF"',
+      '',
+      '------=_NextPart_SNIFF',
+      'Content-Type: text/html; charset="utf-8"',
+      'Content-Transfer-Encoding: 7bit',
+      '',
+      '<html><head><title>Sniff</title></head><body><img src="cid:fake_png" /></body></html>',
+      '------=_NextPart_SNIFF',
+      'Content-Type: image/png',
+      'Content-Transfer-Encoding: base64',
+      'Content-ID: <fake_png>',
+      '',
+      fakePngSvgB64,
+      '------=_NextPart_SNIFF--',
+      '',
+    ].join('\r\n');
+
+    const parsedSpoof = await parseLegacyDocBytes(enc.encode(spoofMhtml));
+    expect(parsedSpoof.html).not.toContain(fakePngSvgB64);
   });
 });
