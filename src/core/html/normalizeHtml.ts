@@ -20,8 +20,10 @@ th,td{border:1px solid #e4e4e7;padding:6px 10px}
 
 const SVG_WRAP_STYLE = `<style data-hv-base>
 *,*::before,*::after{box-sizing:border-box}
-html,body{margin:0;min-height:100vh;width:100%;display:flex;align-items:center;justify-content:center;padding:16px;background:#ffffff}
-svg{max-width:100%;height:auto;max-height:92vh}
+html{margin:0;min-height:100%;background:#ffffff}
+body{margin:0;min-height:100vh;width:100%;display:flex;align-items:center;justify-content:center;padding:14px;background:#ffffff}
+body>svg{display:block;max-width:100%;height:auto;margin:auto;flex-shrink:0}
+body>svg[viewBox]:not([width]),body>svg[width$="%"]{width:100%}
 </style>`;
 
 const SANDBOX_SHIM_SCRIPT = `<script data-hv-shim>
@@ -75,6 +77,173 @@ const SANDBOX_SHIM_SCRIPT = `<script data-hv-shim>
       }
     }catch(_){}
   });
+  function catchSecErr(p,fb){
+    if(p&&typeof p.then==='function'){
+      return p.then(undefined,function(err){
+        if(err&&err.name==='SecurityError')return fb();
+        throw err;
+      });
+    }
+    return p;
+  }
+  function makeIdbErrorRequest(){
+    var errListeners=[];
+    var req={
+      result:undefined,
+      error:new Error('IndexedDB unavailable in sandbox'),
+      readyState:'pending',
+      source:null,
+      transaction:null,
+      onsuccess:null,
+      onerror:null,
+      onupgradeneeded:null,
+      onblocked:null,
+      addEventListener:function(t,fn){
+        if(t==='error'&&typeof fn==='function'&&errListeners.indexOf(fn)===-1){
+          errListeners.push(fn);
+        }
+      },
+      removeEventListener:function(t,fn){
+        if(t==='error'){
+          var idx=errListeners.indexOf(fn);
+          if(idx!==-1)errListeners.splice(idx,1);
+        }
+      }
+    };
+    setTimeout(function(){
+      req.readyState='done';
+      var ev={target:req,currentTarget:req,type:'error',preventDefault:function(){},stopPropagation:function(){}};
+      if(typeof req.onerror==='function'){
+        try{req.onerror.call(req,ev);}catch(_){}
+      }
+      var list=errListeners.slice();
+      for(var i=0;i<list.length;i++){
+        try{list[i].call(req,ev);}catch(_){}
+      }
+    },0);
+    return req;
+  }
+  function makeIdbStub(nativeIdb){
+    return {
+      open:function(){
+        if(nativeIdb&&typeof nativeIdb.open==='function'){
+          try{return nativeIdb.open.apply(nativeIdb,arguments);}catch(_){}
+        }
+        return makeIdbErrorRequest();
+      },
+      deleteDatabase:function(){
+        if(nativeIdb&&typeof nativeIdb.deleteDatabase==='function'){
+          try{return nativeIdb.deleteDatabase.apply(nativeIdb,arguments);}catch(_){}
+        }
+        return makeIdbErrorRequest();
+      },
+      databases:function(){
+        var fb=function(){return Promise.resolve([]);};
+        if(nativeIdb&&typeof nativeIdb.databases==='function'){
+          try{return catchSecErr(nativeIdb.databases.apply(nativeIdb,arguments),fb);}catch(_){}
+        }
+        return fb();
+      },
+      cmp:function(a,b){
+        if(nativeIdb&&typeof nativeIdb.cmp==='function'){
+          try{return nativeIdb.cmp.apply(nativeIdb,arguments);}catch(_){}
+        }
+        return a<b?-1:(a>b?1:0);
+      }
+    };
+  }
+  try{
+    var _idb=window.indexedDB;
+    if(_idb&&typeof _idb.open==='function'){
+      var _origIdbOpen=_idb.open;
+      try{Object.defineProperty(window,'indexedDB',{configurable:true,value:makeIdbStub(_idb)});}
+      catch(_){
+        try{_idb.open=function(){try{return _origIdbOpen.apply(_idb,arguments);}catch(__){return makeIdbErrorRequest();}};}catch(__){}
+      }
+    }
+  }catch(_){
+    try{Object.defineProperty(window,'indexedDB',{configurable:true,value:makeIdbStub(null)});}catch(__){}
+  }
+  function makeNoopCache(){
+    return {
+      match:function(){return Promise.resolve(undefined);},
+      matchAll:function(){return Promise.resolve([]);},
+      add:function(){return Promise.resolve();},
+      addAll:function(){return Promise.resolve();},
+      put:function(){return Promise.resolve();},
+      delete:function(){return Promise.resolve(false);},
+      keys:function(){return Promise.resolve([]);}
+    };
+  }
+  function makeCachesStub(nativeCaches){
+    var openFb=function(){return Promise.resolve(makeNoopCache());};
+    var undefFb=function(){return Promise.resolve(undefined);};
+    var falseFb=function(){return Promise.resolve(false);};
+    var emptyFb=function(){return Promise.resolve([]);};
+    return {
+      open:function(){if(nativeCaches&&typeof nativeCaches.open==='function'){try{return catchSecErr(nativeCaches.open.apply(nativeCaches,arguments),openFb);}catch(_){}}return openFb();},
+      match:function(){if(nativeCaches&&typeof nativeCaches.match==='function'){try{return catchSecErr(nativeCaches.match.apply(nativeCaches,arguments),undefFb);}catch(_){}}return undefFb();},
+      has:function(){if(nativeCaches&&typeof nativeCaches.has==='function'){try{return catchSecErr(nativeCaches.has.apply(nativeCaches,arguments),falseFb);}catch(_){}}return falseFb();},
+      delete:function(){if(nativeCaches&&typeof nativeCaches.delete==='function'){try{return catchSecErr(nativeCaches.delete.apply(nativeCaches,arguments),falseFb);}catch(_){}}return falseFb();},
+      keys:function(){if(nativeCaches&&typeof nativeCaches.keys==='function'){try{return catchSecErr(nativeCaches.keys.apply(nativeCaches,arguments),emptyFb);}catch(_){}}return emptyFb();}
+    };
+  }
+  try{
+    var _caches=window.caches;
+    if(_caches&&typeof _caches.open==='function'){
+      try{Object.defineProperty(window,'caches',{configurable:true,value:makeCachesStub(_caches)});}catch(_){}
+    }
+  }catch(_){
+    try{Object.defineProperty(window,'caches',{configurable:true,value:makeCachesStub(null)});}catch(__){}
+  }
+  function makeLocksStub(nativeLocks){
+    return {
+      request:function(name,opts,cb){
+        var fn=typeof opts==='function'?opts:cb;
+        var mode=(opts&&typeof opts==='object'&&opts.mode)||'exclusive';
+        var cbCalled=false;
+        var runFb=function(){
+          try{return Promise.resolve(typeof fn==='function'?fn({name:String(name||''),mode:mode}):undefined);}
+          catch(err){return Promise.reject(err);}
+        };
+        if(nativeLocks&&typeof nativeLocks.request==='function'){
+          var wrappedFn=typeof fn==='function'?function(){cbCalled=true;return fn.apply(this,arguments);}:fn;
+          var callArgs=typeof opts==='function'?[name,wrappedFn]:[name,opts,wrappedFn];
+          try{
+            var res=nativeLocks.request.apply(nativeLocks,callArgs);
+            if(res&&typeof res.then==='function'){
+              return res.then(undefined,function(err){
+                if(!cbCalled&&err&&err.name==='SecurityError')return runFb();
+                throw err;
+              });
+            }
+            return res;
+          }catch(_){}
+        }
+        return runFb();
+      },
+      query:function(){
+        var fb=function(){return Promise.resolve({held:[],pending:[]});};
+        if(nativeLocks&&typeof nativeLocks.query==='function'){
+          try{return catchSecErr(nativeLocks.query.apply(nativeLocks,arguments),fb);}catch(_){}
+        }
+        return fb();
+      }
+    };
+  }
+  try{
+    var _navLocksHost=window.navigator;
+    if(_navLocksHost){
+      try{
+        var _locks=_navLocksHost.locks;
+        if(_locks&&typeof _locks.request==='function'){
+          try{Object.defineProperty(_navLocksHost,'locks',{configurable:true,value:makeLocksStub(_locks)});}catch(_){}
+        }
+      }catch(_){
+        try{Object.defineProperty(_navLocksHost,'locks',{configurable:true,value:makeLocksStub(null)});}catch(__){}
+      }
+    }
+  }catch(_){}
   function forwardLink(raw){
     if(!raw||raw.charAt(0)==='#')return false;
     if(/^(?:https?:)?\\/\\//i.test(raw)){
@@ -123,22 +292,85 @@ const SANDBOX_SHIM_SCRIPT = `<script data-hv-shim>
       }
     }
   }catch(_){}
+  function findAnchorEl(node){
+    var el=node&&node.nodeType===3?(node.parentElement||node.parentNode):node;
+    while(el&&String(el.tagName||'').toUpperCase()!=='A'){
+      el=el.parentElement||(el.parentNode&&el.parentNode.nodeType===1?el.parentNode:null);
+    }
+    return el||null;
+  }
+  function getAnchorHref(el){
+    if(!el||typeof el.getAttribute!=='function')return '';
+    var raw=el.getAttribute('href');
+    if(raw===null||raw===''){
+      raw=el.getAttribute('xlink:href');
+      if((raw===null||raw==='')&&typeof el.getAttributeNS==='function'){
+        try{raw=el.getAttributeNS('http://www.w3.org/1999/xlink','href');}catch(_){}
+      }
+    }
+    return raw||'';
+  }
   document.addEventListener('click',function(ev){
-    var el=ev.target;
-    while(el&&el.tagName!=='A'){el=el.parentElement;}
+    var el=findAnchorEl(ev.target);
     if(!el)return;
-    var raw=el.getAttribute('href')||'';
+    var raw=getAnchorHref(el);
     if(forwardLink(raw))ev.preventDefault();
   },true);
-  var cspBlockedCount=0,cspTimer=null;
-  document.addEventListener('securitypolicyviolation',function(){
+  document.addEventListener('click',function(ev){
+    if(ev.defaultPrevented||!isZoomMode)return;
+    var el=findAnchorEl(ev.target);
+    if(!el)return;
+    var raw=getAnchorHref(el);
+    if(raw.charAt(0)!=='#'||raw.length<=1)return;
+    var fragId=raw.slice(1);
+    try{fragId=decodeURIComponent(fragId);}catch(_){}
+    var anchorTarget=fragId&&typeof document.getElementById==='function'?document.getElementById(fragId):null;
+    if(!anchorTarget&&fragId&&typeof document.querySelector==='function'){
+      var escId=fragId.replace(/\\\\/g,'\\\\\\\\').replace(/"/g,'\\\\"');
+      try{anchorTarget=document.querySelector('[name="'+escId+'"]');}catch(_){}
+    }
+    if(!anchorTarget&&fragId&&typeof document.getElementsByName==='function'){
+      try{var named=document.getElementsByName(fragId);if(named&&named.length)anchorTarget=named[0];}catch(_){}
+    }
+    if(anchorTarget&&typeof anchorTarget.getBoundingClientRect==='function'){
+      ev.preventDefault();
+      try{
+        measureDoc();
+        var ar=anchorTarget.getBoundingClientRect();
+        var avp=getViewport();
+        var amp=maxPanFor(curZoom);
+        var targetDocY=panY+ar.top/curZoom;
+        var targetPanY=clampVal(targetDocY-16/curZoom,0,amp.y);
+        var targetPanX=panX;
+        if(ar.left<0||ar.left>avp.vw){
+          targetPanX=clampVal(panX+ar.left/curZoom,0,amp.x);
+        }
+        animateTo(curZoom,targetPanX,targetPanY,180,false);
+      }catch(_){}
+    }else if(fragId.toLowerCase()==='top'){
+      ev.preventDefault();
+      animateTo(curZoom,panX,0,180,false);
+    }
+  },false);
+  var cspBlockedCount=0,cspBlockedHosts=[],cspTimer=null;
+  document.addEventListener('securitypolicyviolation',function(e){
     cspBlockedCount++;
+    try{
+      var uri=e&&typeof e.blockedURI==='string'?e.blockedURI:'';
+      if(uri&&cspBlockedHosts.length<3&&/^(?:https?:)?\\/\\//i.test(uri)){
+        var u=new URL(uri.indexOf('//')===0?'https:'+uri:uri);
+        var host=(u.hostname||'').toLowerCase();
+        if(host&&cspBlockedHosts.indexOf(host)===-1)cspBlockedHosts.push(host);
+      }
+    }catch(_){}
     if(cspTimer)return;
     cspTimer=setTimeout(function(){
       cspTimer=null;
-      try{window.parent.postMessage({type:'hv:csp-blocked',count:cspBlockedCount},'*');}catch(_){}
+      try{window.parent.postMessage({type:'hv:csp-blocked',count:cspBlockedCount,hosts:cspBlockedHosts.slice()},'*');}catch(_){}
     },250);
   });
+  var SVG_NS='http://www.w3.org/2000/svg';
+  var HTML_NS='http://www.w3.org/1999/xhtml';
   var findMarks=[],findIdx=-1,lastFindQuery='';
   function clearFind(){
     var parents=[];
@@ -151,6 +383,21 @@ const SANDBOX_SHIM_SCRIPT = `<script data-hv-shim>
     }
     for(var j=0;j<parents.length;j++){try{parents[j].normalize();}catch(_){}}
     findMarks=[];findIdx=-1;
+  }
+  function isSvgSearchableParent(el){
+    if(!el||el.namespaceURI!==SVG_NS)return false;
+    var ln=String(el.localName||el.tagName||'').toLowerCase();
+    var validTag=ln==='text'||ln==='tspan'||ln==='textpath';
+    var hasTextAncestor=validTag;
+    var cur=el;
+    while(cur&&cur!==document.body){
+      var cln=String(cur.localName||cur.tagName||'').toLowerCase();
+      if(cln==='defs'||cln==='title'||cln==='desc'||cln==='style'||cln==='script'||cln==='symbol'||cln==='clippath'||cln==='mask')return false;
+      if(cln==='text')hasTextAncestor=true;
+      if(cln==='svg')break;
+      cur=cur.parentElement||(cur.parentNode&&cur.parentNode.nodeType===1?cur.parentNode:null);
+    }
+    return (validTag||(ln==='a'&&hasTextAncestor));
   }
   function highlightFind(q){
     clearFind();
@@ -173,28 +420,41 @@ const SANDBOX_SHIM_SCRIPT = `<script data-hv-shim>
             if(cs&&(cs.display==='none'||cs.visibility==='hidden'))return true;
           }catch(_){}
         }
-        cur=cur.parentElement;
+        cur=cur.parentElement||(cur.parentNode&&cur.parentNode.nodeType===1?cur.parentNode:null);
       }
       return false;
     }
     var walker=document.createTreeWalker(document.body,4);
     var nodes=[],n;
     while((n=walker.nextNode())){
-      var p=n.parentElement;
-      if(!p||p.namespaceURI!=='http://www.w3.org/1999/xhtml')continue;
-      var tag=p.tagName;
-      if(tag==='SCRIPT'||tag==='STYLE'||tag==='NOSCRIPT'||tag==='TEXTAREA'||tag==='TEMPLATE')continue;
-      if(n.nodeValue&&n.nodeValue.toLowerCase().indexOf(needle)!==-1&&!isHiddenForFind(p))nodes.push(n);
+      var p=n.parentElement||(n.parentNode&&n.parentNode.nodeType===1?n.parentNode:null);
+      if(!p)continue;
+      var isHtml=p.namespaceURI===HTML_NS;
+      var isSvg=!isHtml&&isSvgSearchableParent(p);
+      if(!isHtml&&!isSvg)continue;
+      if(isHtml){
+        var tag=p.tagName;
+        if(tag==='SCRIPT'||tag==='STYLE'||tag==='NOSCRIPT'||tag==='TEXTAREA'||tag==='TEMPLATE')continue;
+      }
+      if(n.nodeValue&&n.nodeValue.toLowerCase().indexOf(needle)!==-1&&!isHiddenForFind(p))nodes.push({node:n,isSvg:isSvg});
     }
     var limit=300;
     for(var i=0;i<nodes.length&&findMarks.length<limit;i++){
-      var node=nodes[i],txt=node.nodeValue||'',low=txt.toLowerCase(),pos=0,idx;
+      var item=nodes[i],node=item.node,isSvgNode=item.isSvg;
+      var txt=node.nodeValue||'',low=txt.toLowerCase(),pos=0,idx;
       var frag=document.createDocumentFragment(),changed=false;
       while((idx=low.indexOf(needle,pos))!==-1&&findMarks.length<limit){
         if(idx>pos)frag.appendChild(document.createTextNode(txt.slice(pos,idx)));
-        var mark=document.createElement('mark');
-        mark.setAttribute('data-hv-find','1');
-        mark.style.cssText='background:#fde68a;color:#111;border-radius:2px;padding:0 1px';
+        var mark;
+        if(isSvgNode&&typeof document.createElementNS==='function'){
+          mark=document.createElementNS(SVG_NS,'tspan');
+          mark.setAttribute('data-hv-find','1');
+          mark.style.cssText='fill:#111;font-weight:700;paint-order:stroke;stroke:#fde68a;stroke-width:0.28em;stroke-linejoin:round';
+        }else{
+          mark=document.createElement('mark');
+          mark.setAttribute('data-hv-find','1');
+          mark.style.cssText='background:#fde68a;color:#111;border-radius:2px;padding:0 1px';
+        }
         mark.textContent=txt.slice(idx,idx+needle.length);
         frag.appendChild(mark);
         findMarks.push(mark);
@@ -718,12 +978,13 @@ const SANDBOX_SHIM_SCRIPT = `<script data-hv-shim>
       return;
     }
     if(d.type==='hv:set-night-filter'){
-      var existing=document.querySelector('style[data-hv-night]');
+      var existing=(typeof document.getElementById==='function'&&document.getElementById('hv-night-filter'))||document.querySelector('style[data-hv-night]');
       if(d.enabled){
         if(!existing){
           var st=document.createElement('style');
+          st.id='hv-night-filter';
           st.setAttribute('data-hv-night','1');
-          st.textContent='html{filter:invert(.92) hue-rotate(180deg);background:#111}img,video,canvas,svg{filter:invert(1) hue-rotate(180deg)}';
+          st.textContent='html{filter:invert(0.92) hue-rotate(180deg)!important;background:#111!important}img,video,canvas,picture,iframe,svg image,[data-hv-no-invert]{filter:invert(1) hue-rotate(180deg)!important}picture img{filter:none!important}[data-hv-no-invert] img,[data-hv-no-invert] video,[data-hv-no-invert] canvas,[data-hv-no-invert] picture,[data-hv-no-invert] iframe,[data-hv-no-invert] svg image,[data-hv-no-invert] [data-hv-no-invert]{filter:none!important}';
           (document.head||document.documentElement).appendChild(st);
         }
       }else if(existing&&existing.parentNode){
@@ -749,24 +1010,38 @@ const SANDBOX_SHIM_SCRIPT = `<script data-hv-shim>
         if(findIdx<0)findIdx+=findMarks.length;
       }
       for(var i=0;i<findMarks.length;i++){
-        findMarks[i].style.background=i===findIdx?'#f59e0b':'#fde68a';
-        findMarks[i].style.outline=i===findIdx?'2px solid #d97706':'none';
+        var fm=findMarks[i];
+        var isActive=i===findIdx;
+        if(fm.namespaceURI===SVG_NS){
+          fm.style.fill='#111';
+          fm.style.stroke=isActive?'#f59e0b':'#fde68a';
+          fm.style.strokeWidth=isActive?'0.42em':'0.28em';
+        }else{
+          fm.style.background=isActive?'#f59e0b':'#fde68a';
+          fm.style.outline=isActive?'2px solid #d97706':'none';
+        }
       }
       if(findIdx>=0&&findMarks[findIdx]){
-        if(isZoomMode&&typeof findMarks[findIdx].getBoundingClientRect==='function'){
+        var activeMark=findMarks[findIdx];
+        if(isZoomMode&&typeof activeMark.getBoundingClientRect==='function'){
           try{
-            var r=findMarks[findIdx].getBoundingClientRect();
+            measureDoc();
+            var r=activeMark.getBoundingClientRect();
             var fvp=getViewport();
             var mDocX=panX+(r.left+r.width/2)/curZoom;
             var mDocY=panY+(r.top+r.height/2)/curZoom;
             var fmp=maxPanFor(curZoom);
-            panX=clampVal(mDocX-fvp.vw/(2*curZoom),0,fmp.x);
-            panY=clampVal(mDocY-fvp.vh/(2*curZoom),0,fmp.y);
-            applyTransform(false);
+            var targetPanX=clampVal(mDocX-fvp.vw/(2*curZoom),0,fmp.x);
+            var targetPanY=clampVal(mDocY-fvp.vh/(2*curZoom),0,fmp.y);
+            animateTo(curZoom,targetPanX,targetPanY,180,false);
           }catch(_){}
         }else{
-          try{findMarks[findIdx].scrollIntoView({block:'center',behavior:'smooth'});}catch(_){
-            try{findMarks[findIdx].scrollIntoView();}catch(__){}
+          var scrollTarget=activeMark;
+          if(scrollTarget.namespaceURI===SVG_NS&&typeof scrollTarget.scrollIntoView!=='function'&&scrollTarget.parentNode){
+            scrollTarget=scrollTarget.parentNode;
+          }
+          try{scrollTarget.scrollIntoView({block:'center',behavior:'smooth'});}catch(_){
+            try{scrollTarget.scrollIntoView();}catch(__){}
           }
         }
       }
@@ -1302,7 +1577,112 @@ function findRealTag(html: string, targetTag: string, startAt = 0, findClosing =
   return null;
 }
 
-const VIEWPORT_NAME_ATTR_RE = /\sname\s*=\s*(?:"viewport"|'viewport'|viewport)(?=[\s/>]|$)/i;
+interface ParsedAttr {
+  name: string;
+  value: string;
+  hasValue: boolean;
+}
+
+/**
+ * Linear O(N) HTML/SVG opening-tag attribute parser that skips quoted values cleanly,
+ * preventing false matches against text inside unrelated `content="..."` or `title="..."` attributes.
+ */
+function parseTagAttributes(rawTag: string): ParsedAttr[] {
+  const attrs: ParsedAttr[] = [];
+  const len = rawTag.length;
+  let i = 0;
+
+  if (i < len && rawTag.charCodeAt(i) === 60) i++; // '<'
+  if (i < len && rawTag.charCodeAt(i) === 47) return attrs; // closing tag
+  while (i < len) {
+    const ch = rawTag.charCodeAt(i);
+    if (ch <= 32 || ch === 62 || ch === 47) break;
+    i++;
+  }
+
+  while (i < len) {
+    while (i < len && rawTag.charCodeAt(i) <= 32) i++;
+    if (i >= len) break;
+    const ch = rawTag.charCodeAt(i);
+    if (ch === 62) break; // '>'
+    if (ch === 47) {
+      // '/' before '>' or standalone slash
+      i++;
+      continue;
+    }
+
+    const nameStart = i;
+    while (i < len) {
+      const c = rawTag.charCodeAt(i);
+      if (c <= 32 || c === 61 || c === 62 || c === 47) break;
+      i++;
+    }
+    if (i === nameStart) {
+      i++;
+      continue;
+    }
+    const name = rawTag.slice(nameStart, i).toLowerCase();
+
+    while (i < len && rawTag.charCodeAt(i) <= 32) i++;
+    if (i < len && rawTag.charCodeAt(i) === 61) {
+      i++; // '='
+      while (i < len && rawTag.charCodeAt(i) <= 32) i++;
+      if (i < len && (rawTag.charCodeAt(i) === 34 || rawTag.charCodeAt(i) === 39)) {
+        const quote = rawTag.charCodeAt(i);
+        i++;
+        const valStart = i;
+        while (i < len && rawTag.charCodeAt(i) !== quote) i++;
+        const value = rawTag.slice(valStart, i);
+        if (i < len && rawTag.charCodeAt(i) === quote) i++;
+        attrs.push({ name, value, hasValue: true });
+      } else {
+        const valStart = i;
+        while (i < len) {
+          const c = rawTag.charCodeAt(i);
+          if (c <= 32 || c === 62) break;
+          if (c === 47 && (i + 1 >= len || rawTag.charCodeAt(i + 1) === 62)) break;
+          i++;
+        }
+        attrs.push({ name, value: rawTag.slice(valStart, i), hasValue: true });
+      }
+    } else {
+      attrs.push({ name, value: '', hasValue: false });
+    }
+  }
+
+  return attrs;
+}
+
+function classifyMetaTag(
+  rawTag: string
+): 'viewport' | 'strip' | 'charset' | 'content-type' | 'keep' {
+  const attrs = parseTagAttributes(rawTag);
+  let isViewport = false;
+  let hasCharset = false;
+  let httpEquiv = '';
+
+  for (const attr of attrs) {
+    if (attr.name === 'name' && attr.value.trim().toLowerCase() === 'viewport') {
+      isViewport = true;
+    } else if (attr.name === 'http-equiv') {
+      httpEquiv = attr.value.trim().toLowerCase();
+    } else if (attr.name === 'charset' && attr.hasValue && attr.value.trim().length > 0) {
+      hasCharset = true;
+    }
+  }
+
+  if (isViewport) return 'viewport';
+  if (
+    httpEquiv === 'content-security-policy' ||
+    httpEquiv === 'content-security-policy-report-only' ||
+    httpEquiv === 'refresh'
+  ) {
+    return 'strip';
+  }
+  if (hasCharset) return 'charset';
+  if (httpEquiv === 'content-type') return 'content-type';
+  return 'keep';
+}
 
 /**
  * Gently relaxes zoom-locking directives (`user-scalable=no/0`, `maximum-scale<=1`)
@@ -1362,6 +1742,7 @@ function relaxLeadingViewportMeta(chunk: string): { chunk: string; hasViewport: 
   let i = 0;
   let out = '';
   let hasViewport = false;
+  let modified = false;
 
   while (i < len) {
     const lt = chunk.indexOf('<', i);
@@ -1399,9 +1780,17 @@ function relaxLeadingViewportMeta(chunk: string): { chunk: string; hasViewport: 
     if (!isClosing) {
       if (equalsIgnoreCase(chunk, nameStart, nameEnd, 'meta')) {
         const rawTag = chunk.slice(lt, gt + 1);
-        if (VIEWPORT_NAME_ATTR_RE.test(rawTag)) {
+        const kind = classifyMetaTag(rawTag);
+        if (kind === 'viewport') {
           hasViewport = true;
-          out += relaxViewportMetaTag(rawTag);
+          const relaxed = relaxViewportMetaTag(rawTag);
+          if (relaxed !== rawTag) modified = true;
+          out += relaxed;
+          i = gt + 1;
+          continue;
+        }
+        if (kind === 'strip') {
+          modified = true;
           i = gt + 1;
           continue;
         }
@@ -1422,7 +1811,7 @@ function relaxLeadingViewportMeta(chunk: string): { chunk: string; hasViewport: 
     i = gt + 1;
   }
 
-  return { chunk: hasViewport ? out : chunk, hasViewport };
+  return { chunk: modified ? out : chunk, hasViewport };
 }
 
 /**
@@ -1470,25 +1859,21 @@ function processHeadInner(headChunk: string): { headBody: string; hasViewport: b
 
     if (!isClosing && equalsIgnoreCase(headChunk, nameStart, nameEnd, 'meta')) {
       const rawTag = headChunk.slice(lt, gt + 1);
-      if (VIEWPORT_NAME_ATTR_RE.test(rawTag)) {
+      const kind = classifyMetaTag(rawTag);
+      if (kind === 'viewport') {
         hasViewport = true;
         out += relaxViewportMetaTag(rawTag);
         i = gt + 1;
         continue;
       }
-      // Strip residual CSP meta (expired nonces from saved pages break scripts & shims)
-      if (/http-equiv\s*=\s*["']?content-security-policy["']?(?:[\s/>]|$)/i.test(rawTag)) {
+      // Strip residual CSP meta (expired nonces) and auto-redirect refresh meta
+      if (kind === 'strip') {
         i = gt + 1;
         continue;
       }
-      // Neutralize auto-redirect refresh meta so offline pages never jump to blank error screens
-      if (/http-equiv\s*=\s*["']?refresh["']?(?:[\s/>]|$)/i.test(rawTag)) {
-        i = gt + 1;
-        continue;
-      }
-      if (/charset\s*=\s*["']?[^"'\s>/]+["']?/i.test(rawTag)) {
+      if (kind === 'charset') {
         out += '<meta charset="UTF-8" />';
-      } else if (/http-equiv\s*=\s*["']?content-type["']?/i.test(rawTag)) {
+      } else if (kind === 'content-type') {
         out += '<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />';
       } else {
         out += rawTag;
@@ -1519,13 +1904,37 @@ function processHeadInner(headChunk: string): { headBody: string; hasViewport: b
   return { headBody: out, hasViewport };
 }
 
-function isStandaloneSvg(rawHtml: string): boolean {
+function scanDoctypeEnd(html: string, start: number): number {
+  const len = html.length;
+  let i = start;
+  let quote = 0;
+  let bracketDepth = 0;
+  while (i < len) {
+    const ch = html.charCodeAt(i);
+    if (quote !== 0) {
+      if (ch === quote) quote = 0;
+    } else if (ch === 34 || ch === 39) {
+      quote = ch;
+    } else if (ch === 91) {
+      bracketDepth++;
+    } else if (ch === 93 && bracketDepth > 0) {
+      bracketDepth--;
+    } else if (ch === 62 && bracketDepth === 0) {
+      return i + 1;
+    }
+    i++;
+  }
+  return len;
+}
+
+function findStandaloneSvgStart(rawHtml: string): number {
   const len = rawHtml.length;
   let i = 0;
+  if (len > 0 && rawHtml.charCodeAt(0) === 0xfeff) i++;
   while (i < len) {
-    while (i < len && rawHtml.charCodeAt(i) <= 32) i++;
-    if (startsWithIgnoreCase(rawHtml, i, '<?xml')) {
-      const end = rawHtml.indexOf('?>', i + 5);
+    while (i < len && (rawHtml.charCodeAt(i) <= 32 || rawHtml.charCodeAt(i) === 0xfeff)) i++;
+    if (startsWithIgnoreCase(rawHtml, i, '<?')) {
+      const end = rawHtml.indexOf('?>', i + 2);
       i = end === -1 ? len : end + 2;
       continue;
     }
@@ -1534,16 +1943,90 @@ function isStandaloneSvg(rawHtml: string): boolean {
       i = end === -1 ? len : end + 3;
       continue;
     }
-    if (startsWithIgnoreCase(rawHtml, i, '<!doctype svg')) {
-      const end = rawHtml.indexOf('>', i + 13);
-      i = end === -1 ? len : end + 1;
-      continue;
+    if (startsWithIgnoreCase(rawHtml, i, '<!doctype')) {
+      let j = i + 9;
+      if (j < len && rawHtml.charCodeAt(j) <= 32) {
+        while (j < len && rawHtml.charCodeAt(j) <= 32) j++;
+        if (startsWithIgnoreCase(rawHtml, j, 'svg')) {
+          const afterSvg = rawHtml.charCodeAt(j + 3);
+          if (Number.isNaN(afterSvg) || afterSvg <= 32 || afterSvg === 62 || afterSvg === 91) {
+            i = scanDoctypeEnd(rawHtml, j + 3);
+            continue;
+          }
+        }
+      }
     }
     break;
   }
-  if (!startsWithIgnoreCase(rawHtml, i, '<svg')) return false;
+  if (!startsWithIgnoreCase(rawHtml, i, '<svg')) return -1;
   const after = rawHtml.charCodeAt(i + 4);
-  return after <= 32 || after === 62 || after === 47;
+  return after <= 32 || after === 62 || after === 47 ? i : -1;
+}
+
+function isStandaloneSvg(rawHtml: string): boolean {
+  return findStandaloneSvgStart(rawHtml) !== -1;
+}
+
+const SVG_UNIT_TO_PX: Record<string, number> = {
+  '': 1,
+  px: 1,
+  pt: 96 / 72,
+  pc: 16,
+  in: 96,
+  cm: 96 / 2.54,
+  mm: 96 / 25.4,
+};
+
+function parseSvgLengthToPx(rawVal: string): number | null {
+  const trimmed = rawVal.trim();
+  if (!trimmed || trimmed.includes('%')) return null;
+  const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*(px|pt|pc|in|cm|mm)?$/i.exec(trimmed);
+  if (!match) return null;
+  const num = Number.parseFloat(match[1]);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const unit = (match[2] ?? '').toLowerCase();
+  const factor = SVG_UNIT_TO_PX[unit];
+  if (!factor) return null;
+  const px = Math.round(num * factor * 1000) / 1000;
+  return Number.isFinite(px) && px > 0 ? px : null;
+}
+
+/**
+ * Ensures a standalone `<svg>` with explicit positive numeric `width` & `height` (not `%`)
+ * has a `viewBox="0 0 W H"` attribute (converting physical SVG units to 96 dpi CSS px user units)
+ * so responsive `max-width: 100%; height: auto` scales the vector smoothly instead of cropping it.
+ */
+export function ensureStandaloneSvgViewBox(svgRaw: string): string {
+  const svgStart = findStandaloneSvgStart(svgRaw);
+  if (svgStart === -1) return svgRaw;
+  const gt = scanTagEnd(svgRaw, svgStart + 4);
+  if (gt <= svgStart || svgRaw.charCodeAt(gt) !== 62) return svgRaw;
+
+  const openTag = svgRaw.slice(svgStart, gt + 1);
+  const attrs = parseTagAttributes(openTag);
+  let widthRaw: string | null = null;
+  let heightRaw: string | null = null;
+
+  for (const attr of attrs) {
+    if (attr.name === 'viewbox') return svgRaw;
+    if (attr.name === 'width' && attr.hasValue && widthRaw === null) widthRaw = attr.value;
+    if (attr.name === 'height' && attr.hasValue && heightRaw === null) heightRaw = attr.value;
+  }
+
+  if (widthRaw === null || heightRaw === null) return svgRaw;
+  const width = parseSvgLengthToPx(widthRaw);
+  const height = parseSvgLengthToPx(heightRaw);
+  if (width === null || height === null) return svgRaw;
+
+  let insertAt = gt;
+  if (insertAt > svgStart && svgRaw.charCodeAt(insertAt - 1) === 47) {
+    insertAt--;
+  }
+  while (insertAt > svgStart && svgRaw.charCodeAt(insertAt - 1) <= 32) {
+    insertAt--;
+  }
+
+  return `${svgRaw.slice(0, insertAt)} viewBox="0 0 ${width} ${height}"${svgRaw.slice(insertAt)}`;
 }
 
 function hasDoctypeHtmlPrefix(rawHtml: string): boolean {
@@ -1560,6 +2043,7 @@ function injectIntoHtml(
   const viewportMeta = `<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />`;
 
   if (isStandaloneSvg(rawHtml)) {
+    const responsiveSvg = ensureStandaloneSvgViewBox(rawHtml);
     return {
       isFragment: true,
       normalizedHtml: `<!doctype html>
@@ -1572,7 +2056,7 @@ ${SANDBOX_SHIM_SCRIPT}
 ${SVG_WRAP_STYLE}
 </head>
 <body>
-${rawHtml}
+${responsiveSvg}
 </body>
 </html>`,
     };
@@ -1583,6 +2067,9 @@ ${rawHtml}
   const isFragment = !htmlTag && !headTag && !hasDoctypeHtmlPrefix(rawHtml);
 
   if (isFragment) {
+    const scanEnd = Math.min(rawHtml.length, 4096);
+    const sanitizedLead = relaxLeadingViewportMeta(rawHtml.slice(0, scanEnd));
+    const safeBody = sanitizedLead.chunk + rawHtml.slice(scanEnd);
     return {
       isFragment: true,
       normalizedHtml: `<!doctype html>
@@ -1595,7 +2082,7 @@ ${SANDBOX_SHIM_SCRIPT}
 ${FRAGMENT_BASE_STYLE}
 </head>
 <body>
-${rawHtml}
+${safeBody}
 </body>
 </html>`,
     };
@@ -1604,18 +2091,22 @@ ${rawHtml}
   if (headTag) {
     const closeHeadTag = findRealTag(rawHtml, 'head', headTag.end, true);
     const closeHeadStart = closeHeadTag ? closeHeadTag.start : -1;
-    const processed =
-      closeHeadStart !== -1
-        ? processHeadInner(rawHtml.slice(headTag.end, closeHeadStart))
-        : { headBody: '', hasViewport: false };
-    const inject = `\n<meta charset="UTF-8" />\n${cspMeta}\n${processed.hasViewport ? '' : `${viewportMeta}\n`}${SANDBOX_SHIM_SCRIPT}\n`;
+    if (closeHeadStart !== -1) {
+      const processed = processHeadInner(rawHtml.slice(headTag.end, closeHeadStart));
+      const inject = `\n<meta charset="UTF-8" />\n${cspMeta}\n${processed.hasViewport ? '' : `${viewportMeta}\n`}${SANDBOX_SHIM_SCRIPT}\n`;
+      return {
+        isFragment: false,
+        normalizedHtml:
+          rawHtml.slice(0, headTag.end) + inject + processed.headBody + rawHtml.slice(closeHeadStart),
+      };
+    }
 
+    const scanEnd = Math.min(rawHtml.length, headTag.end + 4096);
+    const leading = relaxLeadingViewportMeta(rawHtml.slice(headTag.end, scanEnd));
+    const inject = `\n<meta charset="UTF-8" />\n${cspMeta}\n${leading.hasViewport ? '' : `${viewportMeta}\n`}${SANDBOX_SHIM_SCRIPT}\n`;
     return {
       isFragment: false,
-      normalizedHtml:
-        closeHeadStart !== -1
-          ? rawHtml.slice(0, headTag.end) + inject + processed.headBody + rawHtml.slice(closeHeadStart)
-          : rawHtml.slice(0, headTag.end) + inject + rawHtml.slice(headTag.end),
+      normalizedHtml: rawHtml.slice(0, headTag.end) + inject + leading.chunk + rawHtml.slice(scanEnd),
     };
   }
 
@@ -1631,6 +2122,9 @@ ${rawHtml}
     };
   }
 
+  const scanEnd = Math.min(rawHtml.length, 4096);
+  const leading = relaxLeadingViewportMeta(rawHtml.slice(0, scanEnd));
+  const safeBody = leading.chunk + rawHtml.slice(scanEnd);
   return {
     isFragment: false,
     normalizedHtml: `<!doctype html>
@@ -1638,11 +2132,10 @@ ${rawHtml}
 <head>
 <meta charset="UTF-8" />
 ${cspMeta}
-${viewportMeta}
-${SANDBOX_SHIM_SCRIPT}
+${leading.hasViewport ? '' : `${viewportMeta}\n`}${SANDBOX_SHIM_SCRIPT}
 </head>
 <body>
-${rawHtml}
+${safeBody}
 </body>
 </html>`,
   };

@@ -1,5 +1,5 @@
 import type { SniffVerdict } from '../types';
-import { extractMhtml } from './mhtmlExtractor';
+import { extractMhtml, extractMhtmlFromBytes } from './mhtmlExtractor';
 
 const MAX_SNIFF_BYTES = 50 * 1024 * 1024;
 const SNIFF_SLICE = 8192;
@@ -10,11 +10,12 @@ const textEncoder = new TextEncoder();
 const HTML_EXT_RE = /\.(?:html|htm|xhtml|mhtml|mht|svg)(?:\.\d+)?$/i;
 const MHTML_EXT_RE = /\.(?:mhtml|mht)(?:\.\d+)?$/i;
 const HTML_DOC_RE = /<!doctype\s+html\b|<html[\s>]|<head[\s>]|<body[\s>]/i;
-const SVG_ROOT_RE = /^(?:\s*<\?xml[^>]*\?>)?(?:\s*<!--[\s\S]*?-->)*(?:\s*<!doctype\s+svg[^>]*>)?\s*<svg\b/i;
+const SVG_ROOT_RE = /^(?:\s*(?:<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!doctype\s+svg[^>]*>))*\s*<svg\b/i;
 const HTML_FRAGMENT_RE =
   /<(?:div|section|article|main|header|footer|nav|aside|table|thead|tbody|tr|td|form|button|input|select|textarea|svg|canvas|script|style|h[1-6]|p|ul|ol|li|pre|code|blockquote|figure|img|a|details|summary|iframe|template)\b[^>]*>/i;
 const MHTML_HEADER_RE = /content-type\s*:[\s\S]{0,240}multipart\/related/i;
-const DATA_HTML_URL_RE = /^data:text\/html((?:;[^,]*)*),([\s\S]*)$/i;
+const MHTML_BOUNDARY_RE = /(?:^|[;\s])boundary\s*=/i;
+const DATA_HTML_OR_SVG_URL_RE = /^data:(text\/html|image\/svg\+xml)((?:;[^,;]*)*),([\s\S]*)$/i;
 const ESCAPED_HTML_HINT_RE =
   /&lt;!doctype\s+html\b|&lt;html\b[\s\S]*&lt;\/html&gt;|&lt;svg\b[\s\S]*&lt;\/svg&gt;|&lt;(?:div|section|article|table|script|style)\b[\s\S]*&lt;\/(?:div|section|article|table|script|style)&gt;/i;
 
@@ -57,8 +58,12 @@ function normalizeCharsetLabel(raw?: string): string | null {
   }
   if (label === 'big5' || label === 'big5-hkscs' || label === 'csbig5') return 'big5';
   if (label === 'euc-kr' || label === 'euckr' || label === 'ks_c_5601-1987' || label === 'korean') return 'euc-kr';
-  if (label === 'euc-jp' || label === 'eucjp' || label === 'cseucpkdfmtjapanese') return 'euc-jp';
+  if (label === 'euc-jp' || lowerIsEucJp(label)) return 'euc-jp';
   return label;
+}
+
+function lowerIsEucJp(label: string): boolean {
+  return label === 'eucjp' || label === 'cseucpkdfmtjapanese';
 }
 
 function detectBomEncoding(bytes: Uint8Array): 'utf-8' | 'utf-16le' | 'utf-16be' | null {
@@ -74,8 +79,47 @@ function detectBomEncoding(bytes: Uint8Array): 'utf-8' | 'utf-16le' | 'utf-16be'
   return null;
 }
 
-/** Heuristic no-BOM UTF-16LE / UTF-16BE detection (requires strong odd-or-even NUL asymmetry). */
+/** Heuristic no-BOM UTF-16LE / UTF-16BE detection (supports leading whitespace + XML/SVG prefixes and NUL asymmetry). */
 function detectUtf16Heuristic(bytes: Uint8Array): 'utf-16le' | 'utf-16be' | null {
+  if (bytes.length >= 4) {
+    let lePos = 0;
+    while (
+      lePos + 4 <= bytes.length &&
+      bytes[lePos + 1] === 0x00 &&
+      (bytes[lePos] === 0x20 || bytes[lePos] === 0x09 || bytes[lePos] === 0x0a || bytes[lePos] === 0x0d)
+    ) {
+      lePos += 2;
+    }
+    if (
+      lePos + 4 <= bytes.length &&
+      bytes[lePos] === 0x3c &&
+      bytes[lePos + 1] === 0x00 &&
+      bytes[lePos + 3] === 0x00 &&
+      bytes[lePos + 2] >= 0x20 &&
+      bytes[lePos + 2] < 0x80
+    ) {
+      return 'utf-16le';
+    }
+
+    let bePos = 0;
+    while (
+      bePos + 4 <= bytes.length &&
+      bytes[bePos] === 0x00 &&
+      (bytes[bePos + 1] === 0x20 || bytes[bePos + 1] === 0x09 || bytes[bePos + 1] === 0x0a || bytes[bePos + 1] === 0x0d)
+    ) {
+      bePos += 2;
+    }
+    if (
+      bePos + 4 <= bytes.length &&
+      bytes[bePos] === 0x00 &&
+      bytes[bePos + 1] === 0x3c &&
+      bytes[bePos + 2] === 0x00 &&
+      bytes[bePos + 3] >= 0x20 &&
+      bytes[bePos + 3] < 0x80
+    ) {
+      return 'utf-16be';
+    }
+  }
   if (bytes.length < 16) return null;
   const sampleLen = Math.min(bytes.length, 512) & ~1;
   const half = sampleLen / 2;
@@ -117,24 +161,40 @@ function hasExcessiveNulBytes(bytes: Uint8Array): boolean {
   return nulCount > Math.max(2, limit * 0.02);
 }
 
-function sniffMetaCharset(bytes: Uint8Array): string | null {
-  const limit = Math.min(bytes.length, META_SLICE);
-  let ascii = '';
+function asciiHeaderProbe(bytes: Uint8Array, maxLen: number): string {
+  const limit = Math.min(bytes.length, maxLen);
+  const chars = new Array<string>(limit);
   for (let i = 0; i < limit; i++) {
     const b = bytes[i];
-    ascii += b < 0x80 ? String.fromCharCode(b) : ' ';
+    chars[i] = b < 0x80 ? String.fromCharCode(b) : ' ';
   }
+  return chars.join('');
+}
+
+function looksLikeMhtmlHeaderBytes(bytes: Uint8Array): boolean {
+  const ascii = asciiHeaderProbe(bytes, META_SLICE);
+  return MHTML_HEADER_RE.test(ascii) && MHTML_BOUNDARY_RE.test(ascii);
+}
+
+function sniffMetaCharset(bytes: Uint8Array): string | null {
+  const ascii = asciiHeaderProbe(bytes, META_SLICE);
+  const xmlDecl = /^\s*<\?xml[^>]+encoding\s*=\s*["']([^"']+)["']/i.exec(ascii);
+  if (xmlDecl?.[1]) return normalizeCharsetLabel(xmlDecl[1]);
+
   const direct = /<meta[^>]+charset\s*=\s*["']?\s*([a-zA-Z0-9._-]+)/i.exec(ascii);
   if (direct?.[1]) return normalizeCharsetLabel(direct[1]);
 
-  const httpEquiv = /<meta[^>]+http-equiv\s*=\s*["']?content-type["']?[^>]+content\s*=\s*["'][^"']*charset\s*=\s*([a-zA-Z0-9._-]+)/i.exec(ascii);
+  const httpEquiv =
+    /<meta[^>]+http-equiv\s*=\s*["']?content-type["']?[^>]+content\s*=\s*["'][^"']*charset\s*=\s*([a-zA-Z0-9._-]+)/i.exec(
+      ascii
+    );
   if (httpEquiv?.[1]) return normalizeCharsetLabel(httpEquiv[1]);
   return null;
 }
 
 /**
  * Strict encoding detection order mandated by Neon review P0 #3:
- * BOM -> UTF-16 heuristic (no BOM) -> strict UTF-8 (fatal: true) -> <meta charset> -> gb18030 fallback.
+ * BOM -> UTF-16 heuristic (no BOM) -> strict UTF-8 (fatal: true) -> XML/<meta charset> -> gb18030 fallback.
  */
 function decodeBytes(bytes: Uint8Array): { text: string; encoding: string } {
   const bom = detectBomEncoding(bytes);
@@ -179,11 +239,15 @@ function decodeBytes(bytes: Uint8Array): { text: string; encoding: string } {
   }
 }
 
-function decodeDataHtmlUrl(raw: string): { html: string; encoding: string } | null {
-  const match = DATA_HTML_URL_RE.exec(raw);
+function decodeDataHtmlOrSvgUrl(
+  raw: string
+): { html: string; encoding: string; isSvg: boolean } | null {
+  const match = DATA_HTML_OR_SVG_URL_RE.exec(raw);
   if (!match) return null;
-  const meta = match[1] ?? '';
-  const body = match[2] ?? '';
+  const mediaType = (match[1] ?? '').toLowerCase();
+  const isSvg = mediaType === 'image/svg+xml';
+  const meta = match[2] ?? '';
+  const body = match[3] ?? '';
   const isBase64 = /;\s*base64\b/i.test(meta);
 
   if (isBase64) {
@@ -194,16 +258,16 @@ function decodeDataHtmlUrl(raw: string): { html: string; encoding: string } | nu
         bytes[i] = bin.charCodeAt(i);
       }
       const decoded = decodeBytes(bytes);
-      return { html: decoded.text, encoding: decoded.encoding };
+      return { html: decoded.text, encoding: decoded.encoding, isSvg };
     } catch {
       return null;
     }
   }
 
   try {
-    return { html: decodeURIComponent(body), encoding: 'utf-8' };
+    return { html: decodeURIComponent(body), encoding: 'utf-8', isSvg };
   } catch {
-    return { html: body, encoding: 'utf-8' };
+    return { html: body, encoding: 'utf-8', isSvg };
   }
 }
 
@@ -283,10 +347,37 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
     if (byteLength > MAX_SNIFF_BYTES) {
       return { verdict: 'too-large', html: '', encoding: 'utf-8', isMhtml: false, isFragment: false, byteLength, reason: '文件超过 50 MB 安全限制' };
     }
+    if (hasBinaryMagic(input.rawBytes)) {
+      return { verdict: 'non-html', html: '', encoding: 'binary', isMhtml: false, isFragment: false, byteLength, reason: '检测到二进制文件，已跳过入库' };
+    }
+
     const bom = detectBomEncoding(input.rawBytes);
     const utf16Hint = bom ? null : detectUtf16Heuristic(input.rawBytes);
     const isUtf16 = bom === 'utf-16le' || bom === 'utf-16be' || utf16Hint !== null;
-    if (hasBinaryMagic(input.rawBytes) || (!isUtf16 && hasExcessiveNulBytes(input.rawBytes))) {
+
+    // Route byte-level MHTML archives BEFORE decodeBytes so binary/8bit and GBK parts stay lossless
+    // and binary image parts inside the first 8 KB do not trigger false NUL rejection.
+    if (
+      !isUtf16 &&
+      (hasMhtmlExt ||
+        mime === 'multipart/related' ||
+        mime === 'message/rfc822' ||
+        looksLikeMhtmlHeaderBytes(input.rawBytes))
+    ) {
+      const extracted = extractMhtmlFromBytes(input.rawBytes);
+      if (extracted.wasMhtml) {
+        return {
+          verdict: 'ok',
+          html: extracted.html,
+          encoding: extracted.encoding,
+          isMhtml: true,
+          isFragment: !HTML_DOC_RE.test(extracted.html.slice(0, 4096)),
+          byteLength,
+        };
+      }
+    }
+
+    if (!isUtf16 && hasExcessiveNulBytes(input.rawBytes)) {
       return { verdict: 'non-html', html: '', encoding: 'binary', isMhtml: false, isFragment: false, byteLength, reason: '检测到二进制文件，已跳过入库' };
     }
     const decoded = decodeBytes(input.rawBytes);
@@ -308,9 +399,9 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
 
   const trimmed = text.trim();
 
-  // Support data:text/html;base64,... and URL-encoded data:text/html,...
-  if (/^data:text\/html/i.test(trimmed)) {
-    const decodedDataUrl = decodeDataHtmlUrl(trimmed);
+  // Support data:text/html and data:image/svg+xml (base64 or URL-encoded)
+  if (/^data:(?:text\/html|image\/svg\+xml)/i.test(trimmed)) {
+    const decodedDataUrl = decodeDataHtmlOrSvgUrl(trimmed);
     if (decodedDataUrl && decodedDataUrl.html.trim()) {
       const inner = decodedDataUrl.html;
       return {
@@ -318,7 +409,7 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
         html: inner,
         encoding: decodedDataUrl.encoding,
         isMhtml: false,
-        isFragment: !HTML_DOC_RE.test(inner.slice(0, 4096)),
+        isFragment: decodedDataUrl.isSvg ? true : !HTML_DOC_RE.test(inner.slice(0, 4096)),
         byteLength,
       };
     }
@@ -328,7 +419,7 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
     hasMhtmlExt ||
     mime === 'multipart/related' ||
     mime === 'message/rfc822' ||
-    MHTML_HEADER_RE.test(trimmed.slice(0, 4096));
+    (MHTML_HEADER_RE.test(trimmed.slice(0, 4096)) && MHTML_BOUNDARY_RE.test(trimmed.slice(0, 4096)));
 
   if (isLikelyMhtml) {
     const extracted = extractMhtml(text);
@@ -373,18 +464,16 @@ export function sniffAndDecodeHtml(input: SniffAndDecodeInput): SniffAndDecodeRe
   }
 
   // Standalone SVG document (will be wrapped into a centered responsive page during normalization).
-  if (SVG_ROOT_RE.test(headSample) || mime === 'image/svg+xml') {
-    if (SVG_ROOT_RE.test(headSample)) {
-      return {
-        verdict: 'ok',
-        html: text,
-        encoding,
-        isMhtml: false,
-        isFragment: true,
-        isUnmodifiedUtf8: rawUtf8NoBom,
-        byteLength,
-      };
-    }
+  if (SVG_ROOT_RE.test(headSample)) {
+    return {
+      verdict: 'ok',
+      html: text,
+      encoding,
+      isMhtml: false,
+      isFragment: true,
+      isUnmodifiedUtf8: rawUtf8NoBom,
+      byteLength,
+    };
   }
 
   // Fallback fenced extraction when leading prose happens to start with '<'

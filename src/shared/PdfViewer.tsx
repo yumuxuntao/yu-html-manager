@@ -5,7 +5,9 @@ import {
   ExternalLink,
   EyeOff,
   FileWarning,
+  ListTree,
   Loader2,
+  Lock,
   Minus,
   Moon,
   Plus,
@@ -14,7 +16,16 @@ import {
   X,
 } from 'lucide-react';
 import type * as PdfJsTypes from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { buildPdfLoadParams, loadPdfJs } from '../core/doc/pdfParser';
+import {
+  MAX_PDF_DPR,
+  buildPdfLoadParams,
+  computeSafeCanvasRenderSize,
+  joinPdfPageTextItems,
+  loadPdfJs,
+  sanitizePdfExternalUrl,
+  type PdfTextRun,
+} from '../core/doc/pdfParser';
+import { htmlIntentBridge } from '../native/htmlIntentBridge';
 import { BACK_PRIORITY, useBackHandler } from './useBackHandler';
 
 export interface PdfViewerProps {
@@ -33,6 +44,7 @@ export interface PdfViewerProps {
 type PdfJsModule = typeof PdfJsTypes;
 type PdfDocumentProxy = PdfJsTypes.PDFDocumentProxy;
 type PdfRenderTask = PdfJsTypes.RenderTask;
+type PdfRefProxy = Parameters<PdfDocumentProxy['getPageIndex']>[0];
 
 interface PageNaturalSize {
   width: number;
@@ -52,13 +64,32 @@ interface SearchMatch {
   rects: SearchMatchRect[];
 }
 
-interface CachedPageTextItem {
-  str: string;
+type CachedPageTextItem = PdfTextRun;
+
+interface CachedPdfLink {
   /** Normalized 0..1 bounding box in top-left page coordinates */
   left: number;
   top: number;
   width: number;
   height: number;
+  dest: string | unknown[] | null;
+  url: string | null;
+}
+
+interface FlatPdfOutlineItem {
+  id: string;
+  title: string;
+  dest: string | unknown[] | null;
+  url: string | null;
+  depth: number;
+}
+
+interface RawOutlineNode {
+  title?: string;
+  dest?: string | unknown[] | null;
+  url?: string | null;
+  unsafeUrl?: string;
+  items?: RawOutlineNode[];
 }
 
 const ZOOM_STEPS = [100, 125, 150, 200, 250, 300, 400] as const;
@@ -69,6 +100,16 @@ const RB_MAX_ZOOM = 440;
 const SPRING_DURATION_MS = 220;
 const SPRING_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
 const EVICT_PAGE_DISTANCE = 8;
+const MAX_CONCURRENT_RENDERS = 2;
+const MAX_TEXT_CACHE_PAGES = 48;
+const MAX_OUTLINE_ENTRIES = 1000;
+const MAX_OUTLINE_DEPTH = 4;
+const MAX_OUTLINE_WALK_DEPTH = 32;
+
+interface ActiveRenderEntry {
+  task: PdfRenderTask;
+  renderKey: string;
+}
 
 function applyPdfZoomRubberband(rawZoom: number): number {
   if (rawZoom >= MIN_PINCH_ZOOM && rawZoom <= MAX_PINCH_ZOOM) return rawZoom;
@@ -85,6 +126,12 @@ function isPdfInteractiveTarget(target: EventTarget | null): boolean {
   const el = node && node.nodeType === 3 ? node.parentElement : (node as HTMLElement | null);
   if (!el || el.nodeType !== 1) return false;
   return Boolean(el.closest('a,button,input,textarea,select,label,summary,[role="button"],[contenteditable]'));
+}
+
+function hasActiveTextSelection(): boolean {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false;
+  const sel = window.getSelection();
+  return Boolean(sel && !sel.isCollapsed && sel.toString().trim().length > 0);
 }
 
 interface PinchRestoreTarget {
@@ -118,19 +165,84 @@ function isCancelledError(err: unknown): boolean {
   return name === 'RenderingCancelledException' || name === 'AbortException';
 }
 
-function describePdfLoadError(err: unknown): { title: string; detail: string } {
-  const name = (err as { name?: string } | null)?.name ?? '';
-  const message = (err as { message?: string } | null)?.message ?? '';
+function isPasswordError(err: unknown): { isPassword: boolean; incorrect: boolean } {
+  if (!err || typeof err !== 'object') return { isPassword: false, incorrect: false };
+  const e = err as { name?: string; message?: string; code?: number };
+  const name = e.name ?? '';
+  const message = e.message ?? '';
   if (name === 'PasswordException' || /password/i.test(message)) {
+    // pdfjs PasswordResponses: NEED_PASSWORD = 1, INCORRECT_PASSWORD = 2
     return {
-      title: '该 PDF 已受密码保护',
-      detail: '离线内置阅读器暂不支持输入密码解密，可使用系统其他应用打开查看。',
+      isPassword: true,
+      incorrect: e.code === 2 || /incorrect/i.test(message),
     };
   }
+  return { isPassword: false, incorrect: false };
+}
+
+function describePdfLoadError(): { title: string; detail: string } {
   return {
     title: 'PDF 无法渲染',
     detail: '文件可能已损坏、不完整或包含暂不支持的编码格式，可尝试用其他应用打开。',
   };
+}
+
+function flattenPdfOutline(nodes: RawOutlineNode[] | null | undefined): FlatPdfOutlineItem[] {
+  if (!Array.isArray(nodes) || nodes.length === 0) return [];
+  const out: FlatPdfOutlineItem[] = [];
+  const visited = new WeakSet<object>();
+  let seq = 0;
+
+  const walk = (list: RawOutlineNode[], depth: number) => {
+    if (depth > MAX_OUTLINE_WALK_DEPTH) return;
+    for (const node of list) {
+      if (out.length >= MAX_OUTLINE_ENTRIES) return;
+      if (!node || typeof node !== 'object' || visited.has(node)) continue;
+      visited.add(node);
+      const rawTitle = typeof node.title === 'string' ? node.title.replace(/\s+/g, ' ').trim() : '';
+      const dest = node.dest ?? null;
+      const url = sanitizePdfExternalUrl(node.url ?? node.unsafeUrl);
+      if (rawTitle) {
+        out.push({
+          id: `ol_${seq++}`,
+          title: rawTitle,
+          dest,
+          url,
+          depth: Math.min(depth, MAX_OUTLINE_DEPTH),
+        });
+      }
+      if (Array.isArray(node.items) && node.items.length > 0) {
+        walk(node.items, depth + 1);
+      }
+    }
+  };
+
+  walk(nodes, 0);
+  return out;
+}
+
+async function resolvePdfDestinationPage(
+  doc: PdfDocumentProxy,
+  dest: string | unknown[] | null | undefined
+): Promise<number | null> {
+  if (!dest) return null;
+  try {
+    const resolved = typeof dest === 'string' ? await doc.getDestination(dest) : dest;
+    if (!Array.isArray(resolved) || resolved.length === 0) return null;
+    const ref = resolved[0];
+    if (typeof ref === 'number' && Number.isFinite(ref)) {
+      return ref + 1;
+    }
+    if (ref && typeof ref === 'object') {
+      const idx = await doc.getPageIndex(ref as PdfRefProxy);
+      if (typeof idx === 'number' && Number.isFinite(idx)) {
+        return idx + 1;
+      }
+    }
+  } catch {
+    // Ignore unresolvable or malformed PDF destinations
+  }
+  return null;
 }
 
 export const PdfViewer: React.FC<PdfViewerProps> = memo(
@@ -150,6 +262,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
     const contentRef = useRef<HTMLDivElement | null>(null);
     const findInputRef = useRef<HTMLInputElement | null>(null);
     const pageInputRef = useRef<HTMLInputElement | null>(null);
+    const passwordInputRef = useRef<HTMLInputElement | null>(null);
 
     const onPageCountRef = useRef(onPageCountResolved);
     onPageCountRef.current = onPageCountResolved;
@@ -158,10 +271,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
     const pdfJsRef = useRef<PdfJsModule | null>(null);
     const pageElMapRef = useRef<Map<number, HTMLDivElement>>(new Map());
     const canvasMapRef = useRef<Map<number, HTMLCanvasElement>>(new Map());
-    const renderTasksRef = useRef<Map<number, PdfRenderTask>>(new Map());
+    const renderTasksRef = useRef<Map<number, ActiveRenderEntry>>(new Map());
     const renderedKeyRef = useRef<Map<number, string>>(new Map());
     const visiblePagesRef = useRef<Set<number>>(new Set());
     const textCacheRef = useRef<Map<number, CachedPageTextItem[]>>(new Map());
+    const linksCacheRef = useRef<Map<number, CachedPdfLink[]>>(new Map());
     const scrollRestoredForKeyRef = useRef<string | null>(null);
     const searchSeqRef = useRef(0);
 
@@ -173,6 +287,38 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
     const [pageSizes, setPageSizes] = useState<Record<number, PageNaturalSize>>({});
     const [defaultPageSize, setDefaultPageSize] = useState<PageNaturalSize>(DEFAULT_PAGE_SIZE);
     const [containerWidth, setContainerWidth] = useState<number>(360);
+    const [renderedPages, setRenderedPages] = useState<Set<number>>(() => new Set());
+
+    const currentPageRef = useRef<number>(1);
+    currentPageRef.current = currentPage;
+    const activePagesSetRef = useRef<Set<number>>(new Set([1, 2]));
+    activePagesSetRef.current = new Set(activePages);
+    const pageSizesRef = useRef<Record<number, PageNaturalSize>>({});
+    pageSizesRef.current = pageSizes;
+    const defaultPageSizeRef = useRef<PageNaturalSize>(DEFAULT_PAGE_SIZE);
+    defaultPageSizeRef.current = defaultPageSize;
+
+    // Text selection & clickable link overlays for active pages
+    const [pageTextMap, setPageTextMap] = useState<Record<number, CachedPageTextItem[]>>({});
+    const [pageLinksMap, setPageLinksMap] = useState<Record<number, CachedPdfLink[]>>({});
+    const [pendingExternalUrl, setPendingExternalUrl] = useState<string | null>(null);
+
+    // Outline / bookmarks drawer
+    const [outlineItems, setOutlineItems] = useState<FlatPdfOutlineItem[]>([]);
+    const [outlineOpen, setOutlineOpen] = useState(false);
+
+    // Offline password unlock state (scoped to current bytes instance)
+    const [passwordReq, setPasswordReq] = useState<{
+      forBytes: Uint8Array;
+      password?: string;
+      attempt: number;
+    }>(() => ({ forBytes: bytes, password: undefined, attempt: 0 }));
+    const [passwordNeeded, setPasswordNeeded] = useState(false);
+    const [passwordError, setPasswordError] = useState<string | null>(null);
+    const [passwordDraft, setPasswordDraft] = useState('');
+
+    const activePassword = passwordReq.forBytes === bytes ? passwordReq.password : undefined;
+    const activePasswordAttempt = passwordReq.forBytes === bytes ? passwordReq.attempt : 0;
 
     // Reader toolbar states
     const [zoomPct, setZoomPct] = useState<number>(100);
@@ -209,11 +355,13 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
       BACK_PRIORITY.SHEET
     );
     useBackHandler(pageJumpOpen, () => setPageJumpOpen(false), BACK_PRIORITY.SHEET);
+    useBackHandler(outlineOpen, () => setOutlineOpen(false), BACK_PRIORITY.SHEET + 1);
+    useBackHandler(Boolean(pendingExternalUrl), () => setPendingExternalUrl(null), BACK_PRIORITY.MODAL);
 
     const cancelAllRenderTasks = useCallback(() => {
-      renderTasksRef.current.forEach((task) => {
+      renderTasksRef.current.forEach((entry) => {
         try {
-          task.cancel();
+          entry.task.cancel();
         } catch {
           // Ignore already completed render tasks
         }
@@ -221,8 +369,18 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
       renderTasksRef.current.clear();
     }, []);
 
+    // Reset password draft & release previous PDF bytes/password references when switching documents
+    useEffect(() => {
+      setPasswordDraft('');
+      setPasswordError(null);
+      setPasswordNeeded(false);
+      setPasswordReq((prev) =>
+        prev.forBytes === bytes ? prev : { forBytes: bytes, password: undefined, attempt: 0 }
+      );
+    }, [bytes]);
+
     // Track scroll container width for responsive fit-to-width rendering
-    const hasLoadError = Boolean(loadError);
+    const hasBlockingView = Boolean(loadError) || passwordNeeded;
     useEffect(() => {
       const el = scrollRef.current;
       if (!el) return;
@@ -239,9 +397,9 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
       }
       window.addEventListener('resize', updateWidth);
       return () => window.removeEventListener('resize', updateWidth);
-    }, [hasLoadError]);
+    }, [hasBlockingView]);
 
-    // Load PDF document when bytes change, with full cancellation & destroy cleanup
+    // Load PDF document when bytes (or password attempt) change, with full cancellation & destroy cleanup
     useEffect(() => {
       let disposed = false;
       let loadingTask: ReturnType<PdfJsModule['getDocument']> | null = null;
@@ -251,6 +409,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
       renderedKeyRef.current.clear();
       visiblePagesRef.current.clear();
       textCacheRef.current.clear();
+      linksCacheRef.current.clear();
       scrollRestoredForKeyRef.current = null;
       searchSeqRef.current++;
 
@@ -261,6 +420,12 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
       setActivePages([1, 2]);
       setPageSizes({});
       setDefaultPageSize(DEFAULT_PAGE_SIZE);
+      setRenderedPages(new Set());
+      setPageTextMap({});
+      setPageLinksMap({});
+      setPendingExternalUrl(null);
+      setOutlineItems([]);
+      setOutlineOpen(false);
       setMatches([]);
       setActiveMatchIdx(-1);
       setFindQuery('');
@@ -280,7 +445,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
           if (disposed) return;
           pdfJsRef.current = pdfjs;
 
-          loadingTask = pdfjs.getDocument(buildPdfLoadParams(bytes));
+          loadingTask = pdfjs.getDocument(buildPdfLoadParams(bytes, activePassword));
           const doc = await loadingTask.promise;
           if (disposed) {
             await doc.destroy().catch(() => {});
@@ -288,6 +453,9 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
           }
           loadedDoc = doc;
           pdfDocRef.current = doc;
+
+          setPasswordNeeded(false);
+          setPasswordError(null);
 
           const count = doc.numPages || 0;
           if (count > 0) {
@@ -307,15 +475,47 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
             }
           }
 
+          // Load PDF bookmarks/outline non-blockingly
+          void doc
+            .getOutline()
+            .then((rawOutline) => {
+              if (disposed || pdfDocRef.current !== doc) return;
+              const flat = flattenPdfOutline(rawOutline as RawOutlineNode[] | null);
+              setOutlineItems(flat);
+            })
+            .catch(() => {
+              // Outline unavailable or malformed
+            });
+
           if (disposed) return;
           setPageCount(count);
           setActivePages(count > 1 ? [1, 2] : count === 1 ? [1] : []);
           setLoading(false);
           onPageCountRef.current?.(count);
         } catch (err) {
+          if (loadingTask) {
+            void loadingTask.destroy().catch(() => {});
+            loadingTask = null;
+          }
           if (disposed || isCancelledError(err)) return;
           setLoading(false);
-          setLoadError(describePdfLoadError(err));
+          const pwCheck = isPasswordError(err);
+          if (pwCheck.isPassword) {
+            setPasswordNeeded(true);
+            setLoadError(null);
+            if (pwCheck.incorrect || activePassword !== undefined) {
+              setPasswordError('密码不正确，请重试');
+            } else {
+              setPasswordError(null);
+            }
+            requestAnimationFrame(() => {
+              passwordInputRef.current?.focus();
+              passwordInputRef.current?.select();
+            });
+            return;
+          }
+          setPasswordNeeded(false);
+          setLoadError(describePdfLoadError());
         }
       })();
 
@@ -330,7 +530,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
           void loadingTask.destroy().catch(() => {});
         }
       };
-    }, [bytes, cancelAllRenderTasks]);
+    }, [bytes, activePassword, activePasswordAttempt, cancelAllRenderTasks]);
 
     useEffect(() => {
       if (hideFloatingTools) {
@@ -407,7 +607,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
     useEffect(() => {
       const scrollEl = scrollRef.current;
       const contentEl = contentRef.current;
-      if (!scrollEl || !contentEl || hasLoadError || pageCount <= 0) return;
+      if (!scrollEl || !contentEl || hasBlockingView || pageCount <= 0) return;
 
       let active = false;
       let ready = false;
@@ -748,6 +948,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
         }
         if (e.touches.length === 0) {
           if (!tapMoved && !wasMultiTouch) {
+            if (hasActiveTextSelection()) {
+              lastTapTime = 0;
+              wasMultiTouch = false;
+              return;
+            }
             const now = performance.now();
             if (now - tapStartTime < 300 && !isPdfInteractiveTarget(tapTarget)) {
               if (
@@ -787,7 +992,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
         scrollEl.removeEventListener('touchend', onTouchEnd);
         scrollEl.removeEventListener('touchcancel', onTouchCancel);
       };
-    }, [hasLoadError, pageCount]);
+    }, [hasBlockingView, pageCount]);
 
     // Keyboard shortcut Ctrl/Cmd + F for in-PDF search
     useEffect(() => {
@@ -885,7 +1090,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
     }, [pageCount]);
 
     const computePageDisplayBox = useCallback(
-      (pageNum: number): { cssWidth: number; cssHeight: number; scale: number } => {
+      (pageNum: number): { cssWidth: number; cssHeight: number; scale: number; natural: PageNaturalSize } => {
         const natural = pageSizes[pageNum] ?? defaultPageSize;
         const maxFitWidth = Math.min(containerWidth, 920);
         const fitScale = maxFitWidth / Math.max(1, natural.width);
@@ -894,25 +1099,27 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
           cssWidth: Math.max(120, Math.round(natural.width * scale)),
           cssHeight: Math.max(120, Math.round(natural.height * scale)),
           scale,
+          natural,
         };
       },
       [pageSizes, defaultPageSize, containerWidth, zoomPct]
     );
 
-    // Render active pages onto HiDPI canvases and recycle distant canvases (>8 pages away)
+    // Zero-flash double-buffered HiDPI canvas renderer with GPU budget cap & prioritized concurrency-2 queue
     useEffect(() => {
       const doc = pdfDocRef.current;
       if (!doc || pageCount <= 0) return;
 
       const activeSet = new Set(activePages);
+      const evictedPages: number[] = [];
 
-      // 1) Recycle far-away canvases (> 8 pages from currentPage) to free mobile memory
+      // 1) Recycle far-away canvases (> EVICT_PAGE_DISTANCE pages from currentPage) to free mobile memory
       renderedKeyRef.current.forEach((_, p) => {
         if (!activeSet.has(p) && Math.abs(p - currentPage) > EVICT_PAGE_DISTANCE) {
           const running = renderTasksRef.current.get(p);
           if (running) {
             try {
-              running.cancel();
+              running.task.cancel();
             } catch {
               // Ignore
             }
@@ -924,14 +1131,38 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
             canvas.height = 0;
           }
           renderedKeyRef.current.delete(p);
+          evictedPages.push(p);
         }
       });
 
-      // Cancel in-flight render tasks for pages that scrolled out of activeSet
-      Array.from(renderTasksRef.current.entries()).forEach(([p, task]) => {
+      if (evictedPages.length > 0) {
+        setRenderedPages((prev) => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const p of evictedPages) {
+            if (next.delete(p)) changed = true;
+          }
+          return changed ? next : prev;
+        });
+      }
+
+      // Evict far-away cached text & link annotations to keep memory bounded on 500+ page PDFs
+      linksCacheRef.current.forEach((_, p) => {
+        if (!activeSet.has(p) && Math.abs(p - currentPage) > EVICT_PAGE_DISTANCE) {
+          linksCacheRef.current.delete(p);
+        }
+      });
+      textCacheRef.current.forEach((_, p) => {
+        if (!activeSet.has(p) && Math.abs(p - currentPage) > EVICT_PAGE_DISTANCE) {
+          textCacheRef.current.delete(p);
+        }
+      });
+
+      // Cancel in-flight render tasks ONLY for pages that scrolled out of activeSet
+      Array.from(renderTasksRef.current.entries()).forEach(([p, entry]) => {
         if (!activeSet.has(p)) {
           try {
-            task.cancel();
+            entry.task.cancel();
           } catch {
             // Ignore
           }
@@ -939,22 +1170,42 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
         }
       });
 
-      let cancelled = false;
-      const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+      let queueStopped = false;
+      const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, MAX_PDF_DPR) : 1;
+      const effectiveFitWidth = Math.min(containerWidth, 920);
+
+      const computeExpectedKey = (pageNum: number) => {
+        const natural = pageSizesRef.current[pageNum] ?? defaultPageSizeRef.current;
+        const scale = (effectiveFitWidth / Math.max(1, natural.width)) * (zoomPct / 100);
+        const cssW = Math.max(120, Math.round(natural.width * scale));
+        const cssH = Math.max(120, Math.round(natural.height * scale));
+        const safe = computeSafeCanvasRenderSize(natural.width, natural.height, scale, dpr);
+        return `${cssW}x${cssH}@${safe.width}x${safe.height}`;
+      };
+
+      // Prioritize currentPage (0), then +1, then -1, then remaining active pages by distance
+      const prioritizedPages = [...activePages].sort((a, b) => {
+        const da = Math.abs(a - currentPage);
+        const db = Math.abs(b - currentPage);
+        if (da !== db) return da - db;
+        return b - a;
+      });
 
       const renderPage = async (pageNum: number) => {
-        const canvas = canvasMapRef.current.get(pageNum);
-        if (!canvas || cancelled) return;
+        const visibleCanvas = canvasMapRef.current.get(pageNum);
+        if (!visibleCanvas || queueStopped || pdfDocRef.current !== doc) return;
 
-        const { cssWidth, cssHeight } = computePageDisplayBox(pageNum);
-        const renderKey = `${cssWidth}x${cssHeight}@${dpr}`;
-        if (renderedKeyRef.current.get(pageNum) === renderKey) return;
+        const expectedKey = computeExpectedKey(pageNum);
+        if (renderedKeyRef.current.get(pageNum) === expectedKey) return;
 
-        // Cancel any previous in-flight render task for this page
-        const prevTask = renderTasksRef.current.get(pageNum);
-        if (prevTask) {
+        // Keep matching in-flight renders alive across scroll ticks to avoid render starvation
+        const existingInFlight = renderTasksRef.current.get(pageNum);
+        if (existingInFlight) {
+          if (existingInFlight.renderKey === expectedKey) {
+            return;
+          }
           try {
-            prevTask.cancel();
+            existingInFlight.task.cancel();
           } catch {
             // Ignore
           }
@@ -963,65 +1214,118 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
 
         let page: Awaited<ReturnType<PdfDocumentProxy['getPage']>> | null = null;
         let renderTask: PdfRenderTask | null = null;
+        let offscreen: HTMLCanvasElement | null = null;
+
         try {
           page = await doc.getPage(pageNum);
-          if (cancelled || pdfDocRef.current !== doc) {
+          if (pdfDocRef.current !== doc || !activePagesSetRef.current.has(pageNum)) {
             return;
           }
 
           const baseVp = page.getViewport({ scale: 1 });
           if (baseVp.width > 0 && baseVp.height > 0) {
-            setPageSizes((prev) => {
-              const existing = prev[pageNum];
-              if (
-                existing &&
-                Math.abs(existing.width - baseVp.width) < 1 &&
-                Math.abs(existing.height - baseVp.height) < 1
-              ) {
-                return prev;
-              }
-              return { ...prev, [pageNum]: { width: baseVp.width, height: baseVp.height } };
-            });
+            const existingSize = pageSizesRef.current[pageNum];
+            if (
+              !existingSize ||
+              Math.abs(existingSize.width - baseVp.width) >= 1 ||
+              Math.abs(existingSize.height - baseVp.height) >= 1
+            ) {
+              const nextSize = { width: baseVp.width, height: baseVp.height };
+              pageSizesRef.current = { ...pageSizesRef.current, [pageNum]: nextSize };
+              setPageSizes((prev) => {
+                const prevSize = prev[pageNum];
+                if (
+                  prevSize &&
+                  Math.abs(prevSize.width - baseVp.width) < 1 &&
+                  Math.abs(prevSize.height - baseVp.height) < 1
+                ) {
+                  return prev;
+                }
+                return { ...prev, [pageNum]: nextSize };
+              });
+            }
           }
 
-          const effectiveFitWidth = Math.min(containerWidth, 920);
           const actualScale = (effectiveFitWidth / Math.max(1, baseVp.width)) * (zoomPct / 100);
-          const renderViewport = page.getViewport({ scale: actualScale * dpr });
+          const safeSize = computeSafeCanvasRenderSize(baseVp.width, baseVp.height, actualScale, dpr);
+          const renderViewport = page.getViewport({ scale: safeSize.renderScale });
           const targetCssW = Math.max(120, Math.round(baseVp.width * actualScale));
           const targetCssH = Math.max(120, Math.round(baseVp.height * actualScale));
-          const actualRenderKey = `${targetCssW}x${targetCssH}@${dpr}`;
+          const actualRenderKey = `${targetCssW}x${targetCssH}@${safeSize.width}x${safeSize.height}`;
 
-          const targetCanvas = canvasMapRef.current.get(pageNum);
-          if (!targetCanvas || cancelled || pdfDocRef.current !== doc) {
+          if (renderedKeyRef.current.get(pageNum) === actualRenderKey) {
             return;
           }
 
-          targetCanvas.width = Math.max(1, Math.floor(renderViewport.width));
-          targetCanvas.height = Math.max(1, Math.floor(renderViewport.height));
+          const currentInFlight = renderTasksRef.current.get(pageNum);
+          if (currentInFlight) {
+            if (currentInFlight.renderKey === actualRenderKey) {
+              return;
+            }
+            try {
+              currentInFlight.task.cancel();
+            } catch {
+              // Ignore
+            }
+            renderTasksRef.current.delete(pageNum);
+          }
 
-          const ctx = targetCanvas.getContext('2d', { alpha: false });
-          if (!ctx) {
+          if (pdfDocRef.current !== doc || !activePagesSetRef.current.has(pageNum)) {
             return;
           }
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
+
+          // Render offscreen first for zero-flash atomic blit onto the visible canvas
+          offscreen = document.createElement('canvas');
+          offscreen.width = safeSize.width;
+          offscreen.height = safeSize.height;
+
+          const offCtx = offscreen.getContext('2d', { alpha: false });
+          if (!offCtx) {
+            return;
+          }
+          offCtx.fillStyle = '#ffffff';
+          offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
 
           renderTask = page.render({
-            canvasContext: ctx,
+            canvasContext: offCtx,
             viewport: renderViewport,
           });
-          renderTasksRef.current.set(pageNum, renderTask);
+          renderTasksRef.current.set(pageNum, { task: renderTask, renderKey: actualRenderKey });
 
           await renderTask.promise;
-          if (!cancelled && renderTasksRef.current.get(pageNum) === renderTask) {
-            renderedKeyRef.current.set(pageNum, actualRenderKey);
+
+          if (
+            pdfDocRef.current === doc &&
+            renderTasksRef.current.get(pageNum)?.task === renderTask
+          ) {
+            const targetCanvas = canvasMapRef.current.get(pageNum);
+            if (targetCanvas) {
+              targetCanvas.width = offscreen.width;
+              targetCanvas.height = offscreen.height;
+              const targetCtx = targetCanvas.getContext('2d', { alpha: false });
+              if (targetCtx) {
+                targetCtx.drawImage(offscreen, 0, 0);
+              }
+              renderedKeyRef.current.set(pageNum, actualRenderKey);
+              setRenderedPages((prev) => {
+                if (prev.has(pageNum)) return prev;
+                const next = new Set(prev);
+                next.add(pageNum);
+                return next;
+              });
+            }
           }
         } catch (err) {
           if (!isCancelledError(err)) {
             // Non-fatal single-page render error
           }
         } finally {
-          if (renderTask && renderTasksRef.current.get(pageNum) === renderTask) {
+          if (offscreen) {
+            offscreen.width = 0;
+            offscreen.height = 0;
+            offscreen = null;
+          }
+          if (renderTask && renderTasksRef.current.get(pageNum)?.task === renderTask) {
             renderTasksRef.current.delete(pageNum);
           }
           if (page) {
@@ -1034,14 +1338,31 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
         }
       };
 
-      for (const p of activePages) {
-        void renderPage(p);
+      const pendingPages = prioritizedPages.filter((p) => {
+        const expectedKey = computeExpectedKey(p);
+        if (renderedKeyRef.current.get(p) === expectedKey) return false;
+        const inFlight = renderTasksRef.current.get(p);
+        if (inFlight && inFlight.renderKey === expectedKey) return false;
+        return true;
+      });
+
+      let cursor = 0;
+      const runWorker = async () => {
+        while (!queueStopped && cursor < pendingPages.length) {
+          const nextPage = pendingPages[cursor++];
+          await renderPage(nextPage);
+        }
+      };
+
+      const concurrency = Math.min(MAX_CONCURRENT_RENDERS, pendingPages.length);
+      for (let i = 0; i < concurrency; i++) {
+        void runWorker();
       }
 
       return () => {
-        cancelled = true;
+        queueStopped = true;
       };
-    }, [activePages, currentPage, pageCount, containerWidth, zoomPct, computePageDisplayBox]);
+    }, [activePages, currentPage, pageCount, containerWidth, zoomPct]);
 
     // Jump to a specific 1-based page number
     const scrollToPage = useCallback(
@@ -1064,6 +1385,53 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
         container.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
       },
       [pageCount]
+    );
+
+    // Jump directly to a search match's vertical position inside its page
+    const scrollToMatch = useCallback(
+      (match: SearchMatch, smooth = true) => {
+        const clamped = Math.max(1, Math.min(pageCount, Math.floor(match.pageNum)));
+        const pageEl = pageElMapRef.current.get(clamped);
+        const scrollEl = scrollRef.current;
+        if (!pageEl || !scrollEl) {
+          scrollToPage(clamped, smooth);
+          return;
+        }
+
+        setCurrentPage(clamped);
+        setActivePages(() => {
+          const arr: number[] = [];
+          if (clamped - 1 >= 1) arr.push(clamped - 1);
+          arr.push(clamped);
+          if (clamped + 1 <= pageCount) arr.push(clamped + 1);
+          return arr;
+        });
+
+        const firstRect = match.rects[0];
+        const top = firstRect
+          ? Math.max(
+              0,
+              Math.round(
+                pageEl.offsetTop +
+                  firstRect.top * pageEl.offsetHeight -
+                  scrollEl.clientHeight * 0.35
+              )
+            )
+          : Math.max(0, pageEl.offsetTop - 12);
+        const left =
+          firstRect && scrollEl.scrollWidth > scrollEl.clientWidth + 4
+            ? Math.max(
+                0,
+                Math.round(
+                  pageEl.offsetLeft +
+                    (firstRect.left + firstRect.width * 0.5) * pageEl.offsetWidth -
+                    scrollEl.clientWidth * 0.5
+                )
+              )
+            : scrollEl.scrollLeft;
+        scrollEl.scrollTo({ top, left, behavior: smooth ? 'smooth' : 'auto' });
+      },
+      [pageCount, scrollToPage]
     );
 
     const handlePageJumpSubmit = useCallback(
@@ -1113,42 +1481,204 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
       [applyToolbarZoom]
     );
 
-    // Cross-page PDF text extraction & search
-    const getOrExtractPageText = useCallback(async (doc: PdfDocumentProxy, pageNum: number) => {
-      const cached = textCacheRef.current.get(pageNum);
-      if (cached) return cached;
-
-      const pdfjs = pdfJsRef.current;
-      const page = await doc.getPage(pageNum);
-      try {
-        const viewport = page.getViewport({ scale: 1 });
-        const content = await page.getTextContent();
-        const items: CachedPageTextItem[] = [];
-        const vpW = Math.max(1, viewport.width);
-        const vpH = Math.max(1, viewport.height);
-
-        for (const rawItem of content.items) {
-          if (!('str' in rawItem) || !rawItem.str) continue;
-          const str = rawItem.str;
-          const tx = pdfjs?.Util?.transform
-            ? pdfjs.Util.transform(viewport.transform, rawItem.transform)
-            : [1, 0, 0, 1, rawItem.transform[4], vpH - rawItem.transform[5]];
-          const fontHeight = Math.hypot(tx[2], tx[3]) || Math.abs(rawItem.height) || 12;
-          const itemWidth = Math.max(rawItem.width || fontHeight * str.length * 0.5, 4);
-          const left = Math.max(0, Math.min(1, tx[4] / vpW));
-          const top = Math.max(0, Math.min(1, (tx[5] - fontHeight * 0.85) / vpH));
-          const width = Math.max(0.005, Math.min(1 - left, itemWidth / vpW));
-          const height = Math.max(0.008, Math.min(1 - top, (fontHeight * 1.15) / vpH));
-          items.push({ str, left, top, width, height });
-        }
-
-        textCacheRef.current.set(pageNum, items);
-        return items;
-      } finally {
-        page.cleanup();
+    // Bounded LRU helper for textCacheRef so 500+ page PDFs never leak memory on Android WebView
+    const putTextCache = useCallback((pageNum: number, items: CachedPageTextItem[]) => {
+      const cache = textCacheRef.current;
+      if (cache.has(pageNum)) cache.delete(pageNum);
+      cache.set(pageNum, items);
+      while (cache.size > MAX_TEXT_CACHE_PAGES) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        cache.delete(oldest);
       }
     }, []);
 
+    // Cross-page PDF text extraction with bounded LRU caching + rotation/scaleX metadata
+    const getOrExtractPageText = useCallback(
+      async (doc: PdfDocumentProxy, pageNum: number, options?: { retainCache?: boolean }) => {
+        const cache = textCacheRef.current;
+        const cached = cache.get(pageNum);
+        if (cached) {
+          // Touch LRU order
+          cache.delete(pageNum);
+          cache.set(pageNum, cached);
+          return cached;
+        }
+
+        const pdfjs = pdfJsRef.current;
+        const page = await doc.getPage(pageNum);
+        try {
+          const viewport = page.getViewport({ scale: 1 });
+          const content = await page.getTextContent();
+          const items: CachedPageTextItem[] = [];
+          const vpW = Math.max(1, viewport.width);
+          const vpH = Math.max(1, viewport.height);
+
+          for (const rawItem of content.items) {
+            if (!('str' in rawItem) || !rawItem.str) continue;
+            const str = rawItem.str;
+            const tx = pdfjs?.Util?.transform
+              ? pdfjs.Util.transform(viewport.transform, rawItem.transform)
+              : [1, 0, 0, 1, rawItem.transform[4], vpH - rawItem.transform[5]];
+            const rawAngle = Math.atan2(tx[1], tx[0]);
+            const angle = Math.abs(rawAngle) > 0.01 ? rawAngle : 0;
+            const fontHeight = Math.hypot(tx[2], tx[3]) || Math.abs(rawItem.height) || 12;
+            const fontWidth = Math.hypot(tx[0], tx[1]) || fontHeight;
+            const rawScaleX = fontHeight > 0 ? fontWidth / fontHeight : 1;
+            const scaleX = Math.max(0.5, Math.min(2.5, Number.isFinite(rawScaleX) ? rawScaleX : 1));
+            const itemWidth = Math.max(rawItem.width || fontHeight * str.length * 0.5, 4);
+            const left = Math.max(0, Math.min(1, tx[4] / vpW));
+            const top = Math.max(0, Math.min(1, (tx[5] - fontHeight * 0.85) / vpH));
+            const width = Math.max(0.005, Math.min(1 - left, itemWidth / vpW));
+            const height = Math.max(0.008, Math.min(1 - top, (fontHeight * 1.15) / vpH));
+            items.push({ str, left, top, width, height, angle, scaleX });
+          }
+
+          if (options?.retainCache !== false) {
+            putTextCache(pageNum, items);
+          }
+          return items;
+        } finally {
+          if (!renderTasksRef.current.has(pageNum)) {
+            try {
+              page.cleanup();
+            } catch {
+              // Ignore cleanup error
+            }
+          }
+        }
+      },
+      [putTextCache]
+    );
+
+    // Extract clickable Link annotations for a page (cached & evicted with distant pages)
+    const getOrExtractPageLinks = useCallback(async (doc: PdfDocumentProxy, pageNum: number) => {
+      const cached = linksCacheRef.current.get(pageNum);
+      if (cached) return cached;
+
+      const page = await doc.getPage(pageNum);
+      try {
+        const viewport = page.getViewport({ scale: 1 });
+        const vpW = Math.max(1, viewport.width);
+        const vpH = Math.max(1, viewport.height);
+        const rawAnns = await page.getAnnotations({ intent: 'display' });
+        const links: CachedPdfLink[] = [];
+
+        for (const ann of rawAnns) {
+          if (!ann || ann.subtype !== 'Link') continue;
+          if (!Array.isArray(ann.rect) || ann.rect.length !== 4) continue;
+          const rect = viewport.convertToViewportRectangle(ann.rect as [number, number, number, number]);
+          if (!Array.isArray(rect) || rect.length !== 4) continue;
+
+          const minX = Math.min(rect[0], rect[2]);
+          const maxX = Math.max(rect[0], rect[2]);
+          const minY = Math.min(rect[1], rect[3]);
+          const maxY = Math.max(rect[1], rect[3]);
+          const left = Math.max(0, Math.min(1, minX / vpW));
+          const top = Math.max(0, Math.min(1, minY / vpH));
+          const width = Math.max(0.005, Math.min(1 - left, (maxX - minX) / vpW));
+          const height = Math.max(0.005, Math.min(1 - top, (maxY - minY) / vpH));
+
+          const dest = ann.dest ?? null;
+          const url = sanitizePdfExternalUrl(ann.url ?? ann.unsafeUrl);
+          if (dest !== null || url !== null) {
+            links.push({ left, top, width, height, dest, url });
+          }
+        }
+
+        linksCacheRef.current.set(pageNum, links);
+        return links;
+      } finally {
+        if (!renderTasksRef.current.has(pageNum)) {
+          try {
+            page.cleanup();
+          } catch {
+            // Ignore cleanup error
+          }
+        }
+      }
+    }, []);
+
+    // Populate lightweight selectable text layer + clickable link overlays for activePages only
+    useEffect(() => {
+      const doc = pdfDocRef.current;
+      if (!doc || pageCount <= 0 || activePages.length === 0) return;
+
+      let cancelled = false;
+      const activeSet = new Set(activePages);
+
+      // Prune DOM overlay maps to activePages to keep node count low
+      setPageTextMap((prev) => {
+        const keys = Object.keys(prev);
+        if (keys.every((k) => activeSet.has(Number(k)))) return prev;
+        const next: Record<number, CachedPageTextItem[]> = {};
+        for (const k of keys) {
+          const num = Number(k);
+          if (activeSet.has(num)) next[num] = prev[num];
+        }
+        return next;
+      });
+      setPageLinksMap((prev) => {
+        const keys = Object.keys(prev);
+        if (keys.every((k) => activeSet.has(Number(k)))) return prev;
+        const next: Record<number, CachedPdfLink[]> = {};
+        for (const k of keys) {
+          const num = Number(k);
+          if (activeSet.has(num)) next[num] = prev[num];
+        }
+        return next;
+      });
+
+      const prioritized = [...activePages].sort((a, b) => {
+        const da = Math.abs(a - currentPage);
+        const db = Math.abs(b - currentPage);
+        if (da !== db) return da - db;
+        return b - a;
+      });
+
+      (async () => {
+        for (const p of prioritized) {
+          if (cancelled || pdfDocRef.current !== doc) return;
+          try {
+            const [items, links] = await Promise.all([
+              getOrExtractPageText(doc, p),
+              getOrExtractPageLinks(doc, p),
+            ]);
+            if (cancelled || pdfDocRef.current !== doc) return;
+            setPageTextMap((prev) => (prev[p] === items ? prev : { ...prev, [p]: items }));
+            setPageLinksMap((prev) => (prev[p] === links ? prev : { ...prev, [p]: links }));
+          } catch {
+            // Non-fatal overlay extraction failure
+          }
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+      };
+    }, [activePages, currentPage, pageCount, getOrExtractPageText, getOrExtractPageLinks]);
+
+    const handlePdfLinkActivate = useCallback(
+      async (dest: string | unknown[] | null, url: string | null) => {
+        const doc = pdfDocRef.current;
+        if (dest && doc) {
+          const targetPage = await resolvePdfDestinationPage(doc, dest);
+          if (pdfDocRef.current !== doc) return;
+          if (targetPage !== null && targetPage >= 1 && targetPage <= pageCount) {
+            scrollToPage(targetPage, true);
+            return;
+          }
+        }
+        if (doc && pdfDocRef.current !== doc) return;
+        const safeUrl = sanitizePdfExternalUrl(url);
+        if (safeUrl) {
+          setPendingExternalUrl(safeUrl);
+        }
+      },
+      [pageCount, scrollToPage]
+    );
+
+    // Cross-page search with smart CJK/English boundary joining + periodic main-thread yield
     useEffect(() => {
       const doc = pdfDocRef.current;
       const query = findQuery.trim().toLowerCase();
@@ -1170,31 +1700,22 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
           for (let p = 1; p <= pageCount && found.length < MAX_MATCHES; p++) {
             if (searchSeqRef.current !== seq || pdfDocRef.current !== doc) return;
             try {
-              const items = await getOrExtractPageText(doc, p);
+              const nearCurrent = Math.abs(p - currentPageRef.current) <= EVICT_PAGE_DISTANCE;
+              const items = await getOrExtractPageText(doc, p, { retainCache: nearCurrent });
               if (searchSeqRef.current !== seq) return;
 
-              // Search within individual items and across adjacent items on the same page
-              let joined = '';
-              const charToItem: Array<{ itemIdx: number; offsetInItem: number }> = [];
-              for (let idx = 0; idx < items.length; idx++) {
-                const s = items[idx].str;
-                for (let c = 0; c < s.length; c++) {
-                  charToItem.push({ itemIdx: idx, offsetInItem: c });
-                }
-                joined += s;
-              }
-
-              const lowerJoined = joined.toLowerCase();
+              const { lowerText: lowerJoined, lowerCharToItem: charToItem } = joinPdfPageTextItems(items);
               let pos = 0;
               while (pos < lowerJoined.length && found.length < MAX_MATCHES) {
                 const hit = lowerJoined.indexOf(query, pos);
                 if (hit === -1) break;
                 const end = hit + query.length;
 
-                // Collect bounding rects for the matched character span
+                // Collect bounding rects for the matched character span (skipping virtual spaces)
                 const rectsByItem = new Map<number, { start: number; end: number }>();
                 for (let k = hit; k < end && k < charToItem.length; k++) {
                   const mapping = charToItem[k];
+                  if (mapping.itemIdx < 0) continue;
                   const prev = rectsByItem.get(mapping.itemIdx);
                   if (!prev) {
                     rectsByItem.set(mapping.itemIdx, {
@@ -1202,7 +1723,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
                       end: mapping.offsetInItem + 1,
                     });
                   } else {
-                    prev.end = mapping.offsetInItem + 1;
+                    prev.end = Math.max(prev.end, mapping.offsetInItem + 1);
                   }
                 }
 
@@ -1226,6 +1747,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
             } catch {
               // Skip unreadable page during search
             }
+
+            // Yield to event loop every 8 pages so 300+ page PDFs never freeze touch input
+            if (p % 8 === 0) {
+              await new Promise<void>((r) => setTimeout(r, 0));
+            }
           }
 
           if (searchSeqRef.current !== seq) return;
@@ -1233,7 +1759,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
           setMatches(found);
           if (found.length > 0) {
             setActiveMatchIdx(0);
-            scrollToPage(found[0].pageNum, true);
+            scrollToMatch(found[0], true);
           } else {
             setActiveMatchIdx(-1);
           }
@@ -1241,16 +1767,33 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
       }, 180);
 
       return () => window.clearTimeout(timer);
-    }, [findOpen, findQuery, pageCount, getOrExtractPageText, scrollToPage]);
+    }, [findOpen, findQuery, pageCount, getOrExtractPageText, scrollToMatch]);
 
     const stepMatch = useCallback(
       (delta: number) => {
         if (matches.length === 0) return;
         const next = (activeMatchIdx + delta + matches.length) % matches.length;
         setActiveMatchIdx(next);
-        scrollToPage(matches[next].pageNum, true);
+        scrollToMatch(matches[next], true);
       },
-      [matches, activeMatchIdx, scrollToPage]
+      [matches, activeMatchIdx, scrollToMatch]
+    );
+
+    const handlePasswordSubmit = useCallback(
+      (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!passwordDraft) {
+          setPasswordError('请输入密码');
+          return;
+        }
+        setPasswordError(null);
+        setPasswordReq((prev) => ({
+          forBytes: bytes,
+          password: passwordDraft,
+          attempt: prev.forBytes === bytes ? prev.attempt + 1 : 1,
+        }));
+      },
+      [bytes, passwordDraft]
     );
 
     const matchesByPage = useMemo(() => {
@@ -1270,6 +1813,78 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
       () => Array.from({ length: pageCount }, (_, i) => i + 1),
       [pageCount]
     );
+
+    if (passwordNeeded) {
+      return (
+        <div
+          className={`flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center ${className}`}
+          style={{ background: 'var(--hv-bg)', color: 'var(--hv-text)' }}
+        >
+          <div
+            className="flex h-12 w-12 items-center justify-center rounded-2xl border shadow-sm"
+            style={{ background: 'var(--hv-surface)', borderColor: 'var(--hv-border)' }}
+          >
+            <Lock className="h-5 w-5 opacity-75" />
+          </div>
+          <div className="max-w-sm text-[15px] font-semibold">该 PDF 已受密码保护</div>
+          <p className="max-w-xs text-[13px] leading-relaxed" style={{ color: 'var(--hv-text-muted)' }}>
+            输入文档打开密码即可在本地离线解密查看。
+          </p>
+          {title && (
+            <p className="max-w-xs truncate text-xs opacity-60" title={title}>
+              {title}
+            </p>
+          )}
+          <form onSubmit={handlePasswordSubmit} className="mt-1 flex w-full max-w-xs flex-col gap-2.5">
+            <input
+              ref={passwordInputRef}
+              type="password"
+              autoComplete="current-password"
+              value={passwordDraft}
+              onChange={(e) => {
+                setPasswordDraft(e.target.value);
+                if (passwordError) setPasswordError(null);
+              }}
+              placeholder="输入 PDF 密码…"
+              aria-label="PDF 解密密码"
+              className="h-11 w-full rounded-xl border px-3.5 text-[14px] outline-none"
+              style={{
+                background: 'var(--hv-surface)',
+                borderColor: passwordError ? '#ef4444' : 'var(--hv-border)',
+                color: 'var(--hv-text)',
+              }}
+            />
+            {passwordError && (
+              <p className="text-left text-[12px] font-medium text-red-500">{passwordError}</p>
+            )}
+            <button
+              type="submit"
+              disabled={loading}
+              className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2 text-[14px] font-medium shadow-sm disabled:opacity-60"
+              style={{ background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }}
+            >
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+              解锁查看
+            </button>
+          </form>
+          {onOpenWithExternalApp && (
+            <button
+              type="button"
+              onClick={onOpenWithExternalApp}
+              className="mt-1 inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-[13px] font-medium opacity-80 hover:opacity-100"
+              style={{
+                background: 'var(--hv-surface)',
+                borderColor: 'var(--hv-border)',
+                color: 'var(--hv-text)',
+              }}
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              用其他应用打开
+            </button>
+          )}
+        </div>
+      );
+    }
 
     if (loadError) {
       return (
@@ -1308,6 +1923,8 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
         className={`relative h-full w-full overflow-hidden ${className}`}
         style={{ background: 'var(--hv-bg, #e5e7eb)', color: 'var(--hv-text)' }}
       >
+        <style>{`.hv-pdf-text-layer span::selection{background:rgba(59,130,246,0.28);color:transparent;}`}</style>
+
         {/* Top floating cross-page PDF search bar */}
         {findOpen && (
           <div
@@ -1407,6 +2024,9 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
             {pageNumbers.map((pageNum) => {
               const { cssWidth, cssHeight } = computePageDisplayBox(pageNum);
               const pageMatches = matchesByPage.get(pageNum);
+              const isRendered = renderedPages.has(pageNum);
+              const textItems = pageTextMap[pageNum];
+              const linkItems = pageLinksMap[pageNum];
 
               return (
                 <div
@@ -1434,6 +2054,57 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
                     aria-label={`${title} 第 ${pageNum} 页`}
                   />
 
+                  {/* Subtle neutral shimmer placeholder until first canvas blit completes */}
+                  {!isRendered && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 flex flex-col gap-3 bg-neutral-50 p-6 animate-pulse"
+                    >
+                      <div className="h-3.5 w-2/5 rounded bg-neutral-200/80" />
+                      <div className="mt-2 h-2.5 w-full rounded bg-neutral-200/65" />
+                      <div className="h-2.5 w-11/12 rounded bg-neutral-200/65" />
+                      <div className="h-2.5 w-4/5 rounded bg-neutral-200/65" />
+                      <div className="mt-4 h-2.5 w-full rounded bg-neutral-200/50" />
+                      <div className="h-2.5 w-5/6 rounded bg-neutral-200/50" />
+                    </div>
+                  )}
+
+                  {/* Lightweight transparent selectable text overlay for active pages */}
+                  {textItems && textItems.length > 0 && (
+                    <div
+                      className="hv-pdf-text-layer pointer-events-auto absolute inset-0 overflow-hidden"
+                      style={{ userSelect: 'text', WebkitUserSelect: 'text' }}
+                    >
+                      {textItems.map((item, idx) => {
+                        const hasAngle = Boolean(item.angle && Math.abs(item.angle) > 0.01);
+                        const sx = item.scaleX && Math.abs(item.scaleX - 1) > 0.02 ? item.scaleX : 1;
+                        const transform =
+                          hasAngle || sx !== 1
+                            ? `${hasAngle ? `rotate(${item.angle}rad) ` : ''}${sx !== 1 ? `scaleX(${sx.toFixed(3)})` : ''}`.trim()
+                            : undefined;
+                        return (
+                          <span
+                            key={idx}
+                            className="absolute select-text whitespace-pre leading-none"
+                            style={{
+                              left: `${item.left * 100}%`,
+                              top: `${item.top * 100}%`,
+                              minWidth: `${item.width * 100}%`,
+                              height: `${item.height * 100}%`,
+                              fontSize: `${Math.max(2, item.height * cssHeight * 0.84)}px`,
+                              color: 'transparent',
+                              cursor: 'text',
+                              transformOrigin: '0% 85%',
+                              transform,
+                            }}
+                          >
+                            {item.str}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {/* Search match highlight overlay */}
                   {pageMatches && pageMatches.length > 0 && (
                     <div className="pointer-events-none absolute inset-0">
@@ -1459,8 +2130,33 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
                     </div>
                   )}
 
+                  {/* Clickable PDF Link annotation layer */}
+                  {linkItems && linkItems.length > 0 && (
+                    <div className="pointer-events-none absolute inset-0 z-10">
+                      {linkItems.map((link, lIdx) => (
+                        <button
+                          key={lIdx}
+                          type="button"
+                          aria-label={link.url ? `打开链接 ${link.url}` : '跳转到文档内目标'}
+                          title={link.url ?? '跳转到文档内目标'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handlePdfLinkActivate(link.dest, link.url);
+                          }}
+                          className="pointer-events-auto absolute rounded-[2px] bg-transparent transition-colors hover:bg-blue-500/15 active:bg-blue-500/25 focus-visible:outline focus-visible:outline-1 focus-visible:outline-blue-500"
+                          style={{
+                            left: `${link.left * 100}%`,
+                            top: `${link.top * 100}%`,
+                            width: `${link.width * 100}%`,
+                            height: `${link.height * 100}%`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
+
                   {/* Subtle bottom-right page badge */}
-                  <div className="pointer-events-none absolute bottom-1.5 right-2 rounded bg-black/35 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white/90">
+                  <div className="pointer-events-none absolute bottom-1.5 right-2 z-10 rounded bg-black/35 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white/90">
                     {pageNum}
                   </div>
                 </div>
@@ -1495,7 +2191,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
                       max={pageCount}
                       value={pageJumpInput}
                       onChange={(e) => setPageJumpInput(e.target.value)}
-                      onBlur={() => handlePageJumpSubmit()}
+                      onBlur={() => setPageJumpOpen(false)}
                       onKeyDown={(e) => {
                         if (e.key === 'Escape') setPageJumpOpen(false);
                       }}
@@ -1526,6 +2222,25 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
                 )}
 
                 <span className="h-4 w-px opacity-20" style={{ background: 'var(--hv-text)' }} />
+
+                {/* Outline / Bookmarks button (shown when PDF has bookmarks) */}
+                {outlineItems.length > 0 && (
+                  <button
+                    type="button"
+                    aria-label="文档目录"
+                    title="目录"
+                    onClick={() => setOutlineOpen((v) => !v)}
+                    className="flex h-10 items-center gap-1 rounded-full px-2.5 text-[13px] font-medium transition-colors"
+                    style={
+                      outlineOpen
+                        ? { background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }
+                        : { opacity: 0.85 }
+                    }
+                  >
+                    <ListTree className="h-[17px] w-[17px]" />
+                    <span>目录</span>
+                  </button>
+                )}
 
                 {/* Cross-page text search */}
                 <button
@@ -1626,6 +2341,116 @@ export const PdfViewer: React.FC<PdfViewerProps> = memo(
               }}
             >
               {toolsOpen ? <X className="h-5 w-5" /> : <SlidersHorizontal className="h-5 w-5" />}
+            </button>
+          </div>
+        )}
+
+        {/* PDF Bookmarks / Outline minimalist slide-up sheet */}
+        {outlineOpen && outlineItems.length > 0 && (
+          <div className="absolute inset-0 z-40 flex flex-col justify-end">
+            <button
+              type="button"
+              aria-label="关闭目录遮罩"
+              onClick={() => setOutlineOpen(false)}
+              className="flex-1 bg-black/30 backdrop-blur-[1px]"
+            />
+            <div
+              role="dialog"
+              aria-label="PDF 目录"
+              className="flex max-h-[68%] w-full flex-col rounded-t-2xl border-t shadow-2xl"
+              style={{
+                background: 'var(--hv-surface)',
+                borderColor: 'var(--hv-border)',
+                color: 'var(--hv-text)',
+                paddingBottom: 'calc(12px + var(--hv-safe-bottom))',
+              }}
+            >
+              <div
+                className="flex items-center justify-between border-b px-4 py-3"
+                style={{ borderColor: 'var(--hv-border)' }}
+              >
+                <div className="flex items-center gap-2">
+                  <ListTree className="h-4 w-4 opacity-75" />
+                  <span className="text-[14px] font-semibold">目录</span>
+                  <span className="text-[12px] tabular-nums" style={{ color: 'var(--hv-text-muted)' }}>
+                    {outlineItems.length} 项
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="关闭目录"
+                  onClick={() => setOutlineOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg opacity-70 hover:opacity-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="overflow-y-auto px-2 py-2">
+                {outlineItems.map((item) => {
+                  const navigable = Boolean(item.dest || item.url);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={!navigable}
+                      onClick={() => {
+                        if (!navigable) return;
+                        setOutlineOpen(false);
+                        void handlePdfLinkActivate(item.dest, item.url);
+                      }}
+                      className="flex min-h-[40px] w-full items-center rounded-xl pr-3 text-left text-[13.5px] transition-colors hover:bg-black/5 active:bg-black/10 disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
+                      style={{
+                        paddingLeft: `${12 + item.depth * 14}px`,
+                        fontWeight: item.depth === 0 ? 500 : 400,
+                        color: item.depth === 0 ? 'var(--hv-text)' : 'var(--hv-text-muted)',
+                      }}
+                    >
+                      <span className="truncate">{item.title}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* External link bottom confirmation card (matching SandboxFrame style) */}
+        {pendingExternalUrl && (
+          <div
+            className="fixed inset-x-4 z-50 mx-auto flex max-w-md items-center gap-2.5 rounded-2xl border px-4 py-3 shadow-2xl"
+            style={{
+              bottom: 'calc(24px + var(--hv-safe-bottom))',
+              background: 'var(--hv-surface)',
+              borderColor: 'var(--hv-border)',
+              color: 'var(--hv-text)',
+            }}
+          >
+            <ExternalLink className="h-5 w-5 shrink-0 opacity-65" />
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] font-medium">打开外部链接？</div>
+              <div className="truncate text-[13px]" style={{ color: 'var(--hv-text-muted)' }}>
+                {pendingExternalUrl}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const target = pendingExternalUrl;
+                setPendingExternalUrl(null);
+                void htmlIntentBridge.openExternalUrl(target);
+              }}
+              className="min-h-[38px] rounded-xl px-4 text-[14px] font-medium"
+              style={{ background: 'var(--hv-accent)', color: 'var(--hv-accent-fg)' }}
+            >
+              打开
+            </button>
+            <button
+              type="button"
+              aria-label="取消"
+              onClick={() => setPendingExternalUrl(null)}
+              className="flex h-10 w-10 items-center justify-center rounded-xl opacity-70 hover:opacity-100"
+            >
+              <X className="h-5 w-5" />
             </button>
           </div>
         )}

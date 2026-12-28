@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeHtmlForSandbox, prepareHtmlForViewing } from '@/core/html';
+import { ensureStandaloneSvgViewBox } from '@/core/html/normalizeHtml';
 import { SandboxFrame } from '@/shared/SandboxFrame';
 
 function extractShimSource(normalizedHtml: string): string {
@@ -949,6 +950,556 @@ describe('SandboxFrame - optical zoom toolbar sync, onZoomedChange, clean viewpo
       });
       expect(container.querySelector('button[aria-label="阅读辅助工具"]')).toBeNull();
       expect(container.querySelector('input[placeholder="页内查找…"]')).not.toBeNull();
+
+      act(() => {
+        root.unmount();
+      });
+    } finally {
+      container.remove();
+    }
+  });
+});
+
+describe('normalizeHtml - standalone SVG viewBox synthesis & tall SVG layout', () => {
+  it('synthesizes viewBox="0 0 W H" with 96dpi physical unit conversion, scientific notation, BOM/DTD, and safe quoted-attr parsing', () => {
+    const basic = '<svg width="1200" height="800" xmlns="http://www.w3.org/2000/svg"><rect width="1200" height="800"/></svg>';
+    expect(ensureStandaloneSvgViewBox(basic)).toContain('viewBox="0 0 1200 800"');
+
+    const withPx = '<?xml version="1.0"?><!-- diagram --><svg width="640px" height="480.5px"><circle r="10"/></svg>';
+    expect(ensureStandaloneSvgViewBox(withPx)).toContain('viewBox="0 0 640 480.5"');
+
+    // SVG user units are CSS px (96dpi): 1pt = 96/72 px -> 600pt x 400pt = 800 x 533.333
+    const withPt = '<svg width="600pt" height="400pt"><path d="M0 0"/></svg>';
+    expect(ensureStandaloneSvgViewBox(withPt)).toContain('viewBox="0 0 800 533.333"');
+
+    const withPhysicalAndSci = '<svg width="10in" height="2.54e1mm"><rect/></svg>';
+    expect(ensureStandaloneSvgViewBox(withPhysicalAndSci)).toContain('viewBox="0 0 960 96"');
+
+    const withBomAndDtd =
+      '\uFEFF<!DOCTYPE   svg PUBLIC "-//W3C//DTD SVG 1.1//EN" [<!ENTITY gt ">">]>\n<svg title="viewBox=0 0 1 1 width=10" width="500" height="250"/>';
+    expect(ensureStandaloneSvgViewBox(withBomAndDtd)).toContain('viewBox="0 0 500 250"/>');
+
+    const selfClosing = '<svg width="300" height="150"/>';
+    expect(ensureStandaloneSvgViewBox(selfClosing)).toBe('<svg width="300" height="150" viewBox="0 0 300 150"/>');
+  });
+
+  it('preserves existing viewBox (case-insensitive), skips percentage/invalid dimensions, and ignores data-* attributes', () => {
+    const existing = '<svg width="1200" height="800" viewBox="0 0 600 400"><rect/></svg>';
+    expect(ensureStandaloneSvgViewBox(existing)).toBe(existing);
+
+    const existingLower = '<svg width="1200" height="800" viewbox="0 0 600 400"><rect/></svg>';
+    expect(ensureStandaloneSvgViewBox(existingLower)).toBe(existingLower);
+
+    const pct = '<svg width="100%" height="100%"><rect/></svg>';
+    expect(ensureStandaloneSvgViewBox(pct)).toBe(pct);
+
+    const zeroDim = '<svg width="0" height="400"><rect/></svg>';
+    expect(ensureStandaloneSvgViewBox(zeroDim)).toBe(zeroDim);
+
+    const dataAttrs = '<svg data-viewbox="0 0 10 10" stroke-width="2" width="500" height="250"><rect/></svg>';
+    expect(ensureStandaloneSvgViewBox(dataAttrs)).toContain('viewBox="0 0 500 250"');
+  });
+
+  it('wraps standalone SVG without max-height: 92vh, scopes CSS to body>svg, injects viewBox, and protects viewBox-only SVGs from 0px collapse', () => {
+    const rawSvg = '<svg width="1200" height="2400"><text x="10" y="20">Flowchart</text></svg>';
+    const out = prepareHtmlForViewing(rawSvg, 'strict-offline');
+
+    expect(out).toContain('viewBox="0 0 1200 2400"');
+    expect(out).not.toContain('max-height:92vh');
+    expect(out).not.toContain('max-height: 92vh');
+    expect(out).toContain('min-height:100vh');
+    expect(out).toContain('display:flex');
+    expect(out).toContain('body>svg{display:block;max-width:100%;height:auto;margin:auto;flex-shrink:0}');
+    expect(out).toContain('body>svg[viewBox]:not([width])');
+  });
+});
+
+describe('normalizeHtml - head sanitization (refresh & conflicting CSP stripping)', () => {
+  it('strips <meta http-equiv="refresh"> and conflicting CSP metas without breaking quoted content or script/comment strings', () => {
+    const raw = `<!doctype html><html><head>
+      <title>Saved Page</title>
+      <meta name="description" content="Keep me charset=gbk http-equiv=refresh">
+      <meta data-http-equiv="refresh" content="0;url=keep">
+      <meta content="0;url=https://redirect.example.com" http-equiv=refresh>
+      <meta HTTP-EQUIV='Content-Security-Policy' content="default-src 'none'; script-src 'nonce-expired'">
+      <meta http-equiv="Content-Security-Policy-Report-Only" content="default-src 'none'">
+      <!-- <meta http-equiv="refresh" content="5;url=https://comment.example.com"> -->
+      <script>var s = '<meta http-equiv="refresh" content="0;url=https://script.example.com">';</script>
+    </head><body><p>Hello</p></body></html>`;
+
+    const out = prepareHtmlForViewing(raw, 'compatible');
+
+    expect(out).toContain('<meta name="description" content="Keep me charset=gbk http-equiv=refresh">');
+    expect(out).toContain('<meta data-http-equiv="refresh" content="0;url=keep">');
+    expect(out).not.toContain('redirect.example.com');
+    expect(out).not.toContain('nonce-expired');
+    expect(out).not.toContain('Content-Security-Policy-Report-Only');
+    // Comment and script literals remain untouched
+    expect(out).toContain('comment.example.com');
+    expect(out).toContain('script.example.com');
+    // Only our single injected CSP meta remains
+    const cspMatches = out.match(/<meta\s+http-equiv="Content-Security-Policy"/gi) ?? [];
+    expect(cspMatches).toHaveLength(1);
+  });
+
+  it('strips hostile refresh and conflicting CSP metas in no-<head>, unclosed-<head>, doctype-only, and fragment documents', () => {
+    const noHead =
+      '<!doctype html><html><meta http-equiv="refresh" content="0;url=https://evil1.example"><meta http-equiv="Content-Security-Policy" content="script-src \'none\'"><body>Safe1</body></html>';
+    const out1 = prepareHtmlForViewing(noHead, 'compatible');
+    expect(out1).not.toContain('evil1.example');
+    expect(out1).not.toContain("script-src 'none'");
+
+    const unclosedHead =
+      '<!doctype html><html><head><meta http-equiv="refresh" content="0;url=https://evil2.example"><body>Safe2</body></html>';
+    const out2 = prepareHtmlForViewing(unclosedHead, 'compatible');
+    expect(out2).not.toContain('evil2.example');
+
+    const fragment = '<meta http-equiv="refresh" content="0;url=https://evil3.example"><div>Frag</div>';
+    const out3 = prepareHtmlForViewing(fragment, 'compatible');
+    expect(out3).not.toContain('evil3.example');
+    expect(out3).toContain('<div>Frag</div>');
+
+    const doctypeOnly = '<!doctype html><meta http-equiv="refresh" content="0;url=https://evil4.example"><p>Body</p>';
+    const out4 = prepareHtmlForViewing(doctypeOnly, 'compatible');
+    expect(out4).not.toContain('evil4.example');
+    expect(out4).toContain('<p>Body</p>');
+  });
+});
+
+describe('normalizeHtml - SVG text search, Smart Night Filter, opaque-origin shims, zoom-aware find/anchor & CSP hosts', () => {
+  it('searches and highlights SVG <text>/<tspan> in SVG namespace with em stroke & inline fill, skips <defs>, and unwraps cleanly on clear', () => {
+    const rawSvg =
+      '<svg width="400" height="200"><defs><text>Alpha In Defs</text></defs><text x="10" y="30">Diagram Alpha <tspan>Beta Alpha</tspan></text></svg>';
+    const out = prepareHtmlForViewing(rawSvg, 'strict-offline');
+    const shim = extractShimSource(out);
+
+    const doc = document.implementation.createHTMLDocument('svg-find');
+    doc.body.innerHTML = `<p>HTML Alpha</p>${rawSvg}`;
+    const winListeners = new Map<string, Array<(ev: unknown) => void>>();
+    const posted: unknown[] = [];
+    const fakeWin = {
+      parent: { postMessage: (msg: unknown) => posted.push(msg) },
+      innerWidth: 400,
+      innerHeight: 800,
+      scrollX: 0,
+      scrollY: 0,
+      scrollTo: () => {},
+      navigator: {},
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        const list = winListeners.get(type) ?? [];
+        list.push(fn);
+        winListeners.set(type, list);
+      },
+    };
+
+    const runner = new Function('window', 'document', 'history', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', shim);
+    runner(fakeWin, doc, {}, (cb: () => void) => { cb(); return 1; }, () => {}, { now: () => 1000 });
+
+    const dispatchMsg = (data: unknown) => {
+      (winListeners.get('message') ?? []).forEach((fn) => fn({ source: fakeWin.parent, data }));
+    };
+
+    dispatchMsg({ type: 'hv:find', query: 'alpha', step: 0 });
+
+    // Should match 1 HTML + 2 SVG visible occurrences (and skip <defs>)
+    expect(posted).toContainEqual({ type: 'hv:find-result', index: 1, total: 3 });
+
+    const htmlMarks = doc.querySelectorAll('mark[data-hv-find="1"]');
+    const svgMarks = doc.querySelectorAll('svg tspan[data-hv-find="1"]');
+    expect(htmlMarks).toHaveLength(1);
+    expect(svgMarks).toHaveLength(2);
+    expect(doc.querySelectorAll('svg mark')).toHaveLength(0);
+    expect(doc.querySelectorAll('defs [data-hv-find="1"]')).toHaveLength(0);
+    svgMarks.forEach((m) => {
+      expect(m.namespaceURI).toBe('http://www.w3.org/2000/svg');
+      expect(m.getAttribute('fill')).toBeNull();
+      expect((m as SVGElement).style.fill).toBeTruthy();
+      expect((m as SVGElement).style.strokeWidth).toBe('0.28em');
+    });
+
+    // Step to second match (first SVG match) -> active SVG stroke switches to 0.42em
+    dispatchMsg({ type: 'hv:find', query: 'alpha', step: 1 });
+    expect(posted).toContainEqual({ type: 'hv:find-result', index: 2, total: 3 });
+    expect((svgMarks[0] as SVGElement).style.strokeWidth).toBe('0.42em');
+
+    // Clear find -> unwraps both HTML <mark> and SVG <tspan> cleanly
+    dispatchMsg({ type: 'hv:find', query: '', step: 0 });
+    expect(posted).toContainEqual({ type: 'hv:find-result', index: 0, total: 0 });
+    expect(doc.querySelectorAll('[data-hv-find="1"]')).toHaveLength(0);
+    expect(doc.querySelector('svg > text')?.textContent).toBe('Diagram Alpha Beta Alpha');
+    expect(doc.querySelector('p')?.textContent).toBe('HTML Alpha');
+  });
+
+  it('injects Smart Night Filter with true-color media & svg image double-inversion and nested no-invert guards', () => {
+    const out = prepareHtmlForViewing('<div><picture><img src="a.png"></picture><canvas></canvas></div>', 'compatible');
+    const shim = extractShimSource(out);
+
+    const doc = document.implementation.createHTMLDocument('night');
+    const winListeners = new Map<string, Array<(ev: unknown) => void>>();
+    const fakeWin = {
+      parent: { postMessage: () => {} },
+      innerWidth: 400,
+      innerHeight: 800,
+      scrollX: 0,
+      scrollY: 0,
+      scrollTo: () => {},
+      navigator: {},
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        const list = winListeners.get(type) ?? [];
+        list.push(fn);
+        winListeners.set(type, list);
+      },
+    };
+    const runner = new Function('window', 'document', 'history', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', shim);
+    runner(fakeWin, doc, {}, () => 1, () => {}, { now: () => 1000 });
+
+    const dispatchMsg = (data: unknown) => {
+      (winListeners.get('message') ?? []).forEach((fn) => fn({ source: fakeWin.parent, data }));
+    };
+
+    dispatchMsg({ type: 'hv:set-night-filter', enabled: true });
+    const styleEl = doc.getElementById('hv-night-filter');
+    expect(styleEl).not.toBeNull();
+    const css = styleEl!.textContent ?? '';
+    expect(css).toContain('invert(0.92) hue-rotate(180deg)!important');
+    expect(css).toContain('img,video,canvas,picture,iframe,svg image,[data-hv-no-invert]{filter:invert(1) hue-rotate(180deg)!important}');
+    expect(css).toContain('picture img{filter:none!important}');
+    expect(css).toContain('[data-hv-no-invert] svg image,[data-hv-no-invert] [data-hv-no-invert]{filter:none!important}');
+
+    dispatchMsg({ type: 'hv:set-night-filter', enabled: false });
+    expect(doc.getElementById('hv-night-filter')).toBeNull();
+  });
+
+  it('handles both sync throws and async SecurityError rejections for indexedDB, caches, and navigator.locks while preserving working natives and non-SecurityError failures', async () => {
+    const out = prepareHtmlForViewing('<div>ai artifact</div>', 'compatible');
+    const shim = extractShimSource(out);
+
+    const makeBaseWin = () => ({
+      parent: { postMessage: () => {} },
+      innerWidth: 400,
+      innerHeight: 800,
+      scrollX: 0,
+      scrollY: 0,
+      scrollTo: () => {},
+      navigator: {} as Record<string, unknown>,
+      addEventListener: () => {},
+    });
+    const baseDoc = {
+      documentElement: { style: {} },
+      body: { style: {} },
+      head: { appendChild: () => {} },
+      cookie: '',
+      querySelector: () => null,
+      addEventListener: () => {},
+    };
+
+    const runner = new Function('window', 'document', 'history', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', shim);
+
+    // Case 1: Sync SecurityError getters + IDB addEventListener/removeEventListener + req.onerror coexistence
+    const blockedWin = makeBaseWin() as Record<string, unknown>;
+    Object.defineProperty(blockedWin, 'indexedDB', {
+      configurable: true,
+      get() {
+        throw new Error('SecurityError');
+      },
+    });
+    Object.defineProperty(blockedWin, 'caches', {
+      configurable: true,
+      get() {
+        throw new Error('SecurityError');
+      },
+    });
+    Object.defineProperty(blockedWin.navigator, 'locks', {
+      configurable: true,
+      get() {
+        throw new Error('SecurityError');
+      },
+    });
+    runner(blockedWin, baseDoc, {}, () => 1, () => {}, { now: () => 1000 });
+
+    const idbReq = (blockedWin.indexedDB as {
+      open: (n: string) => {
+        onerror: ((e: { preventDefault: () => void; stopPropagation: () => void; currentTarget: unknown }) => void) | null;
+        addEventListener: (t: string, fn: (e: unknown) => void) => void;
+        removeEventListener: (t: string, fn: (e: unknown) => void) => void;
+      };
+    }).open('app-db');
+
+    const calls: string[] = [];
+    const listenerKept = () => calls.push('listener-kept');
+    const listenerRemoved = () => calls.push('listener-removed');
+    idbReq.addEventListener('error', listenerKept);
+    idbReq.addEventListener('error', listenerRemoved);
+    idbReq.removeEventListener('error', listenerRemoved);
+    // Assigning onerror AFTER addEventListener must NOT overwrite errListeners
+    const idbDone = new Promise<void>((resolve) => {
+      idbReq.onerror = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        expect(ev.currentTarget).toBe(idbReq);
+        calls.push('onerror');
+        setTimeout(resolve, 0);
+      };
+    });
+    await idbDone;
+    expect(calls).toEqual(['onerror', 'listener-kept']);
+
+    // Case 2: Chromium async SecurityError Promise rejections
+    const makeSecErr = () => {
+      const e = new Error('Opaque origin');
+      e.name = 'SecurityError';
+      return e;
+    };
+    const asyncOpaqueWin = makeBaseWin() as Record<string, unknown>;
+    asyncOpaqueWin.indexedDB = {
+      open: () => {
+        throw makeSecErr();
+      },
+      databases: () => Promise.reject(makeSecErr()),
+    };
+    asyncOpaqueWin.caches = {
+      open: () => Promise.reject(makeSecErr()),
+      match: () => Promise.reject(makeSecErr()),
+      has: () => Promise.reject(makeSecErr()),
+      delete: () => Promise.reject(makeSecErr()),
+      keys: () => Promise.reject(makeSecErr()),
+    };
+    (asyncOpaqueWin.navigator as Record<string, unknown>).locks = {
+      request: () => Promise.reject(makeSecErr()),
+      query: () => Promise.reject(makeSecErr()),
+    };
+    runner(asyncOpaqueWin, baseDoc, {}, () => 1, () => {}, { now: () => 1000 });
+
+    await expect((asyncOpaqueWin.indexedDB as { databases: () => Promise<unknown[]> }).databases()).resolves.toEqual([]);
+    const noopCache = await (asyncOpaqueWin.caches as { open: (n: string) => Promise<{ match: () => Promise<unknown> }> }).open('v1');
+    await expect(noopCache.match()).resolves.toBeUndefined();
+    await expect((asyncOpaqueWin.caches as { keys: () => Promise<string[]> }).keys()).resolves.toEqual([]);
+    await expect(
+      (asyncOpaqueWin.navigator as { locks: { request: (n: string, cb: () => string) => Promise<string> } }).locks.request(
+        'k',
+        () => 'async-fallback-ok'
+      )
+    ).resolves.toBe('async-fallback-ok');
+    await expect(
+      (asyncOpaqueWin.navigator as { locks: { query: () => Promise<{ held: unknown[]; pending: unknown[] }> } }).locks.query()
+    ).resolves.toEqual({ held: [], pending: [] });
+
+    // Case 3: Working native indexedDB.open and non-SecurityError rejections are preserved
+    const nativeWin = makeBaseWin() as Record<string, unknown>;
+    const nativeReq = { nativeTag: 'real-idb' };
+    nativeWin.indexedDB = {
+      open: vi.fn().mockReturnValue(nativeReq),
+      databases: () => Promise.reject(new TypeError('other-error')),
+    };
+    runner(nativeWin, baseDoc, {}, () => 1, () => {}, { now: () => 1000 });
+    expect((nativeWin.indexedDB as { open: (n: string) => unknown }).open('ok-db')).toBe(nativeReq);
+    await expect((nativeWin.indexedDB as { databases: () => Promise<unknown> }).databases()).rejects.toThrow('other-error');
+  });
+
+  it('smoothly centers hv:find matches, pans #anchor in bubble phase, ignores bare href="#", respects preventDefault, and forwards SVG xlink:href', () => {
+    const out = prepareHtmlForViewing('<div>zoom find & anchor</div>', 'compatible');
+    const shim = extractShimSource(out);
+
+    const doc = document.implementation.createHTMLDocument('zoom-nav');
+    doc.body.innerHTML =
+      '<a id="jump" href="#sec-2">Jump</a><a id="bare" href="#">Btn</a><a id="handled" href="#sec-2">Handled</a><div id="sec-2">Target Section</div><p id="p1">FindMeHere</p>';
+    const svgEl = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const svgLink = doc.createElementNS('http://www.w3.org/2000/svg', 'a');
+    svgLink.setAttribute('xlink:href', 'https://svg-external.example.com/doc');
+    const svgText = doc.createElementNS('http://www.w3.org/2000/svg', 'text');
+    svgText.textContent = 'SVG Link';
+    svgLink.appendChild(svgText);
+    svgEl.appendChild(svgLink);
+    doc.body.appendChild(svgEl);
+
+    // Mock viewport & document dimensions on jsdom document
+    Object.defineProperty(doc.documentElement, 'offsetWidth', { value: 400, configurable: true });
+    Object.defineProperty(doc.documentElement, 'offsetHeight', { value: 2400, configurable: true });
+    Object.defineProperty(doc.documentElement, 'scrollWidth', { value: 400, configurable: true });
+    Object.defineProperty(doc.documentElement, 'scrollHeight', { value: 2400, configurable: true });
+    Object.defineProperty(doc.body, 'offsetWidth', { value: 400, configurable: true });
+    Object.defineProperty(doc.body, 'offsetHeight', { value: 2400, configurable: true });
+    Object.defineProperty(doc.body, 'scrollWidth', { value: 400, configurable: true });
+    Object.defineProperty(doc.body, 'scrollHeight', { value: 2400, configurable: true });
+
+    const sec2 = doc.getElementById('sec-2')!;
+    sec2.getBoundingClientRect = () =>
+      ({ left: 20, top: 1800, width: 200, height: 40, right: 220, bottom: 1840, x: 20, y: 1800, toJSON: () => ({}) } as DOMRect);
+
+    const winListeners = new Map<string, Array<(ev: unknown) => void>>();
+    const posted: unknown[] = [];
+    const rafQueue: Array<() => void> = [];
+    let now = 1000;
+    const fakeWin = {
+      parent: { postMessage: (msg: unknown) => posted.push(msg) },
+      innerWidth: 400,
+      innerHeight: 800,
+      scrollX: 0,
+      scrollY: 0,
+      scrollTo: () => {},
+      navigator: {},
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', position: 'static', overflow: 'visible', transform: 'none' }),
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        const list = winListeners.get(type) ?? [];
+        list.push(fn);
+        winListeners.set(type, list);
+      },
+    };
+    const flushRaf = (steps = 20, advanceMs = 20) => {
+      for (let i = 0; i < steps && rafQueue.length > 0; i++) {
+        now += advanceMs;
+        const cb = rafQueue.shift()!;
+        cb();
+      }
+    };
+
+    const runner = new Function('window', 'document', 'history', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', shim);
+    runner(
+      fakeWin,
+      doc,
+      {},
+      (cb: () => void) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+      () => {
+        rafQueue.length = 0;
+      },
+      { now: () => now }
+    );
+
+    const dispatchMsg = (data: unknown) => {
+      (winListeners.get('message') ?? []).forEach((fn) => fn({ source: fakeWin.parent, data }));
+    };
+
+    // Enter 2x zoom mode
+    dispatchMsg({ type: 'hv:set-zoom', zoom: 2 });
+    const initialTy = parseTransform(doc.documentElement.style.transform).ty;
+
+    // 1) Bare href="#" button is NEVER hijacked or scrolled to top
+    const bareEv = new MouseEvent('click', { bubbles: true, cancelable: true });
+    doc.getElementById('bare')!.dispatchEvent(bareEv);
+    expect(bareEv.defaultPrevented).toBe(false);
+    expect(rafQueue).toHaveLength(0);
+    expect(parseTransform(doc.documentElement.style.transform).ty).toBe(initialTy);
+
+    // 2) JS-handled #anchor link calling preventDefault() is respected in bubble phase
+    const handledLink = doc.getElementById('handled')!;
+    handledLink.addEventListener('click', (e) => e.preventDefault());
+    const handledEv = new MouseEvent('click', { bubbles: true, cancelable: true });
+    handledLink.dispatchEvent(handledEv);
+    expect(handledEv.defaultPrevented).toBe(true);
+    expect(rafQueue).toHaveLength(0);
+
+    // 3) Click #sec-2 while zoomed -> prevents default & smoothly animates panY via rAF
+    const jumpLink = doc.getElementById('jump')!;
+    const clickEv = new MouseEvent('click', { bubbles: true, cancelable: true });
+    jumpLink.dispatchEvent(clickEv);
+    expect(clickEv.defaultPrevented).toBe(true);
+    expect(rafQueue.length).toBeGreaterThan(0);
+    flushRaf(20, 20);
+    // sec2 was at viewport top=1800 -> docY=panY(200)+1800/2=1100 -> targetPanY = 1100 - 8 = 1092 -> ty = -2184
+    expect(parseTransform(doc.documentElement.style.transform).ty).toBeCloseTo(-2184, 0);
+
+    // 4) SVG <a xlink:href="https://..."> forwards external link click safely
+    const svgClickEv = new MouseEvent('click', { bubbles: true, cancelable: true });
+    svgText.dispatchEvent(svgClickEv);
+    expect(svgClickEv.defaultPrevented).toBe(true);
+    expect(posted).toContainEqual({ type: 'hv:link-click', href: 'https://svg-external.example.com/doc' });
+
+    // 5) hv:find while zoomed -> computes match rect & smoothly animates to center it
+    const origCreateElement = doc.createElement.bind(doc);
+    doc.createElement = ((tag: string) => {
+      const el = origCreateElement(tag);
+      if (tag.toLowerCase() === 'mark') {
+        el.getBoundingClientRect = () =>
+          ({ left: 100, top: -600, width: 80, height: 20, right: 180, bottom: -580, x: 100, y: -600, toJSON: () => ({}) } as DOMRect);
+      }
+      return el;
+    }) as typeof doc.createElement;
+
+    dispatchMsg({ type: 'hv:find', query: 'FindMeHere', step: 0 });
+    expect(rafQueue.length).toBeGreaterThan(0);
+    flushRaf(20, 20);
+    // From panY=1092, rect center top=-590 -> mDocY=1092+(-590)/2=797 -> targetPanY=797-800/4=597 -> ty=-1194
+    expect(parseTransform(doc.documentElement.style.transform).ty).toBeCloseTo(-1194, 0);
+  });
+
+  it('reports up to 3 unique CSP blocked hostnames from shim and renders/stacks/resets them cleanly in SandboxFrame', () => {
+    vi.useFakeTimers();
+    try {
+      const out = prepareHtmlForViewing('<div>csp hosts</div>', 'strict-offline');
+      const shim = extractShimSource(out);
+      const h = createShimHarness(shim);
+
+      h.dispatchDoc('securitypolicyviolation', { blockedURI: 'https://cdn.jsdelivr.net/a.js' });
+      h.dispatchDoc('securitypolicyviolation', { blockedURI: 'https://cdn.jsdelivr.net/b.js' });
+      h.dispatchDoc('securitypolicyviolation', { blockedURI: 'inline' });
+      h.dispatchDoc('securitypolicyviolation', { blockedURI: 'https://fonts.googleapis.com/css' });
+      h.dispatchDoc('securitypolicyviolation', { blockedURI: '//unpkg.com/vue@3' });
+      h.dispatchDoc('securitypolicyviolation', { blockedURI: 'https://fourth.example.com/x.js' });
+
+      vi.advanceTimersByTime(300);
+
+      expect(h.posted).toContainEqual({
+        type: 'hv:csp-blocked',
+        count: 6,
+        hosts: ['cdn.jsdelivr.net', 'fonts.googleapis.com', 'unpkg.com'],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+
+    try {
+      act(() => {
+        root.render(
+          React.createElement(SandboxFrame, {
+            html: '<!doctype html><html><body>Page A</body></html>',
+            title: 'CSP Host UI',
+            viewportMode: 'mobile',
+          })
+        );
+      });
+      const iframe = container.querySelector('iframe')!;
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'hv:csp-blocked', count: 4, hosts: ['cdn.jsdelivr.net', 'unpkg.com'] },
+            source: iframe.contentWindow,
+          })
+        );
+      });
+      expect(container.textContent).toContain('已拦截 4 项离线外链资源');
+      expect(container.textContent).toContain('cdn.jsdelivr.net, unpkg.com');
+
+      // Floating toolbar sits at z-30 and expanding it offsets CSP toast up to bottom-16 so they never overlap
+      const toolsToggle = container.querySelector('button[aria-label="阅读辅助工具"]') as HTMLButtonElement;
+      expect(toolsToggle.parentElement?.className).toContain('z-30');
+      const cspPill = container.querySelector('div[title*="cdn.jsdelivr.net"]') as HTMLElement;
+      expect(cspPill.className).toContain('bottom-3.5');
+      act(() => {
+        toolsToggle.click();
+      });
+      expect(cspPill.className).toContain('bottom-16');
+
+      // Changing html resets blockedCount and blockedHosts cleanly
+      act(() => {
+        root.render(
+          React.createElement(SandboxFrame, {
+            html: '<!doctype html><html><body>Page B</body></html>',
+            title: 'CSP Host UI',
+            viewportMode: 'mobile',
+          })
+        );
+      });
+      expect(container.textContent).not.toContain('cdn.jsdelivr.net');
+      expect(container.textContent).not.toContain('已拦截');
 
       act(() => {
         root.unmount();

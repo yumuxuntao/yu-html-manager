@@ -86,6 +86,7 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
     const [zoomPct, setZoomPct] = useState<number>(100);
     const [nightFilter, setNightFilter] = useState(false);
     const [blockedCount, setBlockedCount] = useState(0);
+    const [blockedHosts, setBlockedHosts] = useState<string[]>([]);
     const copyTimerRef = useRef<number | null>(null);
     const zoomPctRef = useRef<number>(100);
     zoomPctRef.current = zoomPct;
@@ -144,6 +145,7 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
       setForceRenderLarge(false);
       setLoaded(false);
       setBlockedCount(0);
+      setBlockedHosts([]);
       setFindStatus({ index: 0, total: 0 });
       setFindQuery('');
       setFindOpen(false);
@@ -302,6 +304,12 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
 
         if (data.type === 'hv:csp-blocked' && typeof data.count === 'number') {
           setBlockedCount(data.count);
+          if (Array.isArray(data.hosts)) {
+            const hosts = data.hosts
+              .filter((h: unknown): h is string => typeof h === 'string' && h.trim().length > 0)
+              .slice(0, 3);
+            setBlockedHosts(hosts);
+          }
           return;
         }
 
@@ -465,7 +473,7 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
 
         {/* Comfortable bottom-right reader tools anchored inside the frame */}
         {!hideFloatingTools && (
-          <div className="pointer-events-auto absolute bottom-3.5 right-3.5 z-20 flex items-center gap-1.5">
+          <div className="pointer-events-auto absolute bottom-3.5 right-3.5 z-30 flex items-center gap-1.5">
             {toolsOpen && (
               <div
                 className="flex items-center gap-1 rounded-full border px-2 py-1 shadow-lg"
@@ -557,19 +565,31 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
 
         {blockedCount > 0 && (
           <div
-            className="absolute bottom-3.5 left-3.5 z-20 flex min-h-[38px] items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] shadow-md"
+            title={blockedHosts.length > 0 ? `已拦截外链域名：${blockedHosts.join('、')}` : undefined}
+            className={`absolute left-3.5 z-20 flex max-w-[calc(100%-5rem)] items-center gap-2 rounded-2xl border px-3 py-1.5 shadow-md transition-all ${
+              toolsOpen ? 'bottom-16' : 'bottom-3.5'
+            }`}
             style={{
               background: 'var(--hv-surface)',
               borderColor: 'var(--hv-border)',
               color: 'var(--hv-text-muted)',
             }}
           >
-            <span>已拦截 {blockedCount} 项离线外链资源</span>
+            <div className="min-w-0 flex-1 leading-tight">
+              <div className="truncate text-[12px]">
+                已拦截 {blockedCount} 项离线外链资源
+              </div>
+              {blockedHosts.length > 0 && (
+                <div className="truncate text-[11px] opacity-80">
+                  {blockedHosts.join(', ')}
+                </div>
+              )}
+            </div>
             {onSwitchCompatibleMode && (
               <button
                 type="button"
                 onClick={onSwitchCompatibleMode}
-                className="font-semibold underline underline-offset-2"
+                className="shrink-0 text-[12px] font-semibold underline underline-offset-2"
                 style={{ color: 'var(--hv-text)' }}
               >
                 允许加载
@@ -578,8 +598,11 @@ export const SandboxFrame: React.FC<SandboxFrameProps> = memo(
             <button
               type="button"
               aria-label="关闭提示"
-              onClick={() => setBlockedCount(0)}
-              className="flex h-7 w-7 items-center justify-center opacity-70 hover:opacity-100"
+              onClick={() => {
+                setBlockedCount(0);
+                setBlockedHosts([]);
+              }}
+              className="flex h-7 w-7 shrink-0 items-center justify-center opacity-70 hover:opacity-100"
             >
               <X className="h-4 w-4" />
             </button>
